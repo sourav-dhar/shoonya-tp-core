@@ -8,6 +8,9 @@ and merge from it periodically.
 - **Kokborok** added to `LANG_CHOICES` (`backend/utils/constants.py`) with migrations
   `dataset/0049`, `projects/0055`, `users/0035`. Machine-translation language maps are intentionally *not*
   extended: no MT/ASR service supports Kokborok, so annotation is manual.
+- **Tripura languages** added to `LANG_CHOICES` (migrations `dataset/0050`, `projects/0057`, `users/0036`): Chakma, Mog,
+  Mizo, Garo, Bishnupriya (Bishnupriya Manipuri, shortened because `language` fields are capped at 15 chars), Halam,
+  Reang, Jamatia, Noatia, Darlong, Kuki, Orang, Uchai. Bengali, Manipuri, Hindi, Santali and English already existed.
 - **Project bookmarks**: the frontend calls `/projects/user-projects/`, `/projects/<id>/bookmark/` and
   `/projects/<id>/unbookmark/`, which upstream `master` doesn't implement (profile page failed with 404).
   Implemented in `projects/bookmark_views.py` with a `ProjectBookmark` model (migration `projects/0056`),
