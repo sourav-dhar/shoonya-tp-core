@@ -23,6 +23,14 @@ class TranslationPairAdmin(ImportExportActionModelAdmin):
     resource_class = TranslationPairResource
 
 
+class QuestionAnswerAdmin(ImportExportActionModelAdmin):
+    resource_class = QuestionAnswerResource
+
+
+class SummarizationAdmin(ImportExportActionModelAdmin):
+    resource_class = SummarizationResource
+
+
 class OCRDocumentAdmin(ImportExportActionModelAdmin):
     resource_class = OCRResource
 
@@ -41,6 +49,8 @@ class SpeechConversationAdmin(ImportExportActionModelAdmin):
 
 admin.site.register(SentenceText, SentenceTextAdmin)
 admin.site.register(TranslationPair, TranslationPairAdmin)
+admin.site.register(QuestionAnswer, QuestionAnswerAdmin)
+admin.site.register(Summarization, SummarizationAdmin)
 admin.site.register(OCRDocument, OCRDocumentAdmin)
 admin.site.register(BlockText, BlockTextAdmin)
 admin.site.register(Conversation, ConversationAdmin)

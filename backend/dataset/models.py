@@ -11,6 +11,8 @@ from workspaces.models import Workspace
 DATASET_TYPE_CHOICES = [
     ("SentenceText", "SentenceText"),
     ("TranslationPair", "TranslationPair"),
+    ("QuestionAnswer", "QuestionAnswer"),
+    ("Summarization", "Summarization"),
     ("OCRDocument", "OCRDocument"),
     ("BlockText", "BlockText"),
     ("Conversation", "Conversation"),
@@ -58,6 +60,22 @@ QUALITY_CHOICES = (
     ("Ambiguous sentence", "Ambiguous sentence"),
     ("Context incomplete", "Context incomplete"),
     ("Corrupt", "Corrupt"),
+)
+
+QA_QUALITY_CHOICES = (
+    ("Unchecked", "Unchecked"),
+    ("Correct", "Correct"),
+    ("Corrected", "Corrected"),
+    ("Unclear question", "Unclear question"),
+    ("Inappropriate", "Inappropriate"),
+)
+
+SUMMARY_QUALITY_CHOICES = (
+    ("Unchecked", "Unchecked"),
+    ("Good", "Good"),
+    ("Corrected", "Corrected"),
+    ("Source unclear", "Source unclear"),
+    ("Inappropriate", "Inappropriate"),
 )
 
 SENTENCE_TEXT_DOMAIN_CHOICES = (
@@ -263,6 +281,88 @@ class TranslationPair(DatasetBase):
         max_length=1024,
         choices=SENTENCE_TEXT_DOMAIN_CHOICES,
         help_text=("Domain of the Sentence"),
+    )
+
+    def __str__(self):
+        return str(self.id)
+
+
+class QuestionAnswer(DatasetBase):
+    """
+    Dataset for storing question-answer pairs, optionally grounded in a context passage.
+
+    `question`/`answer` are the draft pair; the `corrected_*` fields hold the reviewed output.
+    """
+
+    language = models.CharField(
+        verbose_name="language", choices=LANG_CHOICES, max_length=15
+    )
+    question = models.TextField(verbose_name="question", help_text=("The question"))
+    answer = models.TextField(
+        verbose_name="answer",
+        blank=True,
+        default="",
+        help_text=("Draft answer to the question"),
+    )
+    context = models.TextField(
+        verbose_name="context",
+        blank=True,
+        default="",
+        help_text=("Optional passage the question/answer is based on"),
+    )
+    corrected_question = models.TextField(
+        verbose_name="corrected_question",
+        null=True,
+        blank=True,
+        help_text=("Question after review"),
+    )
+    corrected_answer = models.TextField(
+        verbose_name="corrected_answer",
+        null=True,
+        blank=True,
+        help_text=("Answer after review"),
+    )
+    quality_status = models.CharField(
+        verbose_name="quality_status",
+        choices=QA_QUALITY_CHOICES,
+        default="Unchecked",
+        max_length=100,
+        help_text=("Reviewer's quality verdict for the pair"),
+    )
+
+    def __str__(self):
+        return str(self.id)
+
+
+class Summarization(DatasetBase):
+    """
+    Dataset for storing a source passage and its summary.
+
+    `summary` is the draft summary; `corrected_summary` holds the reviewed output.
+    """
+
+    language = models.CharField(
+        verbose_name="language", choices=LANG_CHOICES, max_length=15
+    )
+    text = models.TextField(verbose_name="text", help_text=("Source passage"))
+    summary = models.TextField(
+        verbose_name="summary",
+        blank=True,
+        default="",
+        help_text=("Draft summary of the passage"),
+    )
+    corrected_summary = models.TextField(
+        verbose_name="corrected_summary",
+        null=True,
+        blank=True,
+        help_text=("Summary after review"),
+    )
+    quality_status = models.CharField(
+        verbose_name="quality_status",
+        choices=SUMMARY_QUALITY_CHOICES,
+        default="Unchecked",
+        max_length=100,
+        help_text=("Reviewer's quality verdict for the summary"),
     )
 
     def __str__(self):

@@ -11,6 +11,14 @@ and merge from it periodically.
 - **Tripura languages** added to `LANG_CHOICES` (migrations `dataset/0050`, `projects/0057`, `users/0036`): Chakma, Mog,
   Mizo, Garo, Bishnupriya (Bishnupriya Manipuri, shortened because `language` fields are capped at 15 chars), Halam,
   Reang, Jamatia, Noatia, Darlong, Kuki, Orang, Uchai. Bengali, Manipuri, Hindi, Santali and English already existed.
+- **Question-answer and summarization editing** (new task types; migrations `dataset/0051`, `projects/0058`):
+  - `QuestionAnswerEditing`: annotators review/edit a question-answer pair (dataset type `QuestionAnswer`: `language`,
+    `question`, `answer`, optional `context`; outputs `corrected_question`, `corrected_answer`, `quality_status`).
+  - `SummarizationEditing`: annotators edit a draft summary of a passage (dataset type `Summarization`: `language`,
+    `text`, `summary`; outputs `corrected_summary`, `quality_status`).
+  - Both save in place, are language-agnostic (the `language` column) and are defined in `projects/project_registry.yaml`
+    with Label Studio screens under `projects/label_studio_jsx_files/{qa,summarization}/`. Project types are served by the
+    API, so the frontend needs no change. Tested end to end: import, project creation, assign, annotate, export, CSV download.
 - **Project bookmarks**: the frontend calls `/projects/user-projects/`, `/projects/<id>/bookmark/` and
   `/projects/<id>/unbookmark/`, which upstream `master` doesn't implement (profile page failed with 404).
   Implemented in `projects/bookmark_views.py` with a `ProjectBookmark` model (migration `projects/0056`),
@@ -30,3 +38,9 @@ and merge from it periodically.
 `scripts/hf_to_shoonya.py` downloads a file from a Hugging Face dataset (or reads a local file), maps its columns to
 Shoonya's `TranslationPair` / `SentenceText` fields, writes an import CSV, and can upload it (`--upload`, token from
 `$SHOONYA_TOKEN`). See the examples at the top of the script. Always check the dataset's licence first.
+
+## Scripts
+- `scripts/hf_to_shoonya.py` also converts `QuestionAnswer` (`--question-col/--answer-col/--context-col`, `--strip-prefix`)
+  and `Summarization` (`--text-col/--summary-col`) data. Deduplicates on upload.
+- `scripts/create_language_projects.py` creates one project per language from a mixed-language dataset using the
+  `language=<Language>` filter (`--tripura` for the default Tripura list, `--dry-run` to preview).

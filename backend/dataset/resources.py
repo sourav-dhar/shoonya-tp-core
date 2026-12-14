@@ -102,9 +102,39 @@ class SpeechConversationResource(ModelResource, ResourceMixin):
         force_init_instance = True
 
 
+class QuestionAnswerResource(ModelResource, ResourceMixin):
+    """
+    Import/Export Resource for QuestionAnswer
+    """
+
+    class Meta:
+        import_id_fields = ("id",)
+        exclude = ("datasetbase_ptr",)
+        model = QuestionAnswer
+        clean_model_instances = True
+        skip_diff = True
+        force_init_instance = True
+
+
+class SummarizationResource(ModelResource, ResourceMixin):
+    """
+    Import/Export Resource for Summarization
+    """
+
+    class Meta:
+        import_id_fields = ("id",)
+        exclude = ("datasetbase_ptr",)
+        model = Summarization
+        clean_model_instances = True
+        skip_diff = True
+        force_init_instance = True
+
+
 # Define a mapping between dataset instance type and resource
 RESOURCE_MAP = {
     "TranslationPair": TranslationPairResource,
+    "QuestionAnswer": QuestionAnswerResource,
+    "Summarization": SummarizationResource,
     "SentenceText": SentenceTextResource,
     "OCRDocument": OCRResource,
     "BlockText": BlockTextResource,

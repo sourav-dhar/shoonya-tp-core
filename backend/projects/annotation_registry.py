@@ -18,6 +18,35 @@ ANNOTATION_REGISTRY_DICT = {
             "type": "textarea",
         },
     },
+    "QuestionAnswerEditing": {
+        "corrected_question": {
+            "to_name": "question",
+            "from_name": "corrected_question",
+            "type": "textarea",
+        },
+        "corrected_answer": {
+            "to_name": "question",
+            "from_name": "corrected_answer",
+            "type": "textarea",
+        },
+        "quality_status": {
+            "to_name": "question",
+            "from_name": "quality_status",
+            "type": "choices",
+        },
+    },
+    "SummarizationEditing": {
+        "corrected_summary": {
+            "to_name": "text",
+            "from_name": "corrected_summary",
+            "type": "textarea",
+        },
+        "quality_status": {
+            "to_name": "text",
+            "from_name": "quality_status",
+            "type": "choices",
+        },
+    },
     "SemanticTextualSimilarity_Scale5": {
         "rating": {
             "to_name": "output_text",

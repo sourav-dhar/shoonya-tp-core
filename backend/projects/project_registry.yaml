@@ -461,3 +461,51 @@ Audio:
           annotations: 
             - final_transcribed_json
 
+
+QuestionAnswering:
+  description: "Reviewing and editing question-answer pairs"
+  project_types:
+    QuestionAnswerEditing:
+      project_mode: "Annotation"
+      label_studio_jsx_file: "qa/question_answer_editing.jsx"
+      input_dataset:
+        class: QuestionAnswer
+        fields:
+          - language
+          - question
+          - answer
+          - context
+        display_fields:
+          - question
+          - answer
+      output_dataset:
+        class: QuestionAnswer
+        save_type: in_place
+        fields:
+          annotations:
+            - corrected_question
+            - corrected_answer
+            - quality_status
+
+Summarization:
+  description: "Editing summaries of passages"
+  project_types:
+    SummarizationEditing:
+      project_mode: "Annotation"
+      label_studio_jsx_file: "summarization/summarization_editing.jsx"
+      input_dataset:
+        class: Summarization
+        fields:
+          - language
+          - text
+          - summary
+        display_fields:
+          - text
+          - summary
+      output_dataset:
+        class: Summarization
+        save_type: in_place
+        fields:
+          annotations:
+            - corrected_summary
+            - quality_status

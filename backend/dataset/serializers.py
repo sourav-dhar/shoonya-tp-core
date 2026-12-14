@@ -50,6 +50,26 @@ class TranslationPairSerializer(serializers.ModelSerializer):
         fields = "__all__"
 
 
+class QuestionAnswerSerializer(serializers.ModelSerializer):
+    """
+    Serializer for QuestionAnswer data
+    """
+
+    class Meta:
+        model = QuestionAnswer
+        fields = "__all__"
+
+
+class SummarizationSerializer(serializers.ModelSerializer):
+    """
+    Serializer for Summarization data
+    """
+
+    class Meta:
+        model = Summarization
+        fields = "__all__"
+
+
 class OCRDocumentSerializer(serializers.ModelSerializer):
     """
     Serializer for OCRDocument data
@@ -108,6 +128,8 @@ class SpeechConversationSerializer(serializers.ModelSerializer):
 SERIALIZER_MAP = {
     "SentenceText": SentenceTextSerializer,
     "TranslationPair": TranslationPairSerializer,
+    "QuestionAnswer": QuestionAnswerSerializer,
+    "Summarization": SummarizationSerializer,
     "OCRDocument": OCRDocumentSerializer,
     "BlockText": BlockTextSerializer,
     "Conversation": ConversationSerializer,

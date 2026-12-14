@@ -4,6 +4,8 @@
 Shoonya imports CSV/TSV/JSON/YAML/XLSX files whose column names match the dataset model's fields:
   TranslationPair -> input_language, input_text, output_language, output_text
   SentenceText    -> language, text
+  QuestionAnswer  -> language, question, answer, context
+  Summarization   -> language, text, summary
 
 Examples
   # Kokborok->English pairs in a 2-column CSV (columns "source" = Kokborok, "target" = English)
@@ -13,6 +15,14 @@ Examples
   # JSON where each row has a list of translations ("trgs"): one output row per element
   hf_to_shoonya.py --repo sdmy/kokborok --file gatitos_en_trp.json \
       --type TranslationPair --src-col src --tgt-col trgs --src-lang English --tgt-lang Kokborok
+
+  # Question-answer pairs ("User: ..." / "Assistant: ..." prefixes removed), for a QuestionAnswerEditing project
+  hf_to_shoonya.py --repo agnivamaiti/kokborok-qa --file data/train-00000-of-00001.parquet \
+      --type QuestionAnswer --question-col prompt --answer-col completion --lang Kokborok \
+      --strip-prefix "User:" --strip-prefix "Assistant:"
+
+  # Passages with draft summaries, for a SummarizationEditing project (--summary-col is optional)
+  hf_to_shoonya.py --file passages.csv --type Summarization --text-col passage --summary-col summary --lang Bengali
 
   # Monolingual Kokborok sentences for a SentenceText dataset
   hf_to_shoonya.py --file sentences.csv --type SentenceText --text-col text --lang Kokborok
@@ -35,6 +45,8 @@ HF_URL = "https://huggingface.co/datasets/{repo}/resolve/main/{file}"
 COLUMNS = {
     "TranslationPair": ["input_language", "input_text", "output_language", "output_text"],
     "SentenceText": ["language", "text"],
+    "QuestionAnswer": ["language", "question", "answer", "context"],
+    "Summarization": ["language", "text", "summary"],
 }
 
 
@@ -64,8 +76,13 @@ def as_list(value):
     return value if isinstance(value, list) else [value]
 
 
-def clean(value):
-    return " ".join(str(value).split()) if value is not None else ""
+def clean(value, strip_prefixes=()):
+    text = " ".join(str(value).split()) if value is not None else ""
+    for prefix in strip_prefixes:
+        if text.startswith(prefix):
+            text = text[len(prefix):].strip()
+            break
+    return text
 
 
 def convert(rows, args):
@@ -77,6 +94,23 @@ def convert(rows, args):
                     out.append({"language": args.lang, "text": clean(text)})
                 else:
                     skipped += 1
+            continue
+        if args.type == "QuestionAnswer":
+            question = clean(row.get(args.question_col), args.strip_prefix)
+            answer = clean(row.get(args.answer_col), args.strip_prefix) if args.answer_col else ""
+            context = clean(row.get(args.context_col)) if args.context_col else ""
+            if question:
+                out.append({"language": args.lang, "question": question, "answer": answer, "context": context})
+            else:
+                skipped += 1
+            continue
+        if args.type == "Summarization":
+            text = clean(row.get(args.text_col))
+            summary = clean(row.get(args.summary_col)) if args.summary_col else ""
+            if text:
+                out.append({"language": args.lang, "text": text, "summary": summary})
+            else:
+                skipped += 1
             continue
         srcs, tgts = as_list(row.get(args.src_col)), as_list(row.get(args.tgt_col))
         for s in srcs:
@@ -145,6 +179,9 @@ def main():
     p.add_argument("--file", required=True, help="File in the HF repo, or a local path when --repo is omitted")
     p.add_argument("--type", choices=COLUMNS, required=True, help="Shoonya dataset type to produce")
     p.add_argument("--src-col"), p.add_argument("--tgt-col"), p.add_argument("--text-col")
+    p.add_argument("--question-col"), p.add_argument("--answer-col"), p.add_argument("--context-col")
+    p.add_argument("--summary-col")
+    p.add_argument("--strip-prefix", action="append", default=[], help="Prefix to remove from QA text (repeatable)")
     p.add_argument("--src-lang"), p.add_argument("--tgt-lang"), p.add_argument("--lang")
     p.add_argument("--out", default="shoonya_import.csv")
     p.add_argument("--upload", action="store_true")
@@ -158,8 +195,10 @@ def main():
 
     if args.type == "TranslationPair" and not all([args.src_col, args.tgt_col, args.src_lang, args.tgt_lang]):
         sys.exit("TranslationPair needs --src-col --tgt-col --src-lang --tgt-lang")
-    if args.type == "SentenceText" and not all([args.text_col, args.lang]):
-        sys.exit("SentenceText needs --text-col --lang")
+    if args.type in ("SentenceText", "Summarization") and not all([args.text_col, args.lang]):
+        sys.exit(f"{args.type} needs --text-col --lang")
+    if args.type == "QuestionAnswer" and not all([args.question_col, args.lang]):
+        sys.exit("QuestionAnswer needs --question-col --lang")
 
     src = args.file
     if args.repo:
