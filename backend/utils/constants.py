@@ -8,6 +8,7 @@ LANG_CHOICES = (
     ("Hindi", "Hindi"),
     ("Kannada", "Kannada"),
     ("Kashmiri", "Kashmiri"),
+    ("Kokborok", "Kokborok"),
     ("Konkani", "Konkani"),
     ("Maithili", "Maithili"),
     ("Malayalam", "Malayalam"),

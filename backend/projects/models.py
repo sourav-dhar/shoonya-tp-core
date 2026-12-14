@@ -347,3 +347,19 @@ class ProjectTaskRequestLock(models.Model):
         verbose_name="lock_context",
     )
     expires_at = models.DateTimeField("expires_at")
+
+
+class ProjectBookmark(models.Model):
+    """A project bookmarked (starred) by a user, shown on their profile page."""
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="bookmarks"
+    )
+    project = models.ForeignKey(
+        Project, on_delete=models.CASCADE, related_name="bookmarked_by"
+    )
+    bookmarked_at = models.DateTimeField(default=now, db_index=True)
+
+    class Meta:
+        unique_together = ("user", "project")
+        ordering = ["-bookmarked_at"]

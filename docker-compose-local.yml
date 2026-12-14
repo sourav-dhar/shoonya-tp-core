@@ -15,7 +15,7 @@ services:
     volumes:
       - ./backend/:/usr/src/backend/
     ports:
-      - 8000:8000
+      - "${WEB_PORT:-8000}:8000"
     depends_on:
       - db
       - redis
@@ -23,7 +23,7 @@ services:
     container_name: redis
     image: "redis"
     ports:
-      - 6379:6379
+      - "${REDIS_PORT:-6379}:6379"
 
   celery:
     container_name: celery-default

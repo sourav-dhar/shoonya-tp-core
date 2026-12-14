@@ -1,0 +1,24 @@
+# Fork notes: Shoonya for Tripura languages
+
+Fork of [AI4Bharat/Shoonya-Backend](https://github.com/AI4Bharat/Shoonya-Backend), customised for building
+datasets for the languages of Tripura (Kokborok, Bengali and others). Keep `upstream` as the AI4Bharat repo
+and merge from it periodically.
+
+## Changes vs upstream
+- **Kokborok** added to `LANG_CHOICES` (`backend/utils/constants.py`) with migrations
+  `dataset/0049`, `projects/0055`, `users/0035`. Machine-translation language maps are intentionally *not*
+  extended: no MT/ASR service supports Kokborok, so annotation is manual.
+- **Project bookmarks**: the frontend calls `/projects/user-projects/`, `/projects/<id>/bookmark/` and
+  `/projects/<id>/unbookmark/`, which upstream `master` doesn't implement (profile page failed with 404).
+  Implemented in `projects/bookmark_views.py` with a `ProjectBookmark` model (migration `projects/0056`),
+  restricted to projects in the caller's organization.
+- `urllib3` pinned to `1.26.20` in `backend/deploy/requirements.txt`: upstream pinned `2.5.0`, which needs
+  Python >= 3.9 while the Dockerfile uses `python:3.7`, so the image failed to build.
+- `docker-compose-local.yml`: host ports are overridable with `WEB_PORT` / `REDIS_PORT` (defaults 8000 / 6379).
+
+## Local setup
+1. `cp .env.example backend/.env`, then set `SECRET_KEY`, `DB_HOST=db`, `DB_NAME=main`, `DB_USER=postgres`,
+   `ENV=dev`, `LOGGING=false` (file logging needs a `/logs` volume that only the prod compose provides).
+2. `docker compose -f docker-compose-local.yml up -d --build`
+3. `docker compose exec web python manage.py migrate`, then create a superuser.
+4. A user needs an **organization** (and Organization Owner role) before the dashboard and profile work.
