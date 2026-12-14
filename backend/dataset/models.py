@@ -13,6 +13,7 @@ DATASET_TYPE_CHOICES = [
     ("TranslationPair", "TranslationPair"),
     ("QuestionAnswer", "QuestionAnswer"),
     ("Summarization", "Summarization"),
+    ("TextAudit", "TextAudit"),
     ("OCRDocument", "OCRDocument"),
     ("BlockText", "BlockText"),
     ("Conversation", "Conversation"),
@@ -76,6 +77,13 @@ SUMMARY_QUALITY_CHOICES = (
     ("Corrected", "Corrected"),
     ("Source unclear", "Source unclear"),
     ("Inappropriate", "Inappropriate"),
+)
+
+AUDIT_VERDICT_CHOICES = (
+    ("Unchecked", "Unchecked"),
+    ("Pass", "Pass"),
+    ("Needs fixing", "Needs fixing"),
+    ("Reject", "Reject"),
 )
 
 SENTENCE_TEXT_DOMAIN_CHOICES = (
@@ -364,6 +372,59 @@ class Summarization(DatasetBase):
         max_length=100,
         help_text=("Reviewer's quality verdict for the summary"),
     )
+
+    def __str__(self):
+        return str(self.id)
+
+
+class TextAudit(DatasetBase):
+    """
+    Dataset for auditing the quality of paragraphs in any language.
+
+    `auto_flags` is filled automatically on save (see `dataset/text_audit.py`) with script mixing, digits and
+    junk-glyph findings that the human auditor sees. The auditor fills `issues`, `verdict` and, if the text can be
+    repaired, `corrected_text`.
+    """
+
+    language = models.CharField(
+        verbose_name="language", choices=LANG_CHOICES, max_length=15
+    )
+    text = models.TextField(verbose_name="text", help_text=("Paragraph to audit"))
+    auto_flags = models.TextField(
+        verbose_name="auto_flags",
+        blank=True,
+        default="",
+        help_text=("Automatic findings (other scripts, digits, junk); filled on save"),
+    )
+    corrected_text = models.TextField(
+        verbose_name="corrected_text",
+        null=True,
+        blank=True,
+        help_text=("Text after the auditor's fixes"),
+    )
+    issues = models.CharField(
+        verbose_name="issues",
+        null=True,  # exports write NULL when the auditor ticks nothing
+        blank=True,
+        default="",
+        max_length=500,
+        help_text=("Issues ticked by the auditor, comma separated"),
+    )
+    verdict = models.CharField(
+        verbose_name="verdict",
+        choices=AUDIT_VERDICT_CHOICES,
+        default="Unchecked",
+        max_length=100,
+        help_text=("Auditor's overall verdict"),
+    )
+
+    def save(self, *args, **kwargs):
+        # Imported lazily so the checker module can be edited without touching this model.
+        from .text_audit import audit_text
+
+        if not self.auto_flags:
+            self.auto_flags = audit_text(self.text, self.language)
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return str(self.id)

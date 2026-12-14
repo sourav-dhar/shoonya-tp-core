@@ -32,6 +32,7 @@ TRIPURA_LANGUAGES = [
 TITLE_NAMES = {
     "QuestionAnswerEditing": "question-answer review",
     "SummarizationEditing": "summarization editing",
+    "TextAuditing": "text audit",
 }
 
 

@@ -31,6 +31,10 @@ class SummarizationAdmin(ImportExportActionModelAdmin):
     resource_class = SummarizationResource
 
 
+class TextAuditAdmin(ImportExportActionModelAdmin):
+    resource_class = TextAuditResource
+
+
 class OCRDocumentAdmin(ImportExportActionModelAdmin):
     resource_class = OCRResource
 
@@ -51,6 +55,7 @@ admin.site.register(SentenceText, SentenceTextAdmin)
 admin.site.register(TranslationPair, TranslationPairAdmin)
 admin.site.register(QuestionAnswer, QuestionAnswerAdmin)
 admin.site.register(Summarization, SummarizationAdmin)
+admin.site.register(TextAudit, TextAuditAdmin)
 admin.site.register(OCRDocument, OCRDocumentAdmin)
 admin.site.register(BlockText, BlockTextAdmin)
 admin.site.register(Conversation, ConversationAdmin)

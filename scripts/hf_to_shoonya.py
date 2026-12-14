@@ -6,6 +6,7 @@ Shoonya imports CSV/TSV/JSON/YAML/XLSX files whose column names match the datase
   SentenceText    -> language, text
   QuestionAnswer  -> language, question, answer, context
   Summarization   -> language, text, summary
+  TextAudit       -> language, text   (auto_flags are computed by Shoonya on import)
 
 Examples
   # Kokborok->English pairs in a 2-column CSV (columns "source" = Kokborok, "target" = English)
@@ -20,6 +21,9 @@ Examples
   hf_to_shoonya.py --repo agnivamaiti/kokborok-qa --file data/train-00000-of-00001.parquet \
       --type QuestionAnswer --question-col prompt --answer-col completion --lang Kokborok \
       --strip-prefix "User:" --strip-prefix "Assistant:"
+
+  # Paragraphs to audit for mixed languages / digits / junk (a TextAuditing project)
+  hf_to_shoonya.py --file paragraphs.csv --type TextAudit --text-col paragraph --lang Kokborok
 
   # Passages with draft summaries, for a SummarizationEditing project (--summary-col is optional)
   hf_to_shoonya.py --file passages.csv --type Summarization --text-col passage --summary-col summary --lang Bengali
@@ -47,6 +51,7 @@ COLUMNS = {
     "SentenceText": ["language", "text"],
     "QuestionAnswer": ["language", "question", "answer", "context"],
     "Summarization": ["language", "text", "summary"],
+    "TextAudit": ["language", "text"],
 }
 
 
@@ -88,7 +93,7 @@ def clean(value, strip_prefixes=()):
 def convert(rows, args):
     out, skipped = [], 0
     for row in rows:
-        if args.type == "SentenceText":
+        if args.type in ("SentenceText", "TextAudit"):
             for text in as_list(row.get(args.text_col)):
                 if clean(text):
                     out.append({"language": args.lang, "text": clean(text)})
@@ -195,7 +200,7 @@ def main():
 
     if args.type == "TranslationPair" and not all([args.src_col, args.tgt_col, args.src_lang, args.tgt_lang]):
         sys.exit("TranslationPair needs --src-col --tgt-col --src-lang --tgt-lang")
-    if args.type in ("SentenceText", "Summarization") and not all([args.text_col, args.lang]):
+    if args.type in ("SentenceText", "Summarization", "TextAudit") and not all([args.text_col, args.lang]):
         sys.exit(f"{args.type} needs --text-col --lang")
     if args.type == "QuestionAnswer" and not all([args.question_col, args.lang]):
         sys.exit("QuestionAnswer needs --question-col --lang")

@@ -19,6 +19,12 @@ and merge from it periodically.
   - Both save in place, are language-agnostic (the `language` column) and are defined in `projects/project_registry.yaml`
     with Label Studio screens under `projects/label_studio_jsx_files/{qa,summarization}/`. Project types are served by the
     API, so the frontend needs no change. Tested end to end: import, project creation, assign, annotate, export, CSV download.
+- **Text auditing** (`TextAuditing` project type, dataset type `TextAudit`; migrations `dataset/0052-0053`, `projects/0059`):
+  auditors review a paragraph in any language. On import, `dataset/text_audit.py` pre-scans every paragraph and stores a summary
+  in `auto_flags` ("Other script: Latin x18", "Digits: 6", "Junk: replacement character x2", "Possible garbled encoding").
+  Allowed scripts per language are configured in `EXPECTED_SCRIPTS` (Kokborok allows Bengali + Latin; tighten once you pick one).
+  The auditor ticks issues (mixed languages, wrong script, digits, junk, truncated, ...), sets a verdict (Pass / Needs fixing /
+  Reject) and can edit the text. `issues` exports as a comma-separated list.
 - **Project bookmarks**: the frontend calls `/projects/user-projects/`, `/projects/<id>/bookmark/` and
   `/projects/<id>/unbookmark/`, which upstream `master` doesn't implement (profile page failed with 404).
   Implemented in `projects/bookmark_views.py` with a `ProjectBookmark` model (migration `projects/0056`),

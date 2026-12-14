@@ -130,11 +130,26 @@ class SummarizationResource(ModelResource, ResourceMixin):
         force_init_instance = True
 
 
+class TextAuditResource(ModelResource, ResourceMixin):
+    """
+    Import/Export Resource for TextAudit
+    """
+
+    class Meta:
+        import_id_fields = ("id",)
+        exclude = ("datasetbase_ptr",)
+        model = TextAudit
+        clean_model_instances = True
+        skip_diff = True
+        force_init_instance = True
+
+
 # Define a mapping between dataset instance type and resource
 RESOURCE_MAP = {
     "TranslationPair": TranslationPairResource,
     "QuestionAnswer": QuestionAnswerResource,
     "Summarization": SummarizationResource,
+    "TextAudit": TextAuditResource,
     "SentenceText": SentenceTextResource,
     "OCRDocument": OCRResource,
     "BlockText": BlockTextResource,

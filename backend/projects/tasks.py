@@ -659,6 +659,15 @@ def export_project_in_place(
                         task.correct_annotation.result
                     )
                     setattr(data_item, field, ta_transcribed_json)
+                elif field == "issues":
+                    # Multi-select choices are exported as {"choices": [...]}; store a plain
+                    # comma-separated list instead (empty when the auditor ticked nothing).
+                    raw_issues = ta.get(field)
+                    try:
+                        issues = json.loads(raw_issues)["choices"] if raw_issues else []
+                    except (TypeError, ValueError, KeyError):
+                        issues = []
+                    setattr(data_item, field, ", ".join(issues))
                 else:
                     setattr(data_item, field, ta[field])
             data_items.append(data_item)

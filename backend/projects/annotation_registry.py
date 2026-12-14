@@ -35,6 +35,23 @@ ANNOTATION_REGISTRY_DICT = {
             "type": "choices",
         },
     },
+    "TextAuditing": {
+        "corrected_text": {
+            "to_name": "text",
+            "from_name": "corrected_text",
+            "type": "textarea",
+        },
+        "issues": {
+            "to_name": "text",
+            "from_name": "issues",
+            "type": "choices",
+        },
+        "verdict": {
+            "to_name": "text",
+            "from_name": "verdict",
+            "type": "choices",
+        },
+    },
     "SummarizationEditing": {
         "corrected_summary": {
             "to_name": "text",

@@ -509,3 +509,27 @@ Summarization:
           annotations:
             - corrected_summary
             - quality_status
+
+DataAuditing:
+  description: "Auditing text quality: mixed languages, digits, junk characters"
+  project_types:
+    TextAuditing:
+      project_mode: "Annotation"
+      label_studio_jsx_file: "audit/text_auditing.jsx"
+      input_dataset:
+        class: TextAudit
+        fields:
+          - language
+          - text
+          - auto_flags
+        display_fields:
+          - text
+          - auto_flags
+      output_dataset:
+        class: TextAudit
+        save_type: in_place
+        fields:
+          annotations:
+            - corrected_text
+            - issues
+            - verdict

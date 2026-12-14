@@ -70,6 +70,16 @@ class SummarizationSerializer(serializers.ModelSerializer):
         fields = "__all__"
 
 
+class TextAuditSerializer(serializers.ModelSerializer):
+    """
+    Serializer for TextAudit data
+    """
+
+    class Meta:
+        model = TextAudit
+        fields = "__all__"
+
+
 class OCRDocumentSerializer(serializers.ModelSerializer):
     """
     Serializer for OCRDocument data
@@ -130,6 +140,7 @@ SERIALIZER_MAP = {
     "TranslationPair": TranslationPairSerializer,
     "QuestionAnswer": QuestionAnswerSerializer,
     "Summarization": SummarizationSerializer,
+    "TextAudit": TextAuditSerializer,
     "OCRDocument": OCRDocumentSerializer,
     "BlockText": BlockTextSerializer,
     "Conversation": ConversationSerializer,
