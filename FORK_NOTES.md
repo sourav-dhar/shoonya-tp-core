@@ -25,3 +25,8 @@ and merge from it periodically.
 2. `docker compose -f docker-compose-local.yml up -d --build`
 3. `docker compose exec web python manage.py migrate`, then create a superuser.
 4. A user needs an **organization** (and Organization Owner role) before the dashboard and profile work.
+
+## Importing Hugging Face datasets
+`scripts/hf_to_shoonya.py` downloads a file from a Hugging Face dataset (or reads a local file), maps its columns to
+Shoonya's `TranslationPair` / `SentenceText` fields, writes an import CSV, and can upload it (`--upload`, token from
+`$SHOONYA_TOKEN`). See the examples at the top of the script. Always check the dataset's licence first.
