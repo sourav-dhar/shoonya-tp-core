@@ -1,6 +1,6 @@
-# Fork notes: Shoonya for Tripura languages
+# Twipra Core (fork notes)
 
-Fork of [AI4Bharat/Shoonya-Backend](https://github.com/AI4Bharat/Shoonya-Backend), customised for building
+Twipra Core is a fork of [AI4Bharat/Shoonya-Backend](https://github.com/AI4Bharat/Shoonya-Backend) (MIT licence, original copyright retained), customised for building
 datasets for the languages of Tripura (Kokborok, Bengali and others). Keep `upstream` as the AI4Bharat repo
 and merge from it periodically.
 
