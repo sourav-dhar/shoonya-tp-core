@@ -1,0 +1,67 @@
+# Caddy configuration for the Linode stack. Hostnames come from the environment
+# (APP_HOST / API_HOST, set in /opt/shoonya/.env.prod), so switching domain never touches this file.
+{
+	# HTTP/3 needs UDP 443, which the cloud firewall does not open.
+	servers {
+		protocols h1 h2
+	}
+}
+
+# Shared security headers. Argument 1 is the X-Frame-Options value.
+(security_headers) {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "{args[0]}"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+		-Server
+	}
+}
+
+# Frontend: static single-page app (HashRouter, so deep links never reach the server).
+{$APP_HOST} {
+	import security_headers SAMEORIGIN
+	encode zstd gzip
+
+	root * /srv/frontend
+
+	# Hashed build assets: a missing file is a real 404, never index.html.
+	handle /static/* {
+		header Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+
+	# Everything else: serve the file if it exists, otherwise fall back to index.html.
+	handle {
+		header Cache-Control "no-cache"
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+# API: Django behind gunicorn, plus the admin's static files.
+{$API_HOST} {
+	import security_headers DENY
+	encode zstd gzip
+
+	# Dataset imports can be large.
+	request_body {
+		max_size 100MB
+	}
+
+	handle_path /static/* {
+		root * /srv/django-static
+		header Cache-Control "public, max-age=86400"
+		file_server
+	}
+
+	handle {
+		reverse_proxy web:8000 {
+			transport http {
+				# gunicorn --timeout is 300s
+				response_header_timeout 310s
+			}
+		}
+	}
+}
