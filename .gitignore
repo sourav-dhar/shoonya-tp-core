@@ -19,6 +19,7 @@ frontend/
 
 # Env
 .env*
+!.env.prod.example
 virtualenv/
 myvenv/
 venv/
