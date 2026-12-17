@@ -1,0 +1,10 @@
+[Unit]
+Description=Shoonya nightly Postgres backup
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/shoonya/backend/deploy/linode/backup.sh
+Nice=10
+IOSchedulingClass=idle

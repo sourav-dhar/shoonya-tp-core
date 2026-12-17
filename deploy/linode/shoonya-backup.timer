@@ -1,0 +1,11 @@
+[Unit]
+Description=Run the Shoonya Postgres backup nightly
+
+[Timer]
+# 02:30 UTC = 08:00 IST
+OnCalendar=*-*-* 02:30:00
+RandomizedDelaySec=300
+Persistent=true
+
+[Install]
+WantedBy=timers.target
