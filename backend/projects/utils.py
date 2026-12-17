@@ -32,7 +32,15 @@ from utils.convert_result_to_chitralekha_format import (
 )
 
 
-nltk.download("punkt")
+try:
+    # Only fetch the tokenizer when it is missing, and never let a failed or read-only download stop
+    # the app from starting (the Docker image ships punkt, so normally nothing is downloaded).
+    nltk.data.find("tokenizers/punkt")
+except LookupError:
+    try:
+        nltk.download("punkt")
+    except Exception as e:
+        print(f"Could not download the nltk punkt tokenizer: {e}")
 
 
 def get_audio_project_types():

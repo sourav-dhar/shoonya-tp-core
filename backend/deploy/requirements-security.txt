@@ -1,0 +1,11 @@
+# Security releases applied on top of requirements.txt.
+# label-studio==1.6.0 pins Django==3.2.14 exactly, so pip cannot resolve a newer Django in the main file.
+# Same 3.2 series, bug and security fixes only (3.2.15 to 3.2.25). Installed after requirements.txt
+# in the Dockerfile; pip prints a harmless "label-studio requires Django==3.2.14" notice.
+Django==3.2.25
+# label-studio 1.6.0 also requires requests<2.28; 2.31.0 is the newest release that still supports Python 3.7
+# (fixes CVE-2023-32681).
+requests==2.31.0
+# label-studio 1.6.0 pins an old Pillow range too. 9.5.0 is the newest Pillow that supports Python 3.7
+# (fixes the libwebp, decompression-bomb and several parsing CVEs since 9.0.1).
+Pillow==9.5.0
