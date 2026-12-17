@@ -50,6 +50,36 @@
 		max_size 100MB
 	}
 
+	# --- Edge guards (defence in depth next to the application's own permissions) ---------------
+	# The admin, DRF login pages and API docs are not public. The Django admin stays reachable
+	# through an SSH tunnel to the web container (see docs/DEPLOY_LINODE.md).
+	@hidden path /admin /admin/* /session /session/* /swagger /swagger/* /swagger.json /swagger.yaml /redoc /redoc/*
+	handle @hidden {
+		respond "Not Found" 404
+	}
+
+	# Organisation "public" routes: the frontend only ever GETs /organizations/public/<id>/cumulative_tasks_count/.
+	@org_public_write {
+		path /organizations/public/*
+		not method GET HEAD OPTIONS
+	}
+	handle @org_public_write {
+		respond "Forbidden" 403
+	}
+	@org_public_detail path_regexp ^/organizations/public/[^/]+/?$
+	handle @org_public_detail {
+		respond "Forbidden" 403
+	}
+
+	# Invite endpoints that list or create users need a JWT; reject anonymous calls at the edge.
+	@invite_anon {
+		path /users/invite/pending_users* /users/invite/request_user*
+		not header Authorization JWT*
+	}
+	handle @invite_anon {
+		respond "Forbidden" 403
+	}
+
 	handle_path /static/* {
 		root * /srv/django-static
 		header Cache-Control "public, max-age=86400"
