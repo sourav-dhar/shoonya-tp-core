@@ -1,0 +1,112 @@
+"""Per-client-IP rate limits for the anonymous authentication endpoints.
+
+Counters live in Redis (db 1) so the limit holds across gunicorn workers; without REDIS_HOST (tests, local
+runs without Redis) or if Redis is unreachable, Django's default cache is used instead.
+Rates can be overridden through the environment, e.g. LOGIN_THROTTLE_MINUTE=20/min.
+The client address comes from X-Forwarded-For as set by the reverse proxy (REST_FRAMEWORK NUM_PROXIES).
+"""
+import json
+import logging
+import os
+
+import redis
+from django.core.cache import cache as default_cache
+from rest_framework.throttling import SimpleRateThrottle
+
+logger = logging.getLogger(__name__)
+
+
+class ThrottleStore:
+    """Just enough of the cache API (get/set) for SimpleRateThrottle."""
+
+    PREFIX = "throttle:"
+
+    def __init__(self):
+        self._client = None
+
+    def _redis(self):
+        host = os.getenv("REDIS_HOST")
+        if not host:
+            return None
+        if self._client is None:
+            self._client = redis.StrictRedis(
+                host=host,
+                port=int(os.getenv("REDIS_PORT") or 6379),
+                db=1,
+                socket_timeout=1,
+                socket_connect_timeout=1,
+            )
+        return self._client
+
+    def get(self, key, default=None):
+        client = self._redis()
+        if client is not None:
+            try:
+                raw = client.get(self.PREFIX + key)
+                return json.loads(raw) if raw else default
+            except Exception as exc:  # fall back rather than failing the request
+                logger.warning("throttle store unavailable, using local cache: %s", exc)
+        return default_cache.get(key, default)
+
+    def set(self, key, value, timeout=None):
+        client = self._redis()
+        if client is not None:
+            try:
+                client.set(
+                    self.PREFIX + key,
+                    json.dumps(value),
+                    ex=int(timeout) if timeout else None,
+                )
+                return
+            except Exception as exc:
+                logger.warning("throttle store unavailable, using local cache: %s", exc)
+        default_cache.set(key, value, timeout)
+
+    def clear(self):
+        """Forget every counter (used by tests)."""
+        default_cache.clear()
+        client = self._redis()
+        if client is not None:
+            try:
+                for key in client.scan_iter(self.PREFIX + "*"):
+                    client.delete(key)
+            except Exception:
+                pass
+
+
+store = ThrottleStore()
+
+
+class _IPRateThrottle(SimpleRateThrottle):
+    cache = store
+
+    def get_cache_key(self, request, view):
+        return self.cache_format % {
+            "scope": self.scope,
+            "ident": self.get_ident(request),
+        }
+
+
+class LoginMinuteThrottle(_IPRateThrottle):
+    scope = "login_minute"
+    rate = os.getenv("LOGIN_THROTTLE_MINUTE", "10/min")
+
+
+class LoginHourThrottle(_IPRateThrottle):
+    scope = "login_hour"
+    rate = os.getenv("LOGIN_THROTTLE_HOUR", "100/hour")
+
+
+class PasswordResetMinuteThrottle(_IPRateThrottle):
+    scope = "reset_minute"
+    rate = os.getenv("RESET_THROTTLE_MINUTE", "5/min")
+
+
+class PasswordResetHourThrottle(_IPRateThrottle):
+    scope = "reset_hour"
+    rate = os.getenv("RESET_THROTTLE_HOUR", "20/hour")
+
+
+class SignUpMinuteThrottle(_IPRateThrottle):
+    scope = "signup_minute"
+    rate = os.getenv("SIGNUP_THROTTLE_MINUTE", "10/min")

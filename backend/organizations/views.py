@@ -1,7 +1,7 @@
 from cProfile import label
 from rest_framework import viewsets
 from rest_framework.response import Response
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.decorators import action
 from rest_framework import status
 from tasks.models import (
@@ -2679,13 +2679,16 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         )
 
 
-class OrganizationPublicViewSet(viewsets.ModelViewSet):
+class OrganizationPublicViewSet(viewsets.GenericViewSet):
     """
-    A viewset for  Organization , evry one can access this (out side of organization)
+    Public, read-only organisation statistics (outside of an organisation).
+
+    This used to be a full ModelViewSet without permissions, which let anyone read the creator's
+    email and update or delete the organisation. Only cumulative_tasks_count remains, anonymous GET.
     """
 
+    permission_classes = (AllowAny,)
     queryset = Organization.objects.all()
-    serializer_class = OrganizationSerializer
 
     @action(
         detail=True,

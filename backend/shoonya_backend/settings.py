@@ -227,8 +227,19 @@ REST_FRAMEWORK = {
         "rest_framework_simplejwt.authentication.JWTAuthentication",
         "rest_framework.authentication.SessionAuthentication",
     ),
+    # Everything requires a login unless a view opts out explicitly (login, password reset, sign-up
+    # via invite, the language list and the public task counter). See shoonya_backend/access.py.
+    "DEFAULT_PERMISSION_CLASSES": ("rest_framework.permissions.IsAuthenticated",),
     "DEFAULT_PAGINATION_CLASS": "shoonya_backend.pagination.CustomPagination",
 }
+
+if PROD_SECURITY:
+    # One reverse proxy (Caddy) sits in front: take the client address from X-Forwarded-For.
+    REST_FRAMEWORK["NUM_PROXIES"] = int(os.getenv("NUM_PROXIES", "1"))
+    # JSON only: no browsable API (and its forms) in production.
+    REST_FRAMEWORK["DEFAULT_RENDERER_CLASSES"] = (
+        "rest_framework.renderers.JSONRenderer",
+    )
 
 
 # Email Settings
@@ -261,8 +272,11 @@ DJOSER = {
 SIMPLE_JWT = {
     "AUTH_HEADER_TYPES": ("JWT",),
     "BLACKLIST_AFTER_ROTATION": False,
-    "REFRESH_TOKEN_LIFETIME": timedelta(days=20),
-    "ACCESS_TOKEN_LIFETIME": timedelta(days=100),
+    # The frontend does not refresh expired access tokens (its refresh helper is only used by the Label
+    # Studio screens and the /users/auth/jwt/refresh route does not exist), so a short access token would log
+    # annotators out mid-task. One day, with a 7-day refresh token, is the compromise (was 100 and 20 days).
+    "REFRESH_TOKEN_LIFETIME": timedelta(days=int(os.getenv("JWT_REFRESH_DAYS", "7"))),
+    "ACCESS_TOKEN_LIFETIME": timedelta(days=int(os.getenv("JWT_ACCESS_DAYS", "1"))),
 }
 
 DATA_UPLOAD_MAX_NUMBER_FIELDS = 102400  # higher than the count of fields

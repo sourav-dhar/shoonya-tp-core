@@ -1196,7 +1196,7 @@ class DatasetItemsViewSet(viewsets.ModelViewSet):
     queryset = DatasetBase.objects.all()
     serializer_class = DatasetItemsSerializer
     permission_classes = (
-        IsAuthenticatedOrReadOnly,
+        IsAuthenticated,
         DatasetInstancePermission,
     )
 
@@ -1426,7 +1426,7 @@ class DatasetTypeView(APIView):
     ViewSet for Dataset Type
     """
 
-    permission_classes = (IsAuthenticatedOrReadOnly,)
+    permission_classes = (IsAuthenticated,)
 
     def get(self, request, dataset_type):
         model = apps.get_model("dataset", dataset_type)

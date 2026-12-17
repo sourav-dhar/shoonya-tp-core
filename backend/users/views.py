@@ -13,7 +13,19 @@ from rest_framework import viewsets, status
 import re
 from rest_framework.response import Response
 from rest_framework.permissions import AllowAny, IsAuthenticated
-from rest_framework.decorators import permission_classes
+from django.contrib.auth.hashers import check_password, make_password
+from django.contrib.auth import password_validation
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import connections
+import threading
+from shoonya_backend.access import ActionAccessMixin
+from shoonya_backend.throttling import (
+    LoginHourThrottle,
+    LoginMinuteThrottle,
+    PasswordResetHourThrottle,
+    PasswordResetMinuteThrottle,
+    SignUpMinuteThrottle,
+)
 from drf_yasg.utils import swagger_auto_schema
 from drf_yasg import openapi
 from .serializers import (
@@ -71,9 +83,42 @@ regex = r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b"
 load_dotenv()
 
 
-class InviteViewSet(viewsets.ViewSet):
+def _clean_role(value, max_role):
+    """Valid role number not above max_role (default: annotator), or None when it is not acceptable."""
+    if value in (None, ""):
+        return User.ANNOTATOR
+    try:
+        role = int(value)
+    except (TypeError, ValueError):
+        return None
+    if role not in dict(User.ROLE_CHOICES) or role > max_role:
+        return None
+    return role
+
+
+def _caller_may_manage(request, org):
+    """Superusers manage any organisation; everyone else only their own."""
+    return request.user.is_superuser or request.user.organization_id == org.id
+
+
+def _max_assignable_role(user):
+    """Nobody can hand out a role above their own; only superusers can create admins."""
+    if user.is_superuser:
+        return User.ADMIN
+    return min(user.role, User.ORGANIZATION_OWNER)
+
+
+FORBIDDEN_ROLE = {"message": "You cannot assign that role."}
+FORBIDDEN_ORG = {"message": "You do not belong to this organization!"}
+
+
+class InviteViewSet(ActionAccessMixin, viewsets.ViewSet):
+    permission_classes = (IsAuthenticated,)
+    # Accepting an invite happens before the user can log in.
+    public_actions = ("sign_up_user",)
+    throttles_by_action = {"sign_up_user": (SignUpMinuteThrottle,)}
+
     @swagger_auto_schema(request_body=InviteGenerationSerializer)
-    @permission_classes((IsAuthenticated,))
     @is_organization_owner
     @action(
         detail=False, methods=["post"], url_path="generate", url_name="invite_users"
@@ -93,6 +138,13 @@ class InviteViewSet(viewsets.ViewSet):
             return Response(
                 {"message": "Organization not found"}, status=status.HTTP_404_NOT_FOUND
             )
+        if not _caller_may_manage(request, org):
+            return Response(FORBIDDEN_ORG, status=status.HTTP_403_FORBIDDEN)
+        invite_role = _clean_role(
+            request.data.get("role"), _max_assignable_role(request.user)
+        )
+        if invite_role is None:
+            return Response(FORBIDDEN_ROLE, status=status.HTTP_403_FORBIDDEN)
         already_existing_emails = []
         valid_user_emails = []
         invalid_emails = []
@@ -108,7 +160,8 @@ class InviteViewSet(viewsets.ViewSet):
                         username=generate_random_string(12),
                         email=email.lower(),
                         organization_id=org.id,
-                        role=request.data.get("role"),
+                        role=invite_role,
+                        invited_by=request.user,
                     )
                     user.is_approved = True
                     user.set_password(generate_random_string(10))
@@ -166,7 +219,6 @@ class InviteViewSet(viewsets.ViewSet):
         return Response(ret_dict, status=status.HTTP_201_CREATED)
 
     @swagger_auto_schema(request_body=InviteGenerationSerializer)
-    @permission_classes((IsAuthenticated,))
     @is_organization_owner
     @action(detail=False, methods=["post"], url_path="regenerate", url_name="re_invite")
     def re_invite(self, request):
@@ -255,42 +307,44 @@ class InviteViewSet(viewsets.ViewSet):
                 {"message": message_for_already_invited}, status=status.HTTP_201_CREATED
             )
 
-    @permission_classes([AllowAny])
     @swagger_auto_schema(request_body=UserSignUpSerializer)
     @action(detail=True, methods=["patch"], url_path="accept", url_name="sign_up_user")
     def sign_up_user(self, request, pk=None):
         """
         Users to sign up for the first time.
         """
+        invalid = Response(
+            {"message": "This invite is invalid or has already been used."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
         email = request.data.get("email")
-        try:
-            user = User.objects.get(email=email)
-        except User.DoesNotExist:
-            user.is_approved = False
-            return Response(
-                {"message": "User not found"}, status=status.HTTP_404_NOT_FOUND
-            )
-        if user.has_accepted_invite:
-            return Response(
-                {"message": "User has already accepted invite"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        try:
-            Invite.objects.get(user=user, invite_code=pk)
-        except Invite.DoesNotExist:
-            return Response(
-                {"message": "Invite not found"}, status=status.HTTP_404_NOT_FOUND
-            )
+        user = User.objects.filter(email=email).first() if email else None
+        # Same answer whether the user, the invite or the code is wrong, so this cannot be used
+        # to find out which addresses have accounts.
+        if user is None or user.has_accepted_invite:
+            return invalid
+        if not Invite.objects.filter(user=user, invite_code=pk).exists():
+            return invalid
 
+        password = request.data.get("password")
+        if password:
+            try:
+                password_validation.validate_password(password, user)
+            except DjangoValidationError as e:
+                return Response(
+                    {"message": " ".join(e.messages)},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
         serialized = UserSignUpSerializer(user, request.data, partial=True)
         if serialized.is_valid():
             serialized.save()
             return Response({"message": "User signed up"}, status=status.HTTP_200_OK)
+        return Response(serialized.errors, status=status.HTTP_400_BAD_REQUEST)
 
     # 1 add users to workspace - workspace name
     # 2. Invite new users to {organisation name}
     # function to list the users whose user.is_approved is false
-    @permission_classes([IsAuthenticated])
+    @is_organization_owner
     @swagger_auto_schema(responses={200: UsersPendingSerializer})
     @action(detail=False, methods=["get"], url_path="pending_users")
     def pending_users(self, request):
@@ -298,6 +352,10 @@ class InviteViewSet(viewsets.ViewSet):
         List of users who have not accepted the invite yet in that organisation/workspace
         """
         organisation_id = request.query_params.get("organisation_id")
+        if not request.user.is_superuser and str(request.user.organization_id) != str(
+            organisation_id
+        ):
+            return Response(FORBIDDEN_ORG, status=status.HTTP_403_FORBIDDEN)
         users = User.objects.filter(organization_id=organisation_id, is_approved=False)
 
         # demo_user = User.objects.filter(id=1)
@@ -314,7 +372,6 @@ class InviteViewSet(viewsets.ViewSet):
         return Response({"message": "No pending users"}, status=status.HTTP_200_OK)
 
     # function to reject the user request to join the workspace by organiastion owner and delete the user from the table
-    @permission_classes([IsAuthenticated])
     @is_organization_owner
     @swagger_auto_schema(request_body=UsersPendingSerializer)
     @action(detail=False, methods=["delete"], url_path="reject_user")
@@ -339,7 +396,6 @@ class InviteViewSet(viewsets.ViewSet):
         return Response({"message": "User rejected"}, status=status.HTTP_200_OK)
 
     # function to approve the user request to join the workspace by organiastion owner and update the user.is_approved to true
-    @permission_classes([IsAuthenticated])
     @is_organization_owner
     @swagger_auto_schema(request_body=UsersPendingSerializer)
     @action(detail=False, methods=["post"], url_path="approve_user")
@@ -383,13 +439,20 @@ class InviteViewSet(viewsets.ViewSet):
         return Response({"message": "User approved"}, status=status.HTTP_200_OK)
 
     # function to request workspace owner to add the users to the workspace by workspace manager
-    @permission_classes([IsAuthenticated])
     @swagger_auto_schema(request_body=InviteGenerationSerializer)
     @action(detail=False, methods=["post"], url_path="request_user")
     def request_user(self, request):
         """
         Request the workspace owner to add the user to the workspace from manager
         """
+        if not (
+            request.user.is_superuser
+            or request.user.role in (User.WORKSPACE_MANAGER, User.ORGANIZATION_OWNER)
+        ):
+            return Response(
+                {"message": "You do not have enough permissions to access this view!"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         all_emails = request.data.get("emails")
         distinct_emails = list(set(all_emails))
         organization_id = request.data.get("organization_id")
@@ -401,6 +464,13 @@ class InviteViewSet(viewsets.ViewSet):
             return Response(
                 {"message": "Organization not found"}, status=status.HTTP_404_NOT_FOUND
             )
+        if not _caller_may_manage(request, org):
+            return Response(FORBIDDEN_ORG, status=status.HTTP_403_FORBIDDEN)
+        requested_role = _clean_role(
+            request.data.get("role"), _max_assignable_role(request.user)
+        )
+        if requested_role is None:
+            return Response(FORBIDDEN_ROLE, status=status.HTTP_403_FORBIDDEN)
         already_existing_emails = []
         valid_user_emails = []
         invalid_emails = []
@@ -417,7 +487,8 @@ class InviteViewSet(viewsets.ViewSet):
                         username=generate_random_string(12),
                         email=email.lower(),
                         organization_id=org.id,
-                        role=request.data.get("role"),
+                        role=requested_role,
+                        invited_by=request.user,
                         has_accepted_invite=False,
                         is_approved=False,
                     )
@@ -472,8 +543,47 @@ class InviteViewSet(viewsets.ViewSet):
         return Response(ret_dict, status=status.HTTP_201_CREATED)
 
 
-class AuthViewSet(viewsets.ViewSet):
-    @permission_classes([AllowAny])
+# Hash used to spend the same time on unknown addresses as on real ones.
+_DUMMY_PASSWORD_HASH = make_password("not-a-real-password")
+
+LOGIN_FAILED = {"message": "Incorrect email or password."}
+RESET_REQUESTED = {
+    "message": "If that email is registered, a link to reset your password has been sent to it.",
+}
+RESET_LINK_INVALID = {
+    "message": "This password reset link is invalid or has expired. Please request a new one."
+}
+
+
+def _mail_reset_link(user_id):
+    """Send the reset mail; runs outside the request so the response time does not reveal
+    whether the address exists. Failures are logged, never shown to the caller."""
+    try:
+        user = User.objects.filter(pk=user_id).first()
+        if user:
+            user.send_mail_to_change_password(user.email, user.pk)
+    except Exception:
+        logger.exception("could not send the password reset mail")
+
+
+def _run_in_background(func, *args):
+    def runner():
+        try:
+            func(*args)
+        finally:
+            connections.close_all()  # this thread's own database connection
+
+    threading.Thread(target=runner, daemon=True).start()
+
+
+class AuthViewSet(ActionAccessMixin, viewsets.ViewSet):
+    permission_classes = (IsAuthenticated,)
+    public_actions = ("login", "reset_password")
+    throttles_by_action = {
+        "login": (LoginMinuteThrottle, LoginHourThrottle),
+        "reset_password": (PasswordResetMinuteThrottle, PasswordResetHourThrottle),
+    }
+
     @swagger_auto_schema(request_body=UserLoginSerializer)
     @action(
         detail=True,
@@ -485,45 +595,42 @@ class AuthViewSet(viewsets.ViewSet):
         """
         User login functionality
         """
-
-        try:
-            email = request.data.get("email")
-            password = request.data.get("password")
-            if email == "" and password == "":
-                return Response(
-                    {"message": "Please Enter an Email and a Password"},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            elif email == "":
-                return Response(
-                    {"message": "Please Enter an Email"},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            elif password == "":
-                return Response(
-                    {"message": "Please Enter a Password"},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            else:
-                user = User.objects.get(email=email)
-        except User.DoesNotExist:
+        email = request.data.get("email")
+        password = request.data.get("password")
+        if email == "" and password == "":
             return Response(
-                {"message": "Incorrect email, User not found"},
-                status=status.HTTP_404_NOT_FOUND,
+                {"message": "Please Enter an Email and a Password"},
+                status=status.HTTP_400_BAD_REQUEST,
             )
+        elif email == "":
+            return Response(
+                {"message": "Please Enter an Email"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        elif password == "":
+            return Response(
+                {"message": "Please Enter a Password"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not isinstance(email, str) or not isinstance(password, str):
+            return Response(LOGIN_FAILED, status=status.HTTP_400_BAD_REQUEST)
 
-        serializer = UserLoginSerializer(user, request.data)
-        serializer.is_valid(raise_exception=True)
+        user = User.objects.filter(email__iexact=email.strip()).first()
+        if user is None:
+            check_password(password, _DUMMY_PASSWORD_HASH)
+            return Response(LOGIN_FAILED, status=status.HTTP_400_BAD_REQUEST)
+        if not user.check_password(password):
+            return Response(LOGIN_FAILED, status=status.HTTP_400_BAD_REQUEST)
 
+        # Only after the password is right do we say why a login is refused.
         if not user.is_active:
             return Response(
                 {"message": "User is inactive."}, status=status.HTTP_400_BAD_REQUEST
             )
-
-        response = serializer.validate_login(serializer.validated_data)
-        if response != "Correct password":
+        if not user.is_approved and not user.is_superuser:
             return Response(
-                {"message": "Incorrect Password."}, status=status.HTTP_400_BAD_REQUEST
+                {"message": "Your account is awaiting approval."},
+                status=status.HTTP_400_BAD_REQUEST,
             )
 
         refresh = RefreshToken.for_user(user)
@@ -539,7 +646,6 @@ class AuthViewSet(viewsets.ViewSet):
             status=status.HTTP_200_OK,
         )
 
-    @permission_classes([AllowAny])
     @swagger_auto_schema(request_body=ChangePasswordWithoutOldPassword)
     @action(
         detail=True,
@@ -549,59 +655,44 @@ class AuthViewSet(viewsets.ViewSet):
     )
     def reset_password(self, request, *args, **kwargs):
         """
-        User change password functionality
+        Request a password reset link (email only), or set a new password (uid, token, new_password).
         """
         if not request.data.get("new_password"):
-            try:
-                email = request.data.get("email")
-                user = User.objects.get(email=email)
-            except User.DoesNotExist:
-                return Response(
-                    {"message": "Incorrect email, User not found"},
-                    status=status.HTTP_404_NOT_FOUND,
-                )
-            key = user.id
-            user.send_mail_to_change_password(email, key)
-            return Response(
-                {
-                    "message": "Please check your registered email and click on the link to reset your password.",
-                },
-                status=status.HTTP_200_OK,
+            email = request.data.get("email")
+            user = (
+                User.objects.filter(email__iexact=email.strip()).first()
+                if isinstance(email, str) and email.strip()
+                else None
             )
-        else:
-            try:
-                received_token = request.data.get("token")
-                user_id = request.data.get("uid")
-                new_password = request.data.get("new_password")
-            except KeyError:
-                raise Exception("Insufficient details")
-            user = User.objects.get(id=user_id)
-            try:
-                secret_key = os.getenv("SECRET_KEY_RESET_PASSWORD")
-                decodedToken = jwt.decode(received_token, secret_key, "HS256")
-            except InvalidSignatureError:
-                raise Exception(
-                    "The password reset link has expired. Please request a new link."
-                )
-            except DecodeError:
-                raise Exception(
-                    "Invalid token. Please make sure the token is correct and try again."
-                )
+            # The answer is the same for every address; the mail only goes to real, usable accounts.
+            if user and user.is_active and (user.is_approved or user.is_superuser):
+                _run_in_background(_mail_reset_link, user.pk)
+            return Response(RESET_REQUESTED, status=status.HTTP_200_OK)
 
-            serializer = ChangePasswordWithoutOldPassword(user, request.data)
-            serializer.is_valid(raise_exception=True)
+        uid = request.data.get("uid")
+        user = User.objects.filter(pk=int(uid)).first() if str(uid).isdigit() else None
+        # The token must have been issued for this very account and not be used or expired yet.
+        if (
+            user is None
+            or not user.is_active
+            or not user.verify_reset_token(request.data.get("token"))
+        ):
+            return Response(RESET_LINK_INVALID, status=status.HTTP_400_BAD_REQUEST)
 
-            validation_response = serializer.validation_checks(
-                user, request.data
-            )  # checks for min_length, whether password is similar to user details etc.
-            if validation_response != "Validation successful":
-                return Response(
-                    {"message": validation_response},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
+        serializer = ChangePasswordWithoutOldPassword(user, request.data)
+        serializer.is_valid(raise_exception=True)
 
-            user = serializer.save(user, request.data)
-            return Response({"message": "Password changed."}, status=status.HTTP_200_OK)
+        validation_response = serializer.validation_checks(
+            user, request.data
+        )  # checks for min_length, whether password is similar to user details etc.
+        if validation_response != "Validation successful":
+            return Response(
+                {"message": validation_response},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        serializer.save(user, request.data)
+        return Response({"message": "Password changed."}, status=status.HTTP_200_OK)
 
 
 class UserViewSet(viewsets.ViewSet):
@@ -1058,7 +1149,7 @@ class UserViewSet(viewsets.ViewSet):
 
 
 class AnalyticsViewSet(viewsets.ViewSet):
-    permission_classes = (AllowAny,)
+    permission_classes = (IsAuthenticated,)
 
     @action(
         detail=False,
@@ -1741,8 +1832,10 @@ class AnalyticsViewSet(viewsets.ViewSet):
         return Response(result, status=status.HTTP_200_OK)
 
 
-class LanguageViewSet(viewsets.ViewSet):
-    permission_classes = (AllowAny,)
+class LanguageViewSet(ActionAccessMixin, viewsets.ViewSet):
+    permission_classes = (IsAuthenticated,)
+    # The sign-up page lists languages before anyone is logged in.
+    public_actions = ("fetch_language",)
 
     @swagger_auto_schema(responses={200: LanguageSerializer})
     @action(detail=False, methods=["get"], url_path="fetch")

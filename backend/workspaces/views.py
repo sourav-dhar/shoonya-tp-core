@@ -201,6 +201,8 @@ class WorkspaceViewSet(viewsets.ModelViewSet):
 
 
 class WorkspaceCustomViewSet(viewsets.ViewSet):
+    permission_classes = (IsAuthenticated,)
+
     @swagger_auto_schema(responses={200: UserProfileSerializer})
     @is_particular_workspace_manager
     @action(
@@ -3255,6 +3257,8 @@ class WorkspaceCustomViewSet(viewsets.ViewSet):
 
 
 class WorkspaceusersViewSet(viewsets.ViewSet):
+    permission_classes = (IsAuthenticated,)
+
     @swagger_auto_schema(
         method="post",
         request_body=openapi.Schema(
@@ -3284,7 +3288,6 @@ class WorkspaceusersViewSet(viewsets.ViewSet):
             500: "Server error occured",
         },
     )
-    @permission_classes((IsAuthenticated,))
     @action(
         detail=True, methods=["POST"], url_path="addmembers", url_name="add_members"
     )
@@ -3370,7 +3373,6 @@ class WorkspaceusersViewSet(viewsets.ViewSet):
             500: "Server error occured",
         },
     )
-    @permission_classes((IsAuthenticated,))
     @action(
         detail=True,
         methods=["POST"],
@@ -3496,7 +3498,6 @@ class WorkspaceusersViewSet(viewsets.ViewSet):
             500: "Server error",
         },
     )
-    @permission_classes((IsAuthenticated,))
     @action(detail=True, methods=["post"], url_name="remove_frozen_user")
     @is_particular_workspace_manager
     def remove_frozen_user(self, request, pk=None):

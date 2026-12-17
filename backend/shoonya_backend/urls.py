@@ -34,7 +34,8 @@ SchemaView = get_schema_view(
     generator_class=BothHttpAndHttpsSchemaGenerator,
     url=os.getenv("API_URL"),
     public=True,
-    permission_classes=[permissions.AllowAny],
+    # API docs expose every route and field: staff only (the Django admin session login).
+    permission_classes=[permissions.IsAdminUser],
 )
 urlpatterns = [
     path("admin/", admin.site.urls),
