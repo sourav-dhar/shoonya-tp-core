@@ -26,6 +26,13 @@
 
 	root * /srv/frontend
 
+	# Content-Security-Policy. The directives that cannot break the app are enforced. The full policy runs
+	# in Report-Only mode first (violations show in the browser console, nothing is blocked): the Label
+	# Studio annotation screens load task media from arbitrary https hosts and could not be exercised
+	# against real project data. After a trial period, rename the second header to Content-Security-Policy.
+	header Content-Security-Policy "object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'"
+	header Content-Security-Policy-Report-Only "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self' https://{$API_HOST} https://xlit-api.ai4bharat.org https://backend.shoonya.ai4bharat.org https://glossary-api.ai4bharat.org https://*.e2enetworks.net; frame-src 'self'; worker-src 'self' blob:"
+
 	# Hashed build assets: a missing file is a real 404, never index.html.
 	handle /static/* {
 		header Cache-Control "public, max-age=31536000, immutable"
@@ -44,6 +51,9 @@
 {$API_HOST} {
 	import security_headers DENY
 	encode zstd gzip
+
+	# JSON only: nothing from this host should ever be rendered or framed.
+	header Content-Security-Policy "default-src 'none'; frame-ancestors 'none'"
 
 	# Dataset imports can be large.
 	request_body {

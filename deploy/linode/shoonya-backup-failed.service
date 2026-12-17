@@ -1,0 +1,8 @@
+[Unit]
+Description=Record that the Shoonya nightly backup failed
+
+[Service]
+Type=oneshot
+# A clear marker next to the backups, plus a journal line at error priority
+# (journalctl -p err -u shoonya-backup-failed). backup.sh removes the marker after a good run.
+ExecStart=/bin/sh -c 'echo "$(date -u +%%FT%%TZ) nightly backup FAILED, see: journalctl -u shoonya-backup.service" > /var/backups/shoonya/BACKUP_FAILED; echo "shoonya backup FAILED" | systemd-cat -t shoonya-backup -p err'

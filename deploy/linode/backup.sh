@@ -30,6 +30,7 @@ fi
 
 mv "$tmp" "$out"
 trap - EXIT
+rm -f "$BACKUP_DIR/BACKUP_FAILED"
 
 # Retention: delete dumps older than RETENTION_DAYS days.
 find "$BACKUP_DIR" -maxdepth 1 -name 'shoonya-*.sql.gz' -type f -mtime "+$RETENTION_DAYS" -delete

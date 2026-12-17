@@ -41,9 +41,8 @@ x-django-environment: &django-environment
   CELERY_BROKER_URL: redis://redis:6379
   REDIS_HOST: redis
   REDIS_PORT: "6379"
-  # projects/utils.py runs nltk.download("punkt") at import time. The one-shot `migrate` service
-  # (root) downloads it into the shared nltkdata volume; the unprivileged services only read it.
-  NLTK_DATA: /nltk_data
+  # JSON project exports are written here (the image's default, /usr, is not writable by the app user).
+  EXPORT_DIR: /tmp/exports
 
 x-django: &django
   build:
@@ -55,6 +54,9 @@ x-django: &django
     - no-new-privileges:true
   cap_drop:
     - ALL
+  # Writable scratch space (exports, celery beat pidfile) without making the image filesystem writable.
+  tmpfs:
+    - /tmp:size=512m,mode=1777
   env_file:
     - ../.env.prod
     - path: ../smtp.env
@@ -67,6 +69,8 @@ services:
   db:
     image: postgres:11
     restart: unless-stopped
+    mem_limit: 1536m
+    pids_limit: 200
     environment:
       POSTGRES_USER: "${DB_USER:?set DB_USER in .env.prod}"
       POSTGRES_PASSWORD: "${DB_PASSWORD:?set DB_PASSWORD in .env.prod}"
@@ -84,6 +88,8 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
+    mem_limit: 256m
+    pids_limit: 100
     command: ["redis-server", "--appendonly", "yes", "--save", "", "--maxmemory-policy", "noeviction"]
     volumes:
       - redisdata:/data
@@ -101,12 +107,9 @@ services:
     user: "0:0"
     cap_drop: []
     restart: "no"
-    command: >
-      sh -c "python -c \"import nltk; nltk.download('punkt', download_dir='/nltk_data')\" || true;
-      python manage.py migrate --noinput && python manage.py collectstatic --noinput"
+    command: sh -c "python manage.py migrate --noinput && python manage.py collectstatic --noinput"
     volumes:
       - djangostatic:/usr/src/backend/static
-      - nltkdata:/nltk_data
     depends_on:
       db:
         condition: service_healthy
@@ -115,17 +118,22 @@ services:
 
   web:
     <<: *django
+    mem_limit: 1536m
+    pids_limit: 256
     command: >
       gunicorn shoonya_backend.wsgi
       --bind 0.0.0.0:8000
+      --worker-class gthread
       --workers 3
+      --threads 4
       --timeout 300
+      --max-requests 2000
+      --max-requests-jitter 200
       --worker-tmp-dir /dev/shm
       --access-logfile -
       --error-logfile -
     volumes:
       - djangostatic:/usr/src/backend/static:ro
-      - nltkdata:/nltk_data:ro
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -142,9 +150,9 @@ services:
 
   celery:
     <<: *django
+    mem_limit: 1g
+    pids_limit: 128
     command: celery -A shoonya_backend.celery worker -Q default -n default@%h --concurrency=2 --loglevel=info
-    volumes:
-      - nltkdata:/nltk_data:ro
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -158,9 +166,9 @@ services:
   # Low-priority queue ("functions").
   celery-low:
     <<: *django
+    mem_limit: 1536m
+    pids_limit: 128
     command: celery -A shoonya_backend.celery worker -Q functions -n functions@%h --concurrency=2 --loglevel=info
-    volumes:
-      - nltkdata:/nltk_data:ro
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -173,10 +181,10 @@ services:
 
   celery-beat:
     <<: *django
+    mem_limit: 512m
+    pids_limit: 64
     # The pidfile is removed first so a restarted container never trips over a stale one.
     command: sh -c "rm -f /tmp/celerybeat.pid; exec celery -A shoonya_backend.celery beat --loglevel=info --pidfile=/tmp/celerybeat.pid"
-    volumes:
-      - nltkdata:/nltk_data:ro
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -191,6 +199,8 @@ services:
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
+    mem_limit: 256m
+    pids_limit: 100
     ports:
       - "80:80"
       - "443:443"
@@ -218,6 +228,5 @@ volumes:
   pgdata:
   redisdata:
   djangostatic:
-  nltkdata:
   caddy_data:
   caddy_config:

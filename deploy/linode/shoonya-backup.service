@@ -2,6 +2,7 @@
 Description=Shoonya nightly Postgres backup
 After=docker.service
 Requires=docker.service
+OnFailure=shoonya-backup-failed.service
 
 [Service]
 Type=oneshot
