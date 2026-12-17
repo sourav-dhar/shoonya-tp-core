@@ -14,6 +14,8 @@ import logging
 import os
 from datetime import timedelta
 from pathlib import Path
+
+import django
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -23,6 +25,24 @@ if os.getenv("GOOGLE_APPLICATION_CREDENTIALS"):
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+def _env_bool(name, default=False):
+    """Read a boolean from the environment ("true", "1", "yes", ... are truthy)."""
+    value = os.getenv(name)
+    if value is None or value.strip() == "":
+        return default
+    return value.strip().lower() in ("true", "1", "t", "yes", "y", "on")
+
+
+def _env_list(name):
+    """Read a comma separated list from the environment (empty items dropped)."""
+    return [item.strip() for item in os.getenv(name, "").split(",") if item.strip()]
+
+
+# Set PROD_SECURITY=true when the app is served over HTTPS behind a reverse proxy
+# (see docs/DEPLOY_LINODE.md). Off by default so local development is unchanged.
+PROD_SECURITY = _env_bool("PROD_SECURITY")
 
 
 # Quick-start development settings - unsuitable for production
@@ -43,6 +63,10 @@ else:
         "backend.shoonya.ai4bharat.org",
         "backend.shoonya2.ai4bharat.org",
     ]
+
+# Optional override from the environment (comma separated), e.g. for a self-hosted deployment.
+if _env_list("ALLOWED_HOSTS"):
+    ALLOWED_HOSTS = _env_list("ALLOWED_HOSTS")
 
 # Application definition
 
@@ -74,6 +98,21 @@ INSTALLED_APPS = [
 
 CSRF_COOKIE_SECURE = False
 
+# Origins (with scheme, e.g. https://app.example.org) that may make unsafe cross-origin requests.
+# Django < 4.0 expects bare hosts, so the scheme is stripped there.
+CSRF_TRUSTED_ORIGINS = _env_list("CSRF_TRUSTED_ORIGINS")
+if django.VERSION < (4, 0):
+    CSRF_TRUSTED_ORIGINS = [
+        origin.split("://", 1)[-1] for origin in CSRF_TRUSTED_ORIGINS
+    ]
+
+if PROD_SECURITY:
+    # TLS is terminated by the reverse proxy, which sets X-Forwarded-Proto.
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SECURE_HSTS_SECONDS = int(os.getenv("SECURE_HSTS_SECONDS", "31536000"))
+
 MIDDLEWARE = [
     "corsheaders.middleware.CorsMiddleware",
     "django.middleware.security.SecurityMiddleware",
@@ -87,6 +126,12 @@ MIDDLEWARE = [
 ]
 
 CORS_ORIGIN_ALLOW_ALL = True
+
+# Restrict CORS to the listed origins when CORS_ALLOWED_ORIGINS is set (comma separated,
+# with scheme). Unset keeps the upstream behaviour of allowing every origin.
+if _env_list("CORS_ALLOWED_ORIGINS"):
+    CORS_ORIGIN_ALLOW_ALL = False
+    CORS_ALLOWED_ORIGINS = _env_list("CORS_ALLOWED_ORIGINS")
 
 CORS_ALLOW_CREDENTIALS = True
 
@@ -192,12 +237,18 @@ EMAIL_HOST = os.getenv("EMAIL_HOST")
 EMAIL_PORT = os.getenv("EMAIL_PORT")
 EMAIL_HOST_USER = os.getenv("SMTP_USERNAME")
 EMAIL_HOST_PASSWORD = os.getenv("SMTP_PASSWORD")
-EMAIL_USE_TLS = True
-EMAIL_USE_SSL = False
+EMAIL_USE_TLS = _env_bool("EMAIL_USE_TLS", True)
+EMAIL_USE_SSL = _env_bool("EMAIL_USE_SSL", False)
 DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL")
+# Fail fast instead of hanging a request when the SMTP server is unreachable.
+EMAIL_TIMEOUT = int(os.getenv("EMAIL_TIMEOUT", "10"))
 
-DOMAIN = "shoonya.ai4bharat.org"
-SITE_NAME = "shoonya.ai4bharat.org"
+if PROD_SECURITY and not EMAIL_HOST:
+    # No SMTP server configured yet: write outgoing mails to the log instead of failing.
+    EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
+
+DOMAIN = os.getenv("DOMAIN", "shoonya.ai4bharat.org")
+SITE_NAME = os.getenv("SITE_NAME", DOMAIN)
 
 DJOSER = {
     "PASSWORD_RESET_CONFIRM_URL": "#/forget-password/confirm/{uid}/{token}",
