@@ -532,8 +532,11 @@ fails the job) and removes the stack (`down -v`); no secret is used. A second st
 the gate (`users`, `workspaces` and the apps whose `tests.py` is empty) and compares what fails with
 `scripts/ci/known-failures.txt`: four tests fail on `master` today (`users.tests.UserTestcase` `test_invite_users` and
 `test_sign_up_user`, `workspaces.tests.UserTestcase` `test_archive` and `test_assign_manager`). They are listed, not skipped:
-a new failure, or a listed test that starts to pass, turns the job red (delete its line when you fix it). The inherited
-`tests.yml` of the upstream project was removed because it could not pass. What they guard:
+a new failure, or a listed test that starts to pass, turns the job red (delete its line when you fix it). Tests of a **new Django app** run in CI only if the app is added to the label list of that step in
+`.github/workflows/backend-tests.yml` (or if its tests live under `backend/shoonya_backend/tests`, which the gate
+discovers); a floor on the number of tests the gate runs is a follow-up idea. The inherited `tests.yml` and `linters.yml`
+(black on Python 3.7, which the hosted runners no longer carry; a repository-wide `black --check` would need a 75-95 file
+reformat, a non-required job on changed files only is a possible follow-up) and upstream's `build-deploy.yaml` were removed. What they guard:
 
 - `test_authorization`: an anonymous sweep over every URL; it fails if a route outside the short public list answers
   an anonymous request (catches the "decorator on a ViewSet method is ignored" mistake).
