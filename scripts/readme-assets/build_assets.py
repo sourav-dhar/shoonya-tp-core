@@ -243,33 +243,31 @@ def languages(T):
     b.append(rect(rx, 104, 330, 432, T["panel"], T["line"], 1.8, 4))
     b.append(native(T, "বাংলা", "bengali", 30, rx + 16, 148))
     b.append(text(rx + 16, 168, "Bengali: in the language list today", 12, False, "start", True, "s2"))
-    t, wd = pill(T, rx + 16, 184, "BEING ADDED  /  open pull request", 12, True, fill="none", stroke=T["verm"], color=T["vtext"], dashed=True, h=26)
+    t, wd = pill(T, rx + 16, 184, "7 DIALECTS  /  live", 12, True, h=26)
     b.append(t)
     sx, sy, sw_, sh = rx + 16, 224, 142, 58
     for i, (nm, sub, nat) in enumerate(DIALECTS):
         c, r = i % 2, i // 2
         x = sx + c * (sw_ + 14)
         y = sy + r * (sh + 10)
-        b.append(f'<rect x="{x}" y="{y}" width="{sw_}" height="{sh}" rx="3" fill="{T["panel2"]}" fill-opacity=".6" stroke="{T["verm"]}" stroke-width="1.6" stroke-dasharray="6 4"/>')
+        b.append(f'<rect x="{x}" y="{y}" width="{sw_}" height="{sh}" rx="3" fill="{T["panel2"]}" stroke="{T["line"]}" stroke-width="1.5"/>')
         b.append(text(x + 10, y + 22, nm, 14, True))
         b.append(native(T, nat, "bengali", 17, x + 10, y + 46))
 
     b.append(text(sx + sw_ + 24, sy + 3 * (sh + 10) + 22, "Khas Bangla is the", 11.5, False, "start", True, "s2"))
     b.append(text(sx + sw_ + 24, sy + 3 * (sh + 10) + 38, "Agartala dialect.", 11.5, False, "start", True, "s2"))
-    b.append(text(rx + 16, 510, "Seven varieties spoken in Tripura, added as", 11.5, False, "start", True, "s2"))
-    b.append(text(rx + 16, 526, "language choices by one open pull request.", 11.5, False, "start", True, "s2"))
+    b.append(text(rx + 16, 510, "Seven varieties spoken in Tripura, live as", 11.5, False, "start", True, "s2"))
+    b.append(text(rx + 16, 526, "language choices next to standard Bengali.", 11.5, False, "start", True, "s2"))
     # key
     ky = 584
     b.append(rect(40, ky - 14, 18, 18, T["ochre"], T["line"], 1.4, 2))
     b.append(text(66, ky, "anchor language", 12.5, False, "start", True))
     b.append(rect(236, ky - 14, 18, 18, T["panel"], T["line"], 1.4, 2))
-    b.append(text(262, ky, "in LANG_CHOICES (master)", 12.5, False, "start", True))
-    b.append(rect(500, ky - 14, 18, 18, "none", T["verm"], 1.6, 2, 'stroke-dasharray="4 3"'))
-    b.append(text(526, ky, "being added, not on master yet", 12.5, False, "start", True))
+    b.append(text(262, ky, "in LANG_CHOICES (master), the dialects too", 12.5, False, "start", True))
     b.append(text(40, 628, "The MT and speech services Shoonya integrates do not support these languages: annotation is manual by design.", 12, False, "start", True, "s2"))
     return frame(T, w, h, "03", "Languages", "".join(b),
                  title="Languages on the survey sheet",
-                 desc="Map of plots: Kokborok as the anchor language, thirteen other Tripura languages, and the seven Bengali dialects of Tripura marked as being added by an open pull request.")
+                 desc="Map of plots: Kokborok as the anchor language, thirteen other Tripura languages, and the seven Bengali dialects of Tripura, which are live in the language list.")
 
 
 # --------------------------------------------------------------------------------- architecture
