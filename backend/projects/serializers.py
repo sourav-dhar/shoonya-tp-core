@@ -52,7 +52,20 @@ class ProjectSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         """A new project is created inside one organisation: its workspace and the datasets it draws
-        from must belong to that same organisation."""
+        from must belong to that same organisation. A stored ``filter_string`` is later turned into a
+        database filter, so it must only use whitelisted lookups (filters/lookups.py)."""
+        if attrs.get("filter_string"):
+            from filters.lookups import LookupRefused
+
+            from .tasks import check_filter_string
+
+            project_type = attrs.get("project_type") or getattr(
+                self.instance, "project_type", None
+            )
+            try:
+                check_filter_string(project_type, attrs["filter_string"])
+            except LookupRefused as e:
+                raise serializers.ValidationError({"filter_string": str(e)})
         if self.instance is None:
             org = attrs.get("organization_id")
             workspace = attrs.get("workspace_id")

@@ -14,6 +14,7 @@ from users.utils import (
 )
 
 from tasks.models import *
+from filters.lookups import LookupRefused, parse_filter_string
 
 from .tasks import (
     conversation_data_machine_translation,
@@ -39,6 +40,19 @@ from shoonya_backend.scope import (
     require_project_edit,
     require_workspace_manage,
 )
+
+
+def _refuse_bad_filter(filter_string):
+    """400 when ``filter_string`` uses anything but whitelisted lookups on dataset columns (review 4, I1).
+    The job repeats the check against the exact model when it runs."""
+    try:
+        parse_filter_string(filter_string, None, keep_blank_values=True)
+    except LookupRefused as e:
+        return Response(
+            {"message": "Invalid filter_string: %s" % e},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    return None
 
 
 def _require_scope_access(user, wid=None, oid=None, did=None):
@@ -320,6 +334,10 @@ def schedule_sentence_text_translate_job(request):
         "automate_missing_data_items", "true"
     )
     filter_string = request.data.get("filter_string", None)
+    refusal = _refuse_bad_filter(filter_string)
+    if refusal is not None:
+        return refusal
+
     sampling_mode = request.data.get("sampling_mode", None)
     sampling_parameters = request.data.get("sampling_parameters_json", None)
     variable_parameters = request.data.get("variable_parameters", None)
@@ -591,6 +609,10 @@ def schedule_ocr_prediction_json_population(request):
         automate_missing_data_items = True
 
     filter_string = request.data.get("filter_string")
+    refusal = _refuse_bad_filter(filter_string)
+    if refusal is not None:
+        return refusal
+
     sampling_mode = request.data.get("sampling_mode")
     sampling_parameters = request.data.get("sampling_parameters_json")
     variable_parameters = request.data.get("variable_parameters")
@@ -635,6 +657,10 @@ def schedule_draft_data_json_population(request):
 
     uid = request.user.id
     filter_string = request.data.get("filter_string")
+    refusal = _refuse_bad_filter(filter_string)
+    if refusal is not None:
+        return refusal
+
     sampling_mode = request.data.get("sampling_mode")
     sampling_parameters = request.data.get("sampling_parameters_json")
     variable_parameters = request.data.get("variable_parameters")
@@ -697,6 +723,10 @@ def schedule_asr_prediction_json_population(request):
         automate_missing_data_items = True
 
     filter_string = request.data.get("filter_string")
+    refusal = _refuse_bad_filter(filter_string)
+    if refusal is not None:
+        return refusal
+
     sampling_mode = request.data.get("sampling_mode")
     sampling_parameters = request.data.get("sampling_parameters_json")
     variable_parameters = request.data.get("variable_parameters")

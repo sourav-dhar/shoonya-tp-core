@@ -32,6 +32,7 @@ from shoonya_backend.pagination import CustomPagination
 from projects.decorators import is_org_owner
 from shoonya_backend.scope import (
     ScopedViewSetMixin,
+    bounded_id_filter,
     can_edit_project,
     can_view_user_activity,
     parse_plain_id,
@@ -113,8 +114,12 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
             return TaskUpdateSerializer
         return TaskSerializer
 
+    #: actions whose URL id is a PROJECT id, not a task id (the frontend calls
+    #: /task/<project id>/find_and_replace_words_in_annotation/ and /task/<project id>/delete_project_tasks/)
+    PROJECT_ID_ACTIONS = ("delete_project_tasks", "find_and_replace_words_in_annotation")
+
     def scoped_id_objects(self):
-        if self.action == "delete_project_tasks":
+        if self.action in self.PROJECT_ID_ACTIONS:
             return visible_projects(self.request.user)  # this route's id is a project id
         return super().scoped_id_objects()
 
@@ -1175,39 +1180,21 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
                     }
                 )
 
-            if "project_task_ids" in request.data:
-                project_task_ids = request.data.get("project_task_ids")
-                if len(project_task_ids) == 0:
-                    return Response(
-                        {
-                            "status": status.HTTP_400_BAD_REQUEST,
-                            "message": "Please enter valid values",
-                        }
+            try:
+                if "project_task_ids" in request.data:
+                    id_filter = bounded_id_filter(ids=request.data.get("project_task_ids"))
+                else:
+                    id_filter = bounded_id_filter(
+                        start=request.data.get("project_task_start_id"),
+                        end=request.data.get("project_task_end_id"),
                     )
-            else:
-                project_task_start_id = request.data.get("project_task_start_id")
-                project_task_end_id = request.data.get("project_task_end_id")
+            except ValueError as error:
+                return Response(
+                    {"status": status.HTTP_400_BAD_REQUEST, "message": str(error)},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
-                if (
-                    project_task_start_id == ""
-                    or project_task_end_id == ""
-                    or project_task_start_id == None
-                    or project_task_end_id == None
-                ):
-                    return Response(
-                        {
-                            "status": status.HTTP_400_BAD_REQUEST,
-                            "message": "Please enter valid values",
-                        }
-                    )
-
-                project_task_ids = [
-                    id for id in range(project_task_start_id, project_task_end_id + 1)
-                ]
-
-            project_tasks = Task.objects.filter(project_id=project).filter(
-                id__in=project_task_ids
-            )
+            project_tasks = Task.objects.filter(project_id=project).filter(**id_filter)
 
             related_annotation_task_ids = [
                 project_task.id for project_task in project_tasks
@@ -1681,6 +1668,22 @@ class AnnotationViewSet(
         if not kwargs.get("partial"):
             raise MethodNotAllowed("PUT")
         return super().update(request, *args, **kwargs)
+
+    def retrieve(self, request, *args, **kwargs):
+        # Review 4: any member of the project could read everybody's annotations by id. Own annotations
+        # always; other people's only for the project's reviewers, super checkers and managers (404 otherwise,
+        # so the id is not confirmed). The frontend reads annotations through /task/<id>/annotations/.
+        annotation = self.get_object()
+        user = request.user
+        project = annotation.task.project_id
+        if not (
+            annotation.completed_by_id == user.id
+            or can_edit_project(user, project)
+            or project.annotation_reviewers.filter(pk=user.pk).exists()
+            or project.review_supercheckers.filter(pk=user.pk).exists()
+        ):
+            return Response({"message": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(self.get_serializer(annotation).data)
 
     def create(self, request):
         task = visible_tasks(request.user).filter(pk=parse_plain_id(request.data.get("task"))).first()

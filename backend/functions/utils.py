@@ -44,9 +44,12 @@ def check_if_particular_organization_owner(request):
             "status": status.HTTP_403_FORBIDDEN,
         }
 
-    organization = Organization.objects.filter(
-        pk=request.data["organization_id"]
-    ).first()
+    organization_id = parse_plain_id(request.data.get("organization_id"))
+    organization = (
+        Organization.objects.filter(pk=organization_id).first()
+        if organization_id is not None
+        else None
+    )
 
     if not organization:
         return {"error": "Organization not found", "status": status.HTTP_404_NOT_FOUND}

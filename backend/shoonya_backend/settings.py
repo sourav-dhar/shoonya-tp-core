@@ -233,7 +233,7 @@ AUTH_USER_MODEL = "users.User"
 
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": (
-        "rest_framework_simplejwt.authentication.JWTAuthentication",
+        "users.authentication.PasswordBoundJWTAuthentication",
         "rest_framework.authentication.SessionAuthentication",
     ),
     # Everything requires a login unless a view opts out explicitly (login, password reset, sign-up

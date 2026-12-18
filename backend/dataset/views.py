@@ -1,3 +1,4 @@
+import os
 import ast
 import json
 import re
@@ -11,6 +12,12 @@ from django.shortcuts import get_object_or_404
 from django_celery_results.models import TaskResult
 from users.serializers import UserFetchSerializer
 from filters import filter
+from filters.lookups import (
+    LookupRefused,
+    clean_lookup_value,
+    filterable_fields,
+    parse_filter_string,
+)
 from projects.serializers import ProjectSerializer
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -28,6 +35,7 @@ from rest_framework.permissions import IsAuthenticated
 from users.models import User
 from shoonya_backend.scope import (
     ScopedViewSetMixin,
+    bounded_id_filter,
     dataset_ids_in_scope,
     parse_plain_id,
     visible_datasets,
@@ -192,6 +200,10 @@ def get_dataset_upload_status(dataset_instance_pk):
 
 
 # Create your views here.
+#: Largest dataset file the upload route accepts (see the comment in `upload`).
+MAX_DATASET_UPLOAD_BYTES = int(os.getenv("DATASET_UPLOAD_MAX_MB", "25")) * 1024 * 1024
+
+
 class DatasetInstanceViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
     """
     ViewSet for Dataset Instance
@@ -325,7 +337,8 @@ class DatasetInstanceViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
 
         dataset_model = apps.get_model("dataset", dataset_instance.dataset_type)
         data_items = dataset_model.objects.filter(instance_id=pk)
-        field_names = set([field.name for field in dataset_model._meta.get_fields()])
+        # plain columns only: no foreign keys or reverse relations
+        field_names = set(filterable_fields(dataset_model))
         for key, value in request.GET.items():
             if key in field_names:
                 kwargs = {f"{key}__icontains": value}
@@ -369,6 +382,17 @@ class DatasetInstanceViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
             )
         dataset = request.FILES["dataset"]
         content_type = dataset.name.split(".")[-1]
+
+        # The file travels through the Celery broker (Redis, 200 MB in total, shared with every other job), as a
+        # string that is a third bigger for spreadsheets: accept far less than the proxy's 100 MB (review 4, Minor).
+        if dataset.size > MAX_DATASET_UPLOAD_BYTES:
+            return Response(
+                {
+                    "message": "The file is too large: at most %d MB per upload. Split it and upload the parts."
+                    % (MAX_DATASET_UPLOAD_BYTES // (1024 * 1024)),
+                },
+                status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            )
 
         # Get the deduplicate option and convert to bool
         deduplicate = request.POST.get("deduplicate", "false")
@@ -1265,7 +1289,15 @@ class DatasetItemsViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
 
             if "search_keys" in request.data:
                 search_dict = {}
-                for key, value in request.data["search_keys"].items():
+                search_keys = request.data["search_keys"]
+                if not isinstance(search_keys, dict):
+                    raise LookupRefused("search_keys must be a mapping")
+                # a key is a plain column of this dataset's item model: no relations, no "__" lookups
+                allowed_columns = filterable_fields(dataset_model)
+                for key, value in search_keys.items():
+                    if key not in allowed_columns:
+                        raise LookupRefused("Unknown search column.")
+                    clean_lookup_value(value)
                     field_type = str(
                         dataset_model._meta.get_field(key).get_internal_type()
                     )
@@ -1280,7 +1312,7 @@ class DatasetItemsViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
 
                 data_items = data_items.filter(**search_dict)
 
-            query_params = dict(parse_qsl(filter_string))
+            query_params = parse_filter_string(filter_string, dataset_model)
             query_params = filter.fix_booleans_in_dict(query_params)
             filtered_set = filter.filter_using_dict_and_queryset(
                 query_params, data_items
@@ -1313,6 +1345,11 @@ class DatasetItemsViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
                     "status": status.HTTP_400_BAD_REQUEST,
                     "message": "Error fetching data items!",
                 }
+            )
+        except LookupRefused as e:
+            return Response(
+                {"message": "Invalid filter: %s" % e},
+                status=status.HTTP_400_BAD_REQUEST,
             )
         except:
             return Response(
@@ -1380,38 +1417,23 @@ class DatasetItemsViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
             dataset_type = dataset_instance.dataset_type
             dataset_model = apps.get_model("dataset", dataset_type)
 
-            if "data_item_ids" in request.data:
-                data_item_ids = request.data.get("data_item_ids")
-                if len(data_item_ids) == 0:
-                    return Response(
-                        {
-                            "status": status.HTTP_400_BAD_REQUEST,
-                            "message": "Please enter valid values",
-                        }
+            try:
+                if "data_item_ids" in request.data:
+                    id_filter = bounded_id_filter(ids=request.data.get("data_item_ids"))
+                else:
+                    id_filter = bounded_id_filter(
+                        start=request.data.get("data_item_start_id"),
+                        end=request.data.get("data_item_end_id"),
                     )
-            else:
-                data_item_start_id = request.data.get("data_item_start_id")
-                data_item_end_id = request.data.get("data_item_end_id")
-                if (
-                    data_item_start_id == ""
-                    or data_item_end_id == ""
-                    or data_item_start_id == None
-                    or data_item_end_id == None
-                ):
-                    return Response(
-                        {
-                            "status": status.HTTP_400_BAD_REQUEST,
-                            "message": "Please enter valid values",
-                        }
-                    )
-
-                data_item_ids = [
-                    id for id in range(data_item_start_id, data_item_end_id + 1)
-                ]
+            except ValueError as error:
+                return Response(
+                    {"status": status.HTTP_400_BAD_REQUEST, "message": str(error)},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
             data_items = dataset_model.objects.filter(
                 instance_id=dataset_instance
-            ).filter(id__in=data_item_ids)
+            ).filter(**id_filter)
             num_data_items = len(data_items)
 
             related_tasks_input_data_ids = [data_item.id for data_item in data_items]

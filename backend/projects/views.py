@@ -16,6 +16,7 @@ import notifications
 from shoonya_backend.pagination import CustomPagination
 from .utils import (
     get_task_ids,
+    assigned_task_ids,
     ocr_word_count,
     get_user_from_query_params,
     get_status_from_query_params,
@@ -37,6 +38,7 @@ from users.models import LANG_CHOICES
 from users.serializers import UserEmailSerializer
 from dataset.serializers import TaskResultSerializer
 from utils.search import process_search_query
+from filters.lookups import LookupRefused
 from django_celery_results.models import TaskResult
 from drf_yasg import openapi
 from drf_yasg.utils import swagger_auto_schema
@@ -72,6 +74,7 @@ from .tasks import (
     export_project_in_place,
     export_project_new_record,
     filter_data_items,
+    check_filter_string,
 )
 
 from shoonya_backend.scope import (
@@ -79,6 +82,7 @@ from shoonya_backend.scope import (
     dataset_ids_in_scope,
     parse_plain_id,
     require_dataset_access,
+    require_org_owner_to_change,
     require_project_view,
     same_organization,
     users_in_organization,
@@ -1330,12 +1334,19 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
                 "sort_type" in request.query_params
                 and request.query_params["sort_type"] == "most_recent_worked_projects"
             ):
-                annotations = Annotation_model.objects.filter(completed_by=request.user)
-                annotations = annotations.order_by("-updated_at")
+                # Only projects the caller can use today (current membership, published, not archived):
+                # `projects` above is that set; the annotation history only orders it (review 4, Minor).
+                allowed_ids = set(projects.values_list("pk", flat=True))
+                annotated_project_ids = (
+                    Annotation_model.objects.filter(
+                        completed_by=request.user, task__project_id__in=allowed_ids
+                    )
+                    .order_by("-updated_at")
+                    .values_list("task__project_id", flat=True)
+                )
                 project_ids = []
                 project_ids_set = set()
-                for annotation in annotations:
-                    project_id = annotation.task.project_id.id
+                for project_id in annotated_project_ids:
                     if project_id not in project_ids_set:
                         project_ids.append(project_id)
                         project_ids_set.add(project_id)
@@ -1345,12 +1356,15 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
                 )
                 for project in unannotated_projects:
                     project_ids.append(project.id)
-                preserved = Case(
-                    *[When(pk=pk, then=pos) for pos, pk in enumerate(project_ids)]
-                )
-                projects = Project.objects.filter(pk__in=project_ids).order_by(
-                    preserved
-                )
+                if project_ids:
+                    preserved = Case(
+                        *[When(pk=pk, then=pos) for pos, pk in enumerate(project_ids)]
+                    )
+                    projects = Project.objects.filter(pk__in=project_ids).order_by(
+                        preserved
+                    )
+                else:
+                    projects = Project.objects.none()
             else:
                 projects = projects.order_by(F("published_at").desc(nulls_last=True))
 
@@ -1472,12 +1486,19 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
                 "sort_type" in request.query_params
                 and request.query_params["sort_type"] == "most_recent_worked_projects"
             ):
-                annotations = Annotation_model.objects.filter(completed_by=request.user)
-                annotations = annotations.order_by("-updated_at")
+                # Only projects the caller can use today (current membership, published, not archived):
+                # `projects` above is that set; the annotation history only orders it (review 4, Minor).
+                allowed_ids = set(projects.values_list("pk", flat=True))
+                annotated_project_ids = (
+                    Annotation_model.objects.filter(
+                        completed_by=request.user, task__project_id__in=allowed_ids
+                    )
+                    .order_by("-updated_at")
+                    .values_list("task__project_id", flat=True)
+                )
                 project_ids = []
                 project_ids_set = set()
-                for annotation in annotations:
-                    project_id = annotation.task.project_id.id
+                for project_id in annotated_project_ids:
                     if project_id not in project_ids_set:
                         project_ids.append(project_id)
                         project_ids_set.add(project_id)
@@ -1487,12 +1508,15 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
                 )
                 for project in unannotated_projects:
                     project_ids.append(project.id)
-                preserved = Case(
-                    *[When(pk=pk, then=pos) for pos, pk in enumerate(project_ids)]
-                )
-                projects = Project.objects.filter(pk__in=project_ids).order_by(
-                    preserved
-                )
+                if project_ids:
+                    preserved = Case(
+                        *[When(pk=pk, then=pos) for pos, pk in enumerate(project_ids)]
+                    )
+                    projects = Project.objects.filter(pk__in=project_ids).order_by(
+                        preserved
+                    )
+                else:
+                    projects = Project.objects.none()
             else:
                 projects = projects.order_by(F("published_at").desc(nulls_last=True))
 
@@ -2198,6 +2222,13 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
             if type(dataset_instance_ids) != list:
                 dataset_instance_ids = [dataset_instance_ids]
             filter_string = request.data.get("filter_string")
+            try:
+                check_filter_string(project_type, filter_string)
+            except LookupRefused as e:
+                return Response(
+                    {"message": "Invalid filter_string: %s" % e},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
             sampling_mode = request.data.get("sampling_mode")
             sampling_parameters = request.data.get("sampling_parameters_json")
             variable_parameters = request.data.get("variable_parameters")
@@ -2248,8 +2279,9 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
         """
         Update project details
         """
-        # creating notifications
         project = Project.objects.get(pk=pk)
+        require_org_owner_to_change(request.user, project, request.data, ("is_archived",))
+        # creating notifications
         title = f"{project.title}:{project.id} Project has been updated"
         notification_type = "project_update"
         notification_ids = get_userids_from_project_id(
@@ -2265,6 +2297,9 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
     @is_project_editor
     @project_is_archived
     def partial_update(self, request, pk=None, *args, **kwargs):
+        require_org_owner_to_change(
+            request.user, Project.objects.get(pk=pk), request.data, ("is_archived",)
+        )
         return super().partial_update(request, pk, *args, **kwargs)
 
     @is_project_editor
@@ -2325,15 +2360,21 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
         try:
             # role check
             if (
-                request.user.role == User.ORGANIZATION_OWNER
-                or request.user.role == User.WORKSPACE_MANAGER
+                request.user.role in (User.ORGANIZATION_OWNER, User.ADMIN, User.WORKSPACE_MANAGER)
                 or request.user.is_superuser
             ):
                 tasks = Task.objects.filter(project_id=pk).order_by("id")
-            elif request.user.role == User.ANNOTATOR:
-                tasks = Task.objects.filter(
-                    project_id=pk, annotation_users=request.user
-                ).order_by("id")
+            else:
+                # annotator, reviewer, super checker: the tasks they work on in this project (the
+                # reviewer and super checker roles used to answer 500 here)
+                mine = Q(annotation_users=request.user)
+                if request.user.role in (User.REVIEWER, User.SUPER_CHECKER):
+                    mine |= Q(review_user=request.user)
+                if request.user.role == User.SUPER_CHECKER:
+                    mine |= Q(super_check_user=request.user)
+                tasks = (
+                    Task.objects.filter(project_id=pk).filter(mine).distinct().order_by("id")
+                )
             tasks = tasks.filter(
                 **process_search_query(
                     request.GET, "data", list(tasks.first().data.keys())
@@ -2533,9 +2574,10 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
         flag = "annotation_status" in request.query_params
         if flag == False:
             task_ids, response = get_task_ids(request)
-            print(task_ids)
             if response != None:
                 return response
+            if task_ids is not None:
+                task_ids = assigned_task_ids(pk, user, user_type, task_ids)
 
         if flag == False and task_ids == None:
             return Response(
@@ -2594,9 +2636,20 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
 
             ann.delete()
 
-            tasks = Task.objects.filter(id__in=task_ids)
+            tasks = Task.objects.filter(project_id=pk, id__in=task_ids)
             if tasks.count() > 0:
                 for task in tasks:
+                    others_work = (
+                        Annotation_model.objects.filter(
+                            task=task, annotation_type=ANNOTATOR_ANNOTATION
+                        )
+                        .exclude(completed_by=user)
+                        .exists()
+                    )
+                    if others_work:
+                        # a co-worker's annotation sits on this task: release only this person
+                        task.annotation_users.remove(user)
+                        continue
                     task.revision_loop_count = {
                         "super_check_count": 0,
                         "review_count": 0,
@@ -2804,6 +2857,8 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
             task_ids, response = get_task_ids(request)
             if response != None:
                 return response
+            if task_ids is not None:
+                task_ids = assigned_task_ids(pk, user, user_type, task_ids)
 
         if flag == False and task_ids == None:
             return Response(
@@ -2849,7 +2904,7 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
                 an.save()
                 an.delete()
 
-            tasks = Task.objects.filter(id__in=task_ids)
+            tasks = Task.objects.filter(project_id=pk, id__in=task_ids)
             if tasks.count() > 0:
                 tasks.update(review_user=None)
                 tasks.update(revision_loop_count=default_revision_loop_count_value())
@@ -3031,6 +3086,8 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
             task_ids, response = get_task_ids(request)
             if response != None:
                 return response
+            if task_ids is not None:
+                task_ids = assigned_task_ids(pk, user, user_type, task_ids)
 
         if flag == False and task_ids == None:
             return Response(
@@ -3060,7 +3117,7 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
                 an.save()
                 an.delete()
 
-            tasks = Task.objects.filter(id__in=task_ids)
+            tasks = Task.objects.filter(project_id=pk, id__in=task_ids)
             if tasks.count() > 0:
                 tasks.update(super_check_user=None)
                 for task in tasks:
@@ -3531,7 +3588,10 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
 
         tas = Task.objects.filter(project_id=pk)
         tas_id = [ts.id for ts in tas]
-        tas_intext = [ts.data["input_text"] for ts in tas]
+        # a task of another project type has no "input_text": export it as empty instead of answering 500
+        tas_intext = [
+            ts.data.get("input_text") if isinstance(ts.data, dict) else None for ts in tas
+        ]
 
         annotation_text_final = []
         reviewer_text_final = []

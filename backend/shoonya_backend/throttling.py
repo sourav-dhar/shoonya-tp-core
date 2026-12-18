@@ -146,3 +146,28 @@ class EmailChangeMinuteThrottle(_UserRateThrottle):
 class EmailChangeHourThrottle(_UserRateThrottle):
     scope = "emailchange_hour"
     rate = os.getenv("EMAIL_CHANGE_THROTTLE_HOUR", "10/hour")
+
+
+class EmailVerifyMinuteThrottle(_UserRateThrottle):
+    """verify_email_updation compares two secret codes: guessing them must not be free."""
+
+    scope = "emailverify_minute"
+    rate = os.getenv("EMAIL_VERIFY_THROTTLE_MINUTE", "10/min")
+
+
+class EmailVerifyHourThrottle(_UserRateThrottle):
+    scope = "emailverify_hour"
+    rate = os.getenv("EMAIL_VERIFY_THROTTLE_HOUR", "30/hour")
+
+
+class InviteMinuteThrottle(_UserRateThrottle):
+    """invite_users / re_invite / request_user create accounts and mail invitation links to addresses the caller
+    names: one call may carry up to 200 addresses, so the number of calls is what is limited."""
+
+    scope = "invite_minute"
+    rate = os.getenv("INVITE_THROTTLE_MINUTE", "6/min")
+
+
+class InviteHourThrottle(_UserRateThrottle):
+    scope = "invite_hour"
+    rate = os.getenv("INVITE_THROTTLE_HOUR", "40/hour")

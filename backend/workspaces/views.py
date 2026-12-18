@@ -5,6 +5,7 @@ from rest_framework.permissions import IsAuthenticated
 from shoonya_backend.scope import (
     ScopedViewSetMixin,
     parse_plain_id,
+    require_org_owner_to_change,
     require_workspace_manage,
     users_in_organization,
     visible_workspaces,
@@ -147,6 +148,10 @@ class WorkspaceScopeMixin(ScopedViewSetMixin):
             require_workspace_manage(request.user, parse_plain_id(self.kwargs["pk"]))
 
 
+#: Settings only an organisation owner / Admin may change (the archive route is owner-only too).
+OWNER_ONLY_FIELDS = ("public_analytics", "is_archived")
+
+
 class WorkspaceViewSet(WorkspaceScopeMixin, viewsets.ModelViewSet):
     queryset = Workspace.objects.all()
     serializer_class = WorkspaceSerializer
@@ -216,12 +221,18 @@ class WorkspaceViewSet(WorkspaceScopeMixin, viewsets.ModelViewSet):
     @is_particular_workspace_manager
     @workspace_is_archived
     def update(self, request, pk=None, *args, **kwargs):
+        require_org_owner_to_change(
+            request.user, self.get_object(), request.data, OWNER_ONLY_FIELDS
+        )
         return super().update(request, *args, **kwargs)
 
     @is_particular_workspace_manager
     @workspace_is_archived
     def partial_update(self, request, pk=None, *args, **kwargs):
         # pk is passed on: the decorators of update() need it (PATCH used to answer 500)
+        require_org_owner_to_change(
+            request.user, self.get_object(), request.data, OWNER_ONLY_FIELDS
+        )
         return super().partial_update(request, pk, *args, **kwargs)
 
     def destroy(self, request, pk=None, *args, **kwargs):
@@ -3357,11 +3368,15 @@ class WorkspaceusersViewSet(WorkspaceScopeMixin, viewsets.ViewSet):
                 return Response(
                     {"message": "Not authorized!"}, status=status.HTTP_403_FORBIDDEN
                 )
-            user_ids = user_id.split(",")
+            user_ids = [part.strip() for part in str(user_id).split(",")]
             invalid_user_ids = []
             for user_id in user_ids:
                 try:
-                    user = User.objects.get(pk=user_id)
+                    plain_id = parse_plain_id(user_id)
+                    if plain_id is None:
+                        invalid_user_ids.append(user_id)
+                        continue
+                    user = User.objects.get(pk=plain_id)
                     if (user.organization) == (workspace.organization):
                         workspace.members.add(user)
                     else:

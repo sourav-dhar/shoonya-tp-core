@@ -44,7 +44,9 @@ Internet --80/443--> Caddy (TLS, compression, security headers)
 - Rate limits (per client IP, counted in Redis so all workers share them): login 10 per minute and 100 per hour,
   password reset 5 per minute and 20 per hour, invite sign-up 10 per minute; per logged-in account: password change
   5 per minute and 20 per hour, e-mail change (`update_email`, which mails a code to any address named) 3 per minute and 10
-  per hour (`EMAIL_CHANGE_THROTTLE_MINUTE`, `EMAIL_CHANGE_THROTTLE_HOUR`). Over the limit the API answers
+  per hour (`EMAIL_CHANGE_THROTTLE_MINUTE`, `EMAIL_CHANGE_THROTTLE_HOUR`), invitations (`invite_users`, `re_invite`,
+  `request_user`; each call may name up to 200 addresses) 6 per minute and 40 per hour (`INVITE_THROTTLE_MINUTE`,
+  `INVITE_THROTTLE_HOUR`). Over the limit the API answers
   `429` with a `Retry-After` header. Override with `LOGIN_THROTTLE_MINUTE`, `LOGIN_THROTTLE_HOUR`,
   `RESET_THROTTLE_MINUTE`, `RESET_THROTTLE_HOUR`, `SIGNUP_THROTTLE_MINUTE` in `.env.prod` (for example `30/min`
   when many annotators sign in from one office network).
@@ -56,7 +58,9 @@ Internet --80/443--> Caddy (TLS, compression, security headers)
 - Token lifetimes: access token 1 day, refresh token 7 days (`JWT_ACCESS_DAYS`, `JWT_REFRESH_DAYS`). The frontend
   does not refresh expired access tokens (its refresh helper is used only by the Label Studio screens, and the
   backend has no `/users/auth/jwt/refresh` route), so users sign in again after a day. A 1-hour access token
-  would log annotators out mid-task until the frontend learns to refresh.
+  would log annotators out mid-task until the frontend learns to refresh. A token carries a keyed fingerprint of the
+  password it was issued for, so a password change or reset ends every earlier token at once (the user signs in again);
+  tokens issued before that change carry no fingerprint and are refused too. A deactivated user answers 401.
 - The Django admin, `/session/`, `/swagger/` and `/redoc/` are not served on the public hostnames (Caddy answers
   404). Caddy also rejects, before they reach Django, writes to `/organizations/public/*`, its detail route, and
   `/users/invite/pending_users*` / `request_user*` without an `Authorization: JWT` header. These edge rules are
@@ -145,6 +149,11 @@ ssh <deploy-user>@<server-ip>
 cd /opt/shoonya/backend && deploy/linode/compose.sh up -d --build
 ```
 
+If the server holds files in `deploy/linode/` that are not on your branch (for example backup scripts and systemd
+units from a branch that is not merged yet), `--delete` would remove them: add `--exclude='deploy/linode/'` and copy
+the files you changed in that directory one by one. List the directory before and after, and never touch the backup
+key or `/etc/shoonya/`.
+
 The first image build is slow (it compiles Python 3.7 dependencies; several minutes on this server).
 `up` runs the one-shot `migrate` service first (migrations and `collectstatic`), then starts `web`, the three Celery
 services and Caddy. Caddy requests the certificates on first start; the DNS names must resolve to the server and
@@ -223,7 +232,8 @@ Everything derives from two values, so moving to a real domain is one edit plus 
 2. Edit `APP_HOST` and `API_HOST` in `/opt/shoonya/.env.prod`.
 3. `deploy/linode/compose.sh up -d` (recreates `web`, Celery and Caddy; Caddy fetches new certificates).
 4. Rebuild the frontend with the new `REACT_APP_BASE_URL=https://<api-host>` and rsync it (step 3).
-5. Check `curl -sI https://<app-host>/` and a login. Old tokens keep working (same `SECRET_KEY`).
+5. Check `curl -sI https://<app-host>/` and a login. Existing tokens keep working (same `SECRET_KEY`, same
+   passwords).
 
 ## Backup and restore
 
@@ -323,6 +333,17 @@ Run them before every deploy. What they guard:
   of the other organisation's data in the body, and the stored data must be unchanged. The build also fails when a
   **new route** appears that the sweep cannot classify: a ViewSet that does not use `ScopedViewSetMixin`, one with ids but
   no fixture in the test, or a plain view that is not listed (with a reason) in `NOT_ID_SCOPED`.
+- `test_wave4_body_sweep`: the other half of the sweep. The id in the path is the caller's OWN object and every id in
+  the body and the query string names an object of a third organisation, for every route (also those with no id in the
+  path), as annotator, reviewer, super checker, workspace manager, owner and Admin role. Celery jobs are captured and
+  mail is read from the outbox; the build fails on a foreign id in a queued job, a mail to a foreign address, any change
+  to the third organisation's rows or a new link to them, a 500 answer, or a route the sweep never reached.
+- `test_wave3_route_sweep` also lists every route that is not a ViewSet (all of `functions/*` one by one, no prefix
+  exemption) and asserts the literal `[0-9]+` id pattern.
+- `test_wave4_unassign`, `test_wave4_lookups`, `test_wave4_id_kinds`, `test_wave4_email_change`, `test_wave4_minor`:
+  regression tests for the fourth review (unassign routes, the lookup whitelist, find-and-replace, update_email, and
+  the smaller items: annotation reads, tokens that die with the password, bulk-delete limits, upload cap, invite
+  limits, owner-only settings).
 - `test_wave3_mass_assignment`: every writable relationship and identity field named in the third review (annotation
   task / author / type / parent, task project and people, project organisation / workspace / datasets, workspace
   organisation, dataset organisation / users / items, people added to projects, workspaces and datasets).
@@ -344,9 +365,15 @@ All rules live in `backend/shoonya_backend/scope.py`; views use it instead of re
 - **Workspace managers** act on the workspaces they manage (and projects they are members of). They cannot read
   reports, member lists or analytics of another workspace of the same organisation, and see activity only of people
   who work in their workspaces.
-- **Annotators, reviewers and super checkers** see the projects they were added to and write only their own annotations
-  (and skip a task). They cannot edit or delete tasks, create projects or write predictions. They see the activity of
-  nobody but themselves.
+- **Annotators, reviewers and super checkers** see the projects they were added to. What the tests pin down for them:
+  they write only their own annotations (an annotator patches only annotations they wrote); the only task update they
+  can make is skipping a task, they cannot delete tasks, create projects or write predictions
+  (`test_wave2_tenancy`); `GET /annotation/<id>/` returns their own annotation, and another person's only to the
+  reviewers, super checkers and managers of that project (`test_wave4_minor`); the unassign routes act only on their
+  own work in that project and never delete a co-worker's annotation (`test_wave4_unassign`); analytics and recent
+  tasks of another user are refused (`test_wave3_scope`). Search and filter keys are limited to the fields of the data
+  (`test_wave4_lookups`), so a search cannot be used to probe other tables. Reading what other members of the *same
+  project* do (task lists, the project's members) is allowed: they work on the same tasks.
 - **Every ViewSet uses `ScopedViewSetMixin`** (`scope.py`). Its URL id must be plain digits (`lookup_value_regex =
   "[0-9]+"`, and the id is re-checked in `initial()`), and before any action runs the id is looked up in the objects
   the caller may see (`scoped_objects()`: visible projects, tasks of those projects, the caller's own organisation,
