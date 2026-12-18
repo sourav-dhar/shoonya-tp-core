@@ -8,8 +8,9 @@ that is stored on `TextAudit.auto_flags` and shown to the auditor. It looks for:
 * junk: replacement characters, control/private-use/unassigned code points, byte-order marks,
   zero-width spaces, long runs of one symbol, and typical mojibake such as "à¦¬".
 
-Which scripts are acceptable per language is configured in `EXPECTED_SCRIPTS`. Kokborok is written in both
-Bengali and Latin script, so both are allowed; tighten the entry once you standardise on one script.
+Which scripts are acceptable per language is configured in `EXPECTED_SCRIPTS`. The Bengali dialects (Khas Bangla,
+Sylheti, ...) are written in Bengali script only. Kokborok is written in both Bengali and Latin script, so both
+are allowed; tighten the entry once you standardise on one script.
 Languages missing from the table are checked for junk and digits only.
 """
 import re
@@ -21,6 +22,13 @@ EXPECTED_SCRIPTS = {
     "Bengali": {"BENGALI"},
     "Assamese": {"BENGALI"},
     "Bishnupriya": {"BENGALI"},
+    "Khas Bangla": {"BENGALI"},
+    "Sylheti": {"BENGALI"},
+    "Noakhali": {"BENGALI"},
+    "Chittagonian": {"BENGALI"},
+    "Cumilla": {"BENGALI"},
+    "Mymensingh": {"BENGALI"},
+    "Dhakaiya": {"BENGALI"},
     "Kokborok": {"BENGALI", "LATIN"},
     "Chakma": {"CHAKMA"},
     "Mog": {"BENGALI", "MYANMAR"},
