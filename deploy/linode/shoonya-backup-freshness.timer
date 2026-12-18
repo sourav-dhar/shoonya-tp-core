@@ -1,0 +1,11 @@
+[Unit]
+Description=Run the off-box Shoonya backup freshness check every 6 hours
+
+[Timer]
+# 05:15 UTC is about 3 hours after the nightly backup; the other runs catch a stalled schedule quickly.
+OnCalendar=*-*-* 05,11,17,23:15:00
+RandomizedDelaySec=300
+Persistent=true
+
+[Install]
+WantedBy=timers.target
