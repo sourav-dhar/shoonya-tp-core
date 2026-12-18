@@ -50,6 +50,8 @@ Shoonya TP Core is a fork of [AI4Bharat/Shoonya-Backend](https://github.com/AI4B
 A dataset for a low-resource language is built from many small human decisions: is this translation right, is this answer correct, did the annotator transcribe what was said. Shoonya TP Core is the service that hands those decisions out, records them, checks them and turns them back into a dataset.
 
 <picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/assets/readme/data-lifecycle-narrow-dark.svg">
+  <source media="(max-width: 600px)" srcset="docs/assets/readme/data-lifecycle-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/data-lifecycle-dark.svg">
   <img src="docs/assets/readme/data-lifecycle-light.svg" width="100%" alt="Seven stages from dataset import, project creation and task allocation through annotation, optional review and super-check, to export, with a loop from review back to the annotator. Below it, a six-step ladder of roles from annotator to admin, and the superuser outside the ladder.">
 </picture>
@@ -58,7 +60,7 @@ A dataset for a low-resource language is built from many small human decisions: 
 - **Create a project** of one of the registered types. The annotation screen (a Label Studio label config) is derived by the server from the project type; it is never taken from a request.
 - **Allocate tasks.** Annotators, reviewers and super checkers pull their next task; a per-project, per-stage database lock stops two people being handed the same one.
 - **Annotate, review, super-check.** Review and super-check are optional per project (`Annotation Only`, `Review Enabled`, `Supercheck Enabled`).
-- **Export** the finished data as CSV, TSV or JSON, either back onto the original records or as new records.
+- **Export** the finished tasks back onto the dataset (in place, or as new records, depending on the project type), then download the dataset or the project data as CSV, TSV or JSON.
 
 The task status follows the stages (simplified: stages a project does not enable are skipped):
 
@@ -68,6 +70,7 @@ stateDiagram-v2
     incomplete --> annotated: annotator submits
     annotated --> reviewed: reviewer accepts
     reviewed --> super_checked: super checker accepts
+    annotated --> incomplete: reviewer sends back (to_be_revised)
     reviewed --> annotated: super checker rejects
     super_checked --> exported: export
 ```
@@ -93,7 +96,7 @@ The full list of changes against upstream is in [`FORK_NOTES.md`](FORK_NOTES.md)
   <img src="docs/assets/readme/languages-light.svg" width="100%" alt="Survey sheet of language plots. Kokborok is the anchor plot, next to Chakma and Bishnupriya written in their own scripts and eleven more Tripura languages. A second panel shows Bengali and seven dialects of Tripura outlined with dashed lines because they are being added by an open pull request.">
 </picture>
 
-The language list is `LANG_CHOICES` in [`backend/utils/constants.py`](backend/utils/constants.py). Kokborok is the anchor language; the other Tripura languages were added alongside it. No machine-translation or speech service supports these languages, so annotation is manual by design and the machine-translation language maps were deliberately not extended.
+The language list is `LANG_CHOICES` in [`backend/utils/constants.py`](backend/utils/constants.py). Kokborok is the anchor language; the other Tripura languages were added alongside it. The machine-translation and speech services Shoonya integrates do not support these languages, so annotation is manual by design and the machine-translation language maps were deliberately not extended.
 
 | Language | Native-script name | Status on `master` |
 |---|---|---|
@@ -102,12 +105,14 @@ The language list is `LANG_CHOICES` in [`backend/utils/constants.py`](backend/ut
 | Mog (Marma), Mizo, Garo | | In the language list |
 | Bishnupriya | বিষ্ণুপ্রিয়া | In the language list (stored as `Bishnupriya`: language fields are capped at 15 characters) |
 | Halam, Reang, Jamatia, Noatia, Darlong, Kuki, Orang, Uchai | | In the language list |
-| Bengali, Manipuri, Hindi, Santali, English and the other Indian languages upstream ships | | In the language list |
+| Bengali, Manipuri, Hindi, Santali, English and the other languages upstream ships | | In the language list |
 | **Bengali dialects of Tripura**: Khas Bangla (Agartala), Sylheti, Noakhali, Chittagonian, Cumilla, Mymensingh, Dhakaiya | | **Being added** by an open pull request; not on `master` yet |
 
 ## Architecture
 
 <picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/assets/readme/architecture-narrow-dark.svg">
+  <source media="(max-width: 600px)" srcset="docs/assets/readme/architecture-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/architecture-dark.svg">
   <img src="docs/assets/readme/architecture-light.svg" width="100%" alt="Architecture: the browser talks to Caddy, which serves the static frontend build and proxies the API host to gunicorn running Django and DRF. Django uses PostgreSQL and Redis. Redis feeds two Celery workers and a scheduler. Optional SMTP and an encrypted off-box backup hang off the side. Ochre dots travel along the flow lines.">
 </picture>
@@ -132,6 +137,8 @@ Email is optional: with no SMTP server configured, outgoing mail (password reset
 ## Request lifecycle
 
 <picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/assets/readme/request-lifecycle-narrow-dark.svg">
+  <source media="(max-width: 600px)" srcset="docs/assets/readme/request-lifecycle-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/request-lifecycle-dark.svg">
   <img src="docs/assets/readme/request-lifecycle-light.svg" width="100%" alt="The eight checks every API request passes in order: edge, authentication, permission, throttle, scope, role and object checks, serializer and response, each with the status code returned if it fails: 401, 403, 429, 404 and 400.">
 </picture>
@@ -151,6 +158,8 @@ The order is the order DRF runs things in. In [`ScopedViewSetMixin.initial()`](b
 ## Security model
 
 <picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/assets/readme/security-layers-narrow-dark.svg">
+  <source media="(max-width: 600px)" srcset="docs/assets/readme/security-layers-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/security-layers-dark.svg">
   <img src="docs/assets/readme/security-layers-light.svg" width="100%" alt="Eight horizontal layers lighting up in order from the edge to recovery: edge, network, identity, throttling, authorisation, input handling, output handling and backups, each listing its controls.">
 </picture>
@@ -160,7 +169,7 @@ The platform is multi-tenant (every project, dataset and workspace belongs to on
 | Layer | Controls | In the code |
 |---|---|---|
 | Edge | TLS with HSTS, security headers, a restrictive Content-Security-Policy (the full script policy is being rolled out in report-only mode first), the admin site and API docs not served on public hosts, a 100 MB request body cap | [`deploy/linode/Caddyfile`](deploy/linode/Caddyfile) |
-| Network | Only Caddy publishes ports; Postgres, Redis and gunicorn are internal; Django containers run as an unprivileged user with all capabilities dropped, `no-new-privileges` and memory limits | [`docker-compose-linode.yml`](docker-compose-linode.yml) |
+| Network | Only Caddy publishes ports; Postgres, Redis and gunicorn are internal; the long-running Django containers (`web`, `celery`, `celery-low`, `celery-beat`) run as an unprivileged user with all capabilities dropped and `no-new-privileges`, and every long-running service has a memory limit; the one-shot `migrate` service runs as root to prepare the static-files volume and then exits | [`docker-compose-linode.yml`](docker-compose-linode.yml) |
 | Identity | JWT bound to the password fingerprint; reset tokens bound to the account, single use and valid for two hours; login and reset give no hints about which emails exist; accounts must be approved and active | [`users/authentication.py`](backend/users/authentication.py), [`users/models.py`](backend/users/models.py) |
 | Throttling | Per-client-address limits on login, reset and sign-up; per-account limits on the global rate, password change, e-mail change and invitations; a 60 s PostgreSQL statement timeout for web requests | [`shoonya_backend/throttling.py`](backend/shoonya_backend/throttling.py), [`settings.py`](backend/shoonya_backend/settings.py) |
 | Authorisation | Default-deny `IsAuthenticated`; `ScopedViewSetMixin` on every ViewSet, so an object outside the caller's scope does not exist for them; organisation tenancy; a role ceiling on who can grant what | [`shoonya_backend/access.py`](backend/shoonya_backend/access.py), [`scope.py`](backend/shoonya_backend/scope.py) |
@@ -168,7 +177,7 @@ The platform is multi-tenant (every project, dataset and workspace belongs to on
 | Output | CSV and TSV formula-injection guard; slim records for fellow project members; JSON-only renderer in production | [`utils/csv_safe.py`](backend/utils/csv_safe.py) |
 | Recovery | Nightly dump, local copy kept 14 days, then encrypted with [age](https://age-encryption.org) to a public key and uploaded off the box; the server cannot decrypt what it uploaded; size and checksum are verified after upload; a restore-test script | [`deploy/linode/backup.sh`](deploy/linode/backup.sh), [`backup-offsite.sh`](deploy/linode/backup-offsite.sh), [`restore-test.sh`](deploy/linode/restore-test.sh) |
 
-The platform has been through repeated independent security reviews. Each fix is pinned by regression tests (see [Testing](#testing)), and the build fails if a new route appears that the permission sweep cannot classify. The findings themselves are not published here. Please report suspected vulnerabilities privately to the repository owner through GitHub rather than in a public issue.
+The platform has been through repeated independent security reviews. Fixes are pinned by regression tests (see [Testing](#testing)), and the test suite fails if a new route appears that the permission sweep cannot classify (`test_wave3_route_sweep`). The findings themselves are not published here. Please report suspected vulnerabilities privately to the repository owner through GitHub rather than in a public issue.
 
 The permission model, rate limits and token lifetimes are written out in full in [`docs/DEPLOY_LINODE.md`](docs/DEPLOY_LINODE.md#who-may-do-what-permission-model).
 
@@ -328,10 +337,10 @@ To use the web interface, run the [frontend](https://github.com/sourav-dhar/shoo
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/deployment-dark.svg">
-  <img src="docs/assets/readme/deployment-light.svg" width="100%" alt="Single-server topology: users reach a cloud firewall and then ufw on one 8 GB virtual machine. Inside it a compose network runs Caddy, web, Postgres, Redis, two Celery workers, the scheduler and a one-shot migrate service. A systemd timer dumps the database nightly, encrypts it and uploads it to a private bucket off the box; the age private key stays on the owner's laptop.">
+  <img src="docs/assets/readme/deployment-light.svg" width="100%" alt="Single-server topology: users reach a cloud firewall and then ufw on one small virtual machine. Inside it a compose network runs Caddy, web, Postgres, Redis, two Celery workers, the scheduler and a one-shot migrate service. A systemd timer dumps the database nightly, encrypts it and uploads it to a private bucket off the box; the age private key is held offline by the owner.">
 </picture>
 
-The reference deployment is one small VM (8 GB, Ubuntu LTS) running the compose stack in [`docker-compose-linode.yml`](docker-compose-linode.yml), written for Linode but with nothing provider-specific in it. The complete runbook, with the hardening order, secrets, updates, domain changes, backups and restores, is [`docs/DEPLOY_LINODE.md`](docs/DEPLOY_LINODE.md). Addresses in it are placeholders (`<server-ip>`, `<bucket>`); keep the real ones private.
+The reference deployment is a small VM (Ubuntu LTS) running the compose stack in [`docker-compose-linode.yml`](docker-compose-linode.yml), written for Linode but with nothing provider-specific in it. The complete runbook, with the hardening order, secrets, updates, domain changes, backups and restores, is [`docs/DEPLOY_LINODE.md`](docs/DEPLOY_LINODE.md). Addresses in it are placeholders (`<server-ip>`, `<bucket>`); keep the real ones private.
 
 | File | Purpose |
 |---|---|
@@ -357,8 +366,8 @@ docker compose -f docker-compose-test.yml down
 ```
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/tests-terminal-dark.svg">
-  <img src="docs/assets/readme/tests-terminal-light.svg" width="100%" alt="Terminal: the test command starts a test database, a row of dots shows tests passing, and the run ends with OK.">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/tests-map-dark.svg">
+  <img src="docs/assets/readme/tests-map-light.svg" width="100%" alt="Nine groups of test modules and what each protects: anonymous access, foreign ids in URLs and in request bodies, roles and tenancy, accounts and tokens, rate limits, finished work, content safety, and legitimate flows that must keep working.">
 </picture>
 
 > [!WARNING]
@@ -366,13 +375,13 @@ docker compose -f docker-compose-test.yml down
 
 The full run takes a few minutes. The suites live in [`backend/shoonya_backend/tests/`](backend/shoonya_backend/tests) and cover:
 
-- **Route sweeps.** Every URL is called anonymously and as each role, with ids of another organisation written in many forms; every answer must be a refusal with none of that organisation's data in it. The build fails when a new route appears that the sweep cannot classify.
+- **Route sweeps.** Every URL is called anonymously and as each role, with ids of another organisation written in many forms; every answer must be a refusal with none of that organisation's data in it. The test suite fails when a new route appears that the sweep cannot classify (`test_wave3_route_sweep`).
 - **Tenancy and privileges.** Cross-organisation access, role escalation, workspace-manager scope, members seeing only what they should.
 - **Mass assignment and body sweeps.** Every writable relationship or identity field, and foreign ids placed in request bodies and query strings.
 - **Authentication.** Login and reset throttling (including behind the proxy's `X-Forwarded-For`), password reset tokens, tokens that die with the password, e-mail change.
 - **Label config policy**, search lookups, bulk-delete limits, exports and the CSV formula guard.
 
-At the time of writing the whole suite passes on `master`; there are no known failing tests to list. `.github/workflows/tests.yml` and `linters.yml` are inherited from upstream and run on pull requests, but the Docker stack above is the authoritative check. Format with [`black`](https://black.readthedocs.io) before opening a pull request (`black ./backend/`).
+At the time of writing the whole suite passes on `master`; there are no known failing tests to list. `.github/workflows/tests.yml` and `linters.yml` are inherited from upstream and have not run on this fork (`tests.yml` installs a requirements file that no longer exists), so the Docker stack above is the only check. Format with [`black`](https://black.readthedocs.io) before opening a pull request (`black ./backend/`).
 
 ## Roadmap (Planned)
 
@@ -429,7 +438,7 @@ At the time of writing the whole suite passes on `master`; there are no known fa
 
 Issues and pull requests are welcome. For a change:
 
-1. Branch from `master`, make the change, and add or update tests in `backend/shoonya_backend/tests/`. A new route must use `ScopedViewSetMixin` and implement `scoped_objects()`; the route sweep fails otherwise.
+1. Branch from `master`, make the change, and add or update tests in `backend/shoonya_backend/tests/`. A new route must use `ScopedViewSetMixin` and implement `scoped_objects()`; the route sweep in the test suite fails otherwise.
 2. Run the [test stack](#testing) and `black ./backend/`.
 3. Open the pull request against this repository's `master`. If you use the GitHub CLI, pass `--repo sourav-dhar/shoonya-tp-core`: a bare `gh pr create` in a fork can resolve to the upstream AI4Bharat repository.
 

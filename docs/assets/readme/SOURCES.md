@@ -14,7 +14,8 @@ placeholders where the runbook uses them (`<host>`, `<bucket>`).
 | `security-layers-*.svg` | Eight layers and their controls | the files named in the README's security table |
 | `data-model-*.svg` | Entities and relations | `backend/*/models.py` |
 | `deployment-*.svg` | Single-server topology | `docs/DEPLOY_LINODE.md`, `deploy/linode/` |
-| `tests-terminal-*.svg` | Animated terminal of the test command | an abridged rendering of a real run of `docker compose -f docker-compose-test.yml run --rm web python manage.py test shoonya_backend --noinput` (it passed); the dots stand in for the real progress line |
+| `tests-map-*.svg` | Test modules grouped by what they protect | the module docstrings in `backend/shoonya_backend/tests/` |
+| `*-narrow-*.svg` | Stacked, larger-type variants of the architecture, security, lifecycle and request infographics for phone widths (the README picks them with `max-width: 600px`) | same as the wide versions |
 
 ## Style
 
@@ -31,13 +32,13 @@ off under `prefers-reduced-motion`. There is no JavaScript and no external refer
 
 ```bash
 python3 -m venv venv && venv/bin/pip install fonttools uharfbuzz brotli
-# optional: terminal lines of a real run as JSON [["text", "cmd|dots|out|ok", delay_seconds], ...]
-TEST_LINES=testlines.json venv/bin/python scripts/readme-assets/build_assets.py
+npm install --prefix /tmp/fonts @fontsource-variable/anek-bangla @fontsource/noto-sans-chakma   # or any node_modules holding them
+venv/bin/python scripts/readme-assets/build_assets.py --font-dir /tmp/fonts/node_modules
 ```
 
 `scripts/readme-assets/build_assets.py` writes into this directory; `svgkit.py` holds the shared drawing helpers and
 palette; `nativetext.py` shapes text with HarfBuzz and outlines it with fontTools. The fonts are read from the
-`@fontsource` packages in the sibling frontend repository's `node_modules` (override with `FONT_DIR`):
+`@fontsource` packages in the `node_modules` directory given with `--font-dir` (or `FONT_DIR`):
 
 - Anek Bangla (`@fontsource-variable/anek-bangla`), SIL Open Font License 1.1
 - Noto Sans Chakma (`@fontsource/noto-sans-chakma`), SIL Open Font License 1.1
@@ -47,5 +48,6 @@ Embedding outlines of OFL fonts is permitted. The generator is not run in CI.
 ## Checks done
 
 Each SVG was validated as XML, then screenshotted in Chromium at 900 px and 360 px wide, light and dark, and the
-animated states were captured a few seconds in. The README was rendered with GitHub's markdown API and every relative link
+animated states were captured a few seconds in. Text fit was also checked with DejaVu Sans and DejaVu Sans Mono substituted for the
+system stack, as a worst case for the wide fallback fonts found on Linux. The README was rendered with GitHub's markdown API and every relative link
 and image path was checked.
