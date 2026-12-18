@@ -306,10 +306,7 @@ def get_user_from_query_params(
     project = Project.objects.get(pk=pk)
     user_id_key = user_type + "_id"
     if user_id_key in dict(request.query_params).keys():
-        is_manager = (
-            request.user in project.workspace_id.managers.all()
-            or can_edit_project(request.user, project)
-        )
+        is_manager = can_edit_project(request.user, project)
         if not is_manager:
             return None, Response(
                 {
@@ -331,6 +328,57 @@ def get_user_from_query_params(
             status=status.HTTP_403_FORBIDDEN,
         )
     return request.user, None
+
+
+def editor_deallocation_users(request, user_type, pk, status_type):
+    """``(users, response)`` for "deallocate by task ids" as a project editor does it from the Advanced Operation
+    screen: the body names tasks, the query names nobody (no ``<user_type>_id``, no ``<status_type>_status``).
+    Then the people who hold those tasks in that role (in this project only) are the ones whose work is given
+    back. ``(None, None)`` for every other request, which the ordinary rules handle (the caller's own work, or the
+    person named by ``<user_type>_id``). Callers who do not run the project never get here: they act on their
+    own tasks only."""
+    if (
+        user_type + "_id" in request.query_params
+        or status_type + "_status" in request.query_params
+    ):
+        return None, None
+    project = Project.objects.get(pk=pk)
+    if not caller_edits_project(request, project):
+        return None, None
+    task_ids, response = get_task_ids(request)
+    if response is not None:
+        return None, response
+    if task_ids is None:
+        return None, None
+    link = UNASSIGN_ROLES[user_type][1]
+    holders = Task.objects.filter(project_id=pk, id__in=task_ids).values_list(
+        link, flat=True
+    )
+    return list(User.objects.filter(pk__in=set(i for i in holders if i is not None))), None
+
+
+def unassign_for_callers(unassign_one, request, pk, user_type, status_type):
+    """Runs ``unassign_one(request, pk, user)`` for the person the request is about: the caller or the named
+    person (``get_user_from_query_params``), or, for an editor who gives task ids and names nobody, for each
+    person who holds those tasks."""
+    users, response = editor_deallocation_users(request, user_type, pk, status_type)
+    if response is not None:
+        return response
+    if users is None:
+        user, response = get_user_from_query_params(request, user_type, pk)
+        if response is not None:
+            return response
+        return unassign_one(request, pk, user)
+    done = False
+    for user in users:
+        response = unassign_one(request, pk, user)
+        if response.status_code >= 400:
+            return response
+        done = done or response.data.get("message") == "Tasks unassigned"
+    return Response(
+        {"message": "Tasks unassigned" if done else "No tasks to unassign"},
+        status=status.HTTP_200_OK,
+    )
 
 
 def get_status_from_query_params(request, status_type):
@@ -397,14 +445,44 @@ SELF_UNASSIGN_BLOCKED_TASK_STATUS = {
 
 
 def caller_edits_project(request, project):
-    """True for the people who may unassign other people's (and finished) work: workspace manager,
-    organisation owner/Admin, superuser."""
+    """True for the people who may unassign other people's (and finished) work: workspace manager (by role,
+    not just by the ``managers`` list), organisation owner/Admin, superuser. A manager who was demoted but is
+    still listed in the workspace is none of those (review 6)."""
     from shoonya_backend.scope import can_edit_project
 
-    return can_edit_project(request.user, project) or (
-        project.workspace_id_id is not None
-        and project.workspace_id.managers.filter(pk=request.user.pk).exists()
+    return can_edit_project(request.user, project)
+
+
+#: Annotation type -> the key of ``SELF_UNASSIGN_BLOCKED_TASK_STATUS`` (the stage that annotation belongs to).
+ANNOTATION_TYPE_STAGE = {1: "annotator", 2: "reviewer", 3: "superchecker"}
+
+
+def refuse_rewriting_finished_work(request, project, annotation, task):
+    """A response (403) when a person who is NOT a project editor would rewrite an annotation of theirs (PATCH,
+    find and replace) after the task moved past its stage, or, for an annotator, work a review has been built on
+    (a review that is not ``to_be_revised``); None otherwise. The loops that exist on purpose (revising after
+    ``to_be_revised``, re-reviewing after a super check rejection, autosave while working) never meet these
+    conditions. Project editors are not limited."""
+    if caller_edits_project(request, project):
+        return None
+    refusal = Response(
+        {
+            "message": "This work is finished and later stages are built on it; ask a project manager "
+            "to reset it."
+        },
+        status=status.HTTP_403_FORBIDDEN,
     )
+    stage = ANNOTATION_TYPE_STAGE.get(annotation.annotation_type)
+    if stage is None or task.task_status in SELF_UNASSIGN_BLOCKED_TASK_STATUS[stage]:
+        return refusal
+    if (
+        stage == "annotator"
+        and Annotation_model.objects.filter(parent_annotation=annotation)
+        .exclude(annotation_status="to_be_revised")
+        .exists()
+    ):
+        return refusal
+    return None
 
 
 def refuse_destroying_downstream_work(request, project, user_type, flag, status_value, ann):

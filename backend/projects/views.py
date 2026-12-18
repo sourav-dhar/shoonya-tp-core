@@ -20,6 +20,7 @@ from .utils import (
     assigned_task_ids,
     ocr_word_count,
     get_user_from_query_params,
+    unassign_for_callers,
     get_status_from_query_params,
     get_annotations_for_project,
     refuse_destroying_downstream_work,
@@ -2633,10 +2634,12 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
         """
         Unassigns all unlabeled tasks from an annotator.
         """
+        return unassign_for_callers(
+            self._unassign_tasks_of, request, pk, "annotator", "annotation"
+        )
+
+    def _unassign_tasks_of(self, request, pk, user):
         user_type = "annotator"
-        user, response = get_user_from_query_params(request, user_type, pk)
-        if response != None:
-            return response
 
         status_type = "annotation"
         annotation_status = get_status_from_query_params(request, status_type)
@@ -2923,10 +2926,12 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
         """
         Unassigns all labeled tasks from a reviewer.
         """
+        return unassign_for_callers(
+            self._unassign_review_tasks_of, request, pk, "reviewer", "review"
+        )
+
+    def _unassign_review_tasks_of(self, request, pk, user):
         user_type = "reviewer"
-        user, response = get_user_from_query_params(request, user_type, pk)
-        if response != None:
-            return response
 
         status_type = "review"
         review_status = get_status_from_query_params(request, status_type)
@@ -3162,10 +3167,12 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
         """
         Unassigns all labeled tasks from a superchecker.
         """
+        return unassign_for_callers(
+            self._unassign_supercheck_tasks_of, request, pk, "superchecker", "supercheck"
+        )
+
+    def _unassign_supercheck_tasks_of(self, request, pk, user):
         user_type = "superchecker"
-        user, response = get_user_from_query_params(request, user_type, pk)
-        if response != None:
-            return response
 
         status_type = "supercheck"
         supercheck_status = get_status_from_query_params(request, status_type)
