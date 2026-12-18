@@ -29,7 +29,7 @@ from rest_framework.decorators import action, api_view
 from rest_framework.permissions import IsAuthenticated
 from django.core.paginator import Paginator
 from drf_yasg.utils import swagger_auto_schema
-from shoonya_backend.pagination import CustomPagination, clamp_records
+from shoonya_backend.pagination import CustomPagination, clamp_page, clamp_records
 from projects.decorators import is_org_owner
 from shoonya_backend.scope import (
     ScopedViewSetMixin,
@@ -2982,7 +2982,9 @@ def get_celery_tasks(request):
 
     if "error" in filtered_tasks:
         return JsonResponse({"message": filtered_tasks["error"]}, status=503)
-    page_number = request.GET.get("page")
+    # without ``page`` the superuser's queue screen gets the whole queue; a ``page`` that is empty or not a number is
+    # page 1 (an empty one used to switch the pagination off)
+    page_number = clamp_page(request.GET["page"]) if "page" in request.GET else None
     page_size = clamp_records(request.GET.get("page_size", 10))
     data = paginate_queryset(filtered_tasks, page_number, page_size)
     return JsonResponse(data["results"], safe=False)

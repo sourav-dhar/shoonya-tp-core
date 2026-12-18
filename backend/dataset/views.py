@@ -5,7 +5,7 @@ import re
 from base64 import b64encode
 from urllib.parse import parse_qsl
 from utils.pagination import paginate_queryset
-from shoonya_backend.pagination import clamp_records
+from shoonya_backend.pagination import clamp_page, clamp_records
 from django.apps import apps
 from django.db.models import Q
 from django.http import StreamingHttpResponse
@@ -633,8 +633,9 @@ class DatasetInstanceViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
                 except:
                     # Handle the project ID exception
                     serializer.data[i]["project_id"] = "Not ID found"
-        page_number = request.query_params.get("page", "1")
-        page_number = int(page_number)
+        # a page that is not a plain number is page 1 (``int(page)`` made ``page=abc`` a 500; an empty page also
+        # switched the pagination off)
+        page_number = clamp_page(request.query_params.get("page", "1"))
         page_size = clamp_records(request.query_params.get("page_size", "10"))
         serializer_dict = {i: serializer.data[i] for i in range(len(serializer.data))}
         data = paginate_queryset(serializer_dict, page_number, page_size)
