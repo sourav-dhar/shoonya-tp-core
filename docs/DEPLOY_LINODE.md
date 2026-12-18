@@ -232,8 +232,8 @@ Everything derives from two values, so moving to a real domain is one edit plus 
 2. Edit `APP_HOST` and `API_HOST` in `/opt/shoonya/.env.prod`.
 3. `deploy/linode/compose.sh up -d` (recreates `web`, Celery and Caddy; Caddy fetches new certificates).
 4. Rebuild the frontend with the new `REACT_APP_BASE_URL=https://<api-host>` and rsync it (step 3).
-5. Check `curl -sI https://<app-host>/` and a login. Old tokens keep working (same `SECRET_KEY`) until the owner's
-   password changes.
+5. Check `curl -sI https://<app-host>/` and a login. Existing tokens keep working (same `SECRET_KEY`, same
+   passwords).
 
 ## Backup and restore
 
