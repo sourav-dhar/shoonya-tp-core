@@ -1,0 +1,535 @@
+{
+ "status": 200,
+ "headers": {
+  "content-type": "application/json"
+ },
+ "body": {
+  "splits": [
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "aai_Latn",
+    "split": "test"
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "aai_Latn",
+    "split": "train"
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "aak_Latn",
+    "split": "test"
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "aak_Latn",
+    "split": "train"
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "aau_Latn",
+    "split": "test"
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "aau_Latn",
+    "split": "train"
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "aaz_Latn",
+    "split": "test"
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "aaz_Latn",
+    "split": "train"
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "aba_Latn",
+    "split": "test"
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "aba_Latn",
+    "split": "train"
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "abk_Cyrl",
+    "split": "test"
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "abk_Cyrl",
+    "split": "train"
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "abq_Cyrl",
+    "split": "test"
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "abq_Cyrl",
+    "split": "train"
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "abs_Latn",
+    "split": "test"
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "abs_Latn",
+    "split": "train"
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "abt_Latn",
+    "split": "test"
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "abt_Latn",
+    "split": "train"
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "abx_Latn",
+    "split": "test"
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "abx_Latn",
+    "split": "train"
+   }
+  ],
+  "splits__trimmed_from": 2640,
+  "pending": [],
+  "failed": [
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "abi_Latn",
+    "error": {
+     "error": "Cannot get the split names for the config 'abi_Latn' of the dataset.",
+     "cause_exception": "SplitsNotFoundError",
+     "cause_message": "The split names could not be parsed from the dataset config.",
+     "cause_traceback": [
+      "Traceback (most recent call last):\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 286, in get_dataset_config_info\n    for split_generator in builder._split_generators(\n                           ~~~~~~~~~~~~~~~~~~~~~~~~~^\n        StreamingDownloadManager(base_path=builder.base_path, download_config=download_config)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/packaged_modules/parquet/parquet.py\", line 138, in _split_generators\n    raise ValueError(\n        f\"At least one valid data file must be specified, all the data_files are invalid: {self.config.data_files}\"\n    )\n",
+      "ValueError: At least one valid data file must be specified, all the data_files are invalid: {'test': [], 'train': ['hf://datasets/HuggingFaceFW/fineweb-2@af9c13333eb981300149d5ca60a8e9d659b276b9/data/abi_Latn/train/000_00000.parquet']}\n",
+      "\nThe above exception was the direct cause of the following exception:\n\n",
+      "Traceback (most recent call last):\n",
+      "  File \"/src/services/worker/src/worker/job_runners/config/split_names.py\", line 68, in compute_split_names_from_streaming_response\n    for split in get_dataset_split_names(\n                 ~~~~~~~~~~~~~~~~~~~~~~~^\n        path=dataset,\n        ^^^^^^^^^^^^^\n        config_name=config,\n        ^^^^^^^^^^^^^^^^^^^\n        token=hf_token,\n        ^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 340, in get_dataset_split_names\n    info = get_dataset_config_info(\n        path,\n    ...<6 lines>...\n        **config_kwargs,\n    )\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 291, in get_dataset_config_info\n    raise SplitsNotFoundError(\"The split names could not be parsed from the dataset config.\") from err\n",
+      "datasets.inspect.SplitsNotFoundError: The split names could not be parsed from the dataset config.\n"
+     ]
+    }
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "abn_Latn",
+    "error": {
+     "error": "Cannot get the split names for the config 'abn_Latn' of the dataset.",
+     "cause_exception": "SplitsNotFoundError",
+     "cause_message": "The split names could not be parsed from the dataset config.",
+     "cause_traceback": [
+      "Traceback (most recent call last):\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 286, in get_dataset_config_info\n    for split_generator in builder._split_generators(\n                           ~~~~~~~~~~~~~~~~~~~~~~~~~^\n        StreamingDownloadManager(base_path=builder.base_path, download_config=download_config)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/packaged_modules/parquet/parquet.py\", line 138, in _split_generators\n    raise ValueError(\n        f\"At least one valid data file must be specified, all the data_files are invalid: {self.config.data_files}\"\n    )\n",
+      "ValueError: At least one valid data file must be specified, all the data_files are invalid: {'test': [], 'train': ['hf://datasets/HuggingFaceFW/fineweb-2@af9c13333eb981300149d5ca60a8e9d659b276b9/data/abn_Latn/train/000_00000.parquet']}\n",
+      "\nThe above exception was the direct cause of the following exception:\n\n",
+      "Traceback (most recent call last):\n",
+      "  File \"/src/services/worker/src/worker/job_runners/config/split_names.py\", line 68, in compute_split_names_from_streaming_response\n    for split in get_dataset_split_names(\n                 ~~~~~~~~~~~~~~~~~~~~~~~^\n        path=dataset,\n        ^^^^^^^^^^^^^\n        config_name=config,\n        ^^^^^^^^^^^^^^^^^^^\n        token=hf_token,\n        ^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 340, in get_dataset_split_names\n    info = get_dataset_config_info(\n        path,\n    ...<6 lines>...\n        **config_kwargs,\n    )\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 291, in get_dataset_config_info\n    raise SplitsNotFoundError(\"The split names could not be parsed from the dataset config.\") from err\n",
+      "datasets.inspect.SplitsNotFoundError: The split names could not be parsed from the dataset config.\n"
+     ]
+    }
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "adh_Latn",
+    "error": {
+     "error": "Cannot get the split names for the config 'adh_Latn' of the dataset.",
+     "cause_exception": "SplitsNotFoundError",
+     "cause_message": "The split names could not be parsed from the dataset config.",
+     "cause_traceback": [
+      "Traceback (most recent call last):\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 286, in get_dataset_config_info\n    for split_generator in builder._split_generators(\n                           ~~~~~~~~~~~~~~~~~~~~~~~~~^\n        StreamingDownloadManager(base_path=builder.base_path, download_config=download_config)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/packaged_modules/parquet/parquet.py\", line 138, in _split_generators\n    raise ValueError(\n        f\"At least one valid data file must be specified, all the data_files are invalid: {self.config.data_files}\"\n    )\n",
+      "ValueError: At least one valid data file must be specified, all the data_files are invalid: {'test': [], 'train': ['hf://datasets/HuggingFaceFW/fineweb-2@af9c13333eb981300149d5ca60a8e9d659b276b9/data/adh_Latn/train/000_00000.parquet']}\n",
+      "\nThe above exception was the direct cause of the following exception:\n\n",
+      "Traceback (most recent call last):\n",
+      "  File \"/src/services/worker/src/worker/job_runners/config/split_names.py\", line 68, in compute_split_names_from_streaming_response\n    for split in get_dataset_split_names(\n                 ~~~~~~~~~~~~~~~~~~~~~~~^\n        path=dataset,\n        ^^^^^^^^^^^^^\n        config_name=config,\n        ^^^^^^^^^^^^^^^^^^^\n        token=hf_token,\n        ^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 340, in get_dataset_split_names\n    info = get_dataset_config_info(\n        path,\n    ...<6 lines>...\n        **config_kwargs,\n    )\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 291, in get_dataset_config_info\n    raise SplitsNotFoundError(\"The split names could not be parsed from the dataset config.\") from err\n",
+      "datasets.inspect.SplitsNotFoundError: The split names could not be parsed from the dataset config.\n"
+     ]
+    }
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "adi_Latn",
+    "error": {
+     "error": "Cannot get the split names for the config 'adi_Latn' of the dataset.",
+     "cause_exception": "SplitsNotFoundError",
+     "cause_message": "The split names could not be parsed from the dataset config.",
+     "cause_traceback": [
+      "Traceback (most recent call last):\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 286, in get_dataset_config_info\n    for split_generator in builder._split_generators(\n                           ~~~~~~~~~~~~~~~~~~~~~~~~~^\n        StreamingDownloadManager(base_path=builder.base_path, download_config=download_config)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/packaged_modules/parquet/parquet.py\", line 138, in _split_generators\n    raise ValueError(\n        f\"At least one valid data file must be specified, all the data_files are invalid: {self.config.data_files}\"\n    )\n",
+      "ValueError: At least one valid data file must be specified, all the data_files are invalid: {'test': [], 'train': ['hf://datasets/HuggingFaceFW/fineweb-2@af9c13333eb981300149d5ca60a8e9d659b276b9/data/adi_Latn/train/000_00000.parquet']}\n",
+      "\nThe above exception was the direct cause of the following exception:\n\n",
+      "Traceback (most recent call last):\n",
+      "  File \"/src/services/worker/src/worker/job_runners/config/split_names.py\", line 68, in compute_split_names_from_streaming_response\n    for split in get_dataset_split_names(\n                 ~~~~~~~~~~~~~~~~~~~~~~~^\n        path=dataset,\n        ^^^^^^^^^^^^^\n        config_name=config,\n        ^^^^^^^^^^^^^^^^^^^\n        token=hf_token,\n        ^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 340, in get_dataset_split_names\n    info = get_dataset_config_info(\n        path,\n    ...<6 lines>...\n        **config_kwargs,\n    )\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 291, in get_dataset_config_info\n    raise SplitsNotFoundError(\"The split names could not be parsed from the dataset config.\") from err\n",
+      "datasets.inspect.SplitsNotFoundError: The split names could not be parsed from the dataset config.\n"
+     ]
+    }
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "adl_Latn",
+    "error": {
+     "error": "Cannot get the split names for the config 'adl_Latn' of the dataset.",
+     "cause_exception": "SplitsNotFoundError",
+     "cause_message": "The split names could not be parsed from the dataset config.",
+     "cause_traceback": [
+      "Traceback (most recent call last):\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 286, in get_dataset_config_info\n    for split_generator in builder._split_generators(\n                           ~~~~~~~~~~~~~~~~~~~~~~~~~^\n        StreamingDownloadManager(base_path=builder.base_path, download_config=download_config)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/packaged_modules/parquet/parquet.py\", line 138, in _split_generators\n    raise ValueError(\n        f\"At least one valid data file must be specified, all the data_files are invalid: {self.config.data_files}\"\n    )\n",
+      "ValueError: At least one valid data file must be specified, all the data_files are invalid: {'test': [], 'train': ['hf://datasets/HuggingFaceFW/fineweb-2@af9c13333eb981300149d5ca60a8e9d659b276b9/data/adl_Latn/train/000_00000.parquet']}\n",
+      "\nThe above exception was the direct cause of the following exception:\n\n",
+      "Traceback (most recent call last):\n",
+      "  File \"/src/services/worker/src/worker/job_runners/config/split_names.py\", line 68, in compute_split_names_from_streaming_response\n    for split in get_dataset_split_names(\n                 ~~~~~~~~~~~~~~~~~~~~~~~^\n        path=dataset,\n        ^^^^^^^^^^^^^\n        config_name=config,\n        ^^^^^^^^^^^^^^^^^^^\n        token=hf_token,\n        ^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 340, in get_dataset_split_names\n    info = get_dataset_config_info(\n        path,\n    ...<6 lines>...\n        **config_kwargs,\n    )\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 291, in get_dataset_config_info\n    raise SplitsNotFoundError(\"The split names could not be parsed from the dataset config.\") from err\n",
+      "datasets.inspect.SplitsNotFoundError: The split names could not be parsed from the dataset config.\n"
+     ]
+    }
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "adz_Latn",
+    "error": {
+     "error": "Cannot get the split names for the config 'adz_Latn' of the dataset.",
+     "cause_exception": "SplitsNotFoundError",
+     "cause_message": "The split names could not be parsed from the dataset config.",
+     "cause_traceback": [
+      "Traceback (most recent call last):\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 286, in get_dataset_config_info\n    for split_generator in builder._split_generators(\n                           ~~~~~~~~~~~~~~~~~~~~~~~~~^\n        StreamingDownloadManager(base_path=builder.base_path, download_config=download_config)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/packaged_modules/parquet/parquet.py\", line 138, in _split_generators\n    raise ValueError(\n        f\"At least one valid data file must be specified, all the data_files are invalid: {self.config.data_files}\"\n    )\n",
+      "ValueError: At least one valid data file must be specified, all the data_files are invalid: {'test': [], 'train': ['hf://datasets/HuggingFaceFW/fineweb-2@af9c13333eb981300149d5ca60a8e9d659b276b9/data/adz_Latn/train/000_00000.parquet']}\n",
+      "\nThe above exception was the direct cause of the following exception:\n\n",
+      "Traceback (most recent call last):\n",
+      "  File \"/src/services/worker/src/worker/job_runners/config/split_names.py\", line 68, in compute_split_names_from_streaming_response\n    for split in get_dataset_split_names(\n                 ~~~~~~~~~~~~~~~~~~~~~~~^\n        path=dataset,\n        ^^^^^^^^^^^^^\n        config_name=config,\n        ^^^^^^^^^^^^^^^^^^^\n        token=hf_token,\n        ^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 340, in get_dataset_split_names\n    info = get_dataset_config_info(\n        path,\n    ...<6 lines>...\n        **config_kwargs,\n    )\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 291, in get_dataset_config_info\n    raise SplitsNotFoundError(\"The split names could not be parsed from the dataset config.\") from err\n",
+      "datasets.inspect.SplitsNotFoundError: The split names could not be parsed from the dataset config.\n"
+     ]
+    }
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "aer_Latn",
+    "error": {
+     "error": "Cannot get the split names for the config 'aer_Latn' of the dataset.",
+     "cause_exception": "SplitsNotFoundError",
+     "cause_message": "The split names could not be parsed from the dataset config.",
+     "cause_traceback": [
+      "Traceback (most recent call last):\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 286, in get_dataset_config_info\n    for split_generator in builder._split_generators(\n                           ~~~~~~~~~~~~~~~~~~~~~~~~~^\n        StreamingDownloadManager(base_path=builder.base_path, download_config=download_config)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/packaged_modules/parquet/parquet.py\", line 138, in _split_generators\n    raise ValueError(\n        f\"At least one valid data file must be specified, all the data_files are invalid: {self.config.data_files}\"\n    )\n",
+      "ValueError: At least one valid data file must be specified, all the data_files are invalid: {'test': [], 'train': ['hf://datasets/HuggingFaceFW/fineweb-2@af9c13333eb981300149d5ca60a8e9d659b276b9/data/aer_Latn/train/000_00000.parquet']}\n",
+      "\nThe above exception was the direct cause of the following exception:\n\n",
+      "Traceback (most recent call last):\n",
+      "  File \"/src/services/worker/src/worker/job_runners/config/split_names.py\", line 68, in compute_split_names_from_streaming_response\n    for split in get_dataset_split_names(\n                 ~~~~~~~~~~~~~~~~~~~~~~~^\n        path=dataset,\n        ^^^^^^^^^^^^^\n        config_name=config,\n        ^^^^^^^^^^^^^^^^^^^\n        token=hf_token,\n        ^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 340, in get_dataset_split_names\n    info = get_dataset_config_info(\n        path,\n    ...<6 lines>...\n        **config_kwargs,\n    )\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 291, in get_dataset_config_info\n    raise SplitsNotFoundError(\"The split names could not be parsed from the dataset config.\") from err\n",
+      "datasets.inspect.SplitsNotFoundError: The split names could not be parsed from the dataset config.\n"
+     ]
+    }
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "agw_Latn",
+    "error": {
+     "error": "Cannot get the split names for the config 'agw_Latn' of the dataset.",
+     "cause_exception": "SplitsNotFoundError",
+     "cause_message": "The split names could not be parsed from the dataset config.",
+     "cause_traceback": [
+      "Traceback (most recent call last):\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 286, in get_dataset_config_info\n    for split_generator in builder._split_generators(\n                           ~~~~~~~~~~~~~~~~~~~~~~~~~^\n        StreamingDownloadManager(base_path=builder.base_path, download_config=download_config)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/packaged_modules/parquet/parquet.py\", line 138, in _split_generators\n    raise ValueError(\n        f\"At least one valid data file must be specified, all the data_files are invalid: {self.config.data_files}\"\n    )\n",
+      "ValueError: At least one valid data file must be specified, all the data_files are invalid: {'test': [], 'train': ['hf://datasets/HuggingFaceFW/fineweb-2@af9c13333eb981300149d5ca60a8e9d659b276b9/data/agw_Latn/train/000_00000.parquet']}\n",
+      "\nThe above exception was the direct cause of the following exception:\n\n",
+      "Traceback (most recent call last):\n",
+      "  File \"/src/services/worker/src/worker/job_runners/config/split_names.py\", line 68, in compute_split_names_from_streaming_response\n    for split in get_dataset_split_names(\n                 ~~~~~~~~~~~~~~~~~~~~~~~^\n        path=dataset,\n        ^^^^^^^^^^^^^\n        config_name=config,\n        ^^^^^^^^^^^^^^^^^^^\n        token=hf_token,\n        ^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 340, in get_dataset_split_names\n    info = get_dataset_config_info(\n        path,\n    ...<6 lines>...\n        **config_kwargs,\n    )\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 291, in get_dataset_config_info\n    raise SplitsNotFoundError(\"The split names could not be parsed from the dataset config.\") from err\n",
+      "datasets.inspect.SplitsNotFoundError: The split names could not be parsed from the dataset config.\n"
+     ]
+    }
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "aha_Latn",
+    "error": {
+     "error": "Cannot get the split names for the config 'aha_Latn' of the dataset.",
+     "cause_exception": "SplitsNotFoundError",
+     "cause_message": "The split names could not be parsed from the dataset config.",
+     "cause_traceback": [
+      "Traceback (most recent call last):\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 286, in get_dataset_config_info\n    for split_generator in builder._split_generators(\n                           ~~~~~~~~~~~~~~~~~~~~~~~~~^\n        StreamingDownloadManager(base_path=builder.base_path, download_config=download_config)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/packaged_modules/parquet/parquet.py\", line 138, in _split_generators\n    raise ValueError(\n        f\"At least one valid data file must be specified, all the data_files are invalid: {self.config.data_files}\"\n    )\n",
+      "ValueError: At least one valid data file must be specified, all the data_files are invalid: {'test': [], 'train': ['hf://datasets/HuggingFaceFW/fineweb-2@af9c13333eb981300149d5ca60a8e9d659b276b9/data/aha_Latn/train/000_00000.parquet']}\n",
+      "\nThe above exception was the direct cause of the following exception:\n\n",
+      "Traceback (most recent call last):\n",
+      "  File \"/src/services/worker/src/worker/job_runners/config/split_names.py\", line 68, in compute_split_names_from_streaming_response\n    for split in get_dataset_split_names(\n                 ~~~~~~~~~~~~~~~~~~~~~~~^\n        path=dataset,\n        ^^^^^^^^^^^^^\n        config_name=config,\n        ^^^^^^^^^^^^^^^^^^^\n        token=hf_token,\n        ^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 340, in get_dataset_split_names\n    info = get_dataset_config_info(\n        path,\n    ...<6 lines>...\n        **config_kwargs,\n    )\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 291, in get_dataset_config_info\n    raise SplitsNotFoundError(\"The split names could not be parsed from the dataset config.\") from err\n",
+      "datasets.inspect.SplitsNotFoundError: The split names could not be parsed from the dataset config.\n"
+     ]
+    }
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "aim_Latn",
+    "error": {
+     "error": "Cannot get the split names for the config 'aim_Latn' of the dataset.",
+     "cause_exception": "SplitsNotFoundError",
+     "cause_message": "The split names could not be parsed from the dataset config.",
+     "cause_traceback": [
+      "Traceback (most recent call last):\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 286, in get_dataset_config_info\n    for split_generator in builder._split_generators(\n                           ~~~~~~~~~~~~~~~~~~~~~~~~~^\n        StreamingDownloadManager(base_path=builder.base_path, download_config=download_config)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/packaged_modules/parquet/parquet.py\", line 138, in _split_generators\n    raise ValueError(\n        f\"At least one valid data file must be specified, all the data_files are invalid: {self.config.data_files}\"\n    )\n",
+      "ValueError: At least one valid data file must be specified, all the data_files are invalid: {'test': [], 'train': ['hf://datasets/HuggingFaceFW/fineweb-2@af9c13333eb981300149d5ca60a8e9d659b276b9/data/aim_Latn/train/000_00000.parquet']}\n",
+      "\nThe above exception was the direct cause of the following exception:\n\n",
+      "Traceback (most recent call last):\n",
+      "  File \"/src/services/worker/src/worker/job_runners/config/split_names.py\", line 68, in compute_split_names_from_streaming_response\n    for split in get_dataset_split_names(\n                 ~~~~~~~~~~~~~~~~~~~~~~~^\n        path=dataset,\n        ^^^^^^^^^^^^^\n        config_name=config,\n        ^^^^^^^^^^^^^^^^^^^\n        token=hf_token,\n        ^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 340, in get_dataset_split_names\n    info = get_dataset_config_info(\n        path,\n    ...<6 lines>...\n        **config_kwargs,\n    )\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 291, in get_dataset_config_info\n    raise SplitsNotFoundError(\"The split names could not be parsed from the dataset config.\") from err\n",
+      "datasets.inspect.SplitsNotFoundError: The split names could not be parsed from the dataset config.\n"
+     ]
+    }
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "ain_Latn",
+    "error": {
+     "error": "Cannot get the split names for the config 'ain_Latn' of the dataset.",
+     "cause_exception": "SplitsNotFoundError",
+     "cause_message": "The split names could not be parsed from the dataset config.",
+     "cause_traceback": [
+      "Traceback (most recent call last):\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 286, in get_dataset_config_info\n    for split_generator in builder._split_generators(\n                           ~~~~~~~~~~~~~~~~~~~~~~~~~^\n        StreamingDownloadManager(base_path=builder.base_path, download_config=download_config)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/packaged_modules/parquet/parquet.py\", line 138, in _split_generators\n    raise ValueError(\n        f\"At least one valid data file must be specified, all the data_files are invalid: {self.config.data_files}\"\n    )\n",
+      "ValueError: At least one valid data file must be specified, all the data_files are invalid: {'test': [], 'train': ['hf://datasets/HuggingFaceFW/fineweb-2@af9c13333eb981300149d5ca60a8e9d659b276b9/data/ain_Latn/train/000_00000.parquet']}\n",
+      "\nThe above exception was the direct cause of the following exception:\n\n",
+      "Traceback (most recent call last):\n",
+      "  File \"/src/services/worker/src/worker/job_runners/config/split_names.py\", line 68, in compute_split_names_from_streaming_response\n    for split in get_dataset_split_names(\n                 ~~~~~~~~~~~~~~~~~~~~~~~^\n        path=dataset,\n        ^^^^^^^^^^^^^\n        config_name=config,\n        ^^^^^^^^^^^^^^^^^^^\n        token=hf_token,\n        ^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 340, in get_dataset_split_names\n    info = get_dataset_config_info(\n        path,\n    ...<6 lines>...\n        **config_kwargs,\n    )\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 291, in get_dataset_config_info\n    raise SplitsNotFoundError(\"The split names could not be parsed from the dataset config.\") from err\n",
+      "datasets.inspect.SplitsNotFoundError: The split names could not be parsed from the dataset config.\n"
+     ]
+    }
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "ajz_Latn",
+    "error": {
+     "error": "Cannot get the split names for the config 'ajz_Latn' of the dataset.",
+     "cause_exception": "SplitsNotFoundError",
+     "cause_message": "The split names could not be parsed from the dataset config.",
+     "cause_traceback": [
+      "Traceback (most recent call last):\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 286, in get_dataset_config_info\n    for split_generator in builder._split_generators(\n                           ~~~~~~~~~~~~~~~~~~~~~~~~~^\n        StreamingDownloadManager(base_path=builder.base_path, download_config=download_config)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/packaged_modules/parquet/parquet.py\", line 138, in _split_generators\n    raise ValueError(\n        f\"At least one valid data file must be specified, all the data_files are invalid: {self.config.data_files}\"\n    )\n",
+      "ValueError: At least one valid data file must be specified, all the data_files are invalid: {'test': [], 'train': ['hf://datasets/HuggingFaceFW/fineweb-2@af9c13333eb981300149d5ca60a8e9d659b276b9/data/ajz_Latn/train/000_00000.parquet']}\n",
+      "\nThe above exception was the direct cause of the following exception:\n\n",
+      "Traceback (most recent call last):\n",
+      "  File \"/src/services/worker/src/worker/job_runners/config/split_names.py\", line 68, in compute_split_names_from_streaming_response\n    for split in get_dataset_split_names(\n                 ~~~~~~~~~~~~~~~~~~~~~~~^\n        path=dataset,\n        ^^^^^^^^^^^^^\n        config_name=config,\n        ^^^^^^^^^^^^^^^^^^^\n        token=hf_token,\n        ^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 340, in get_dataset_split_names\n    info = get_dataset_config_info(\n        path,\n    ...<6 lines>...\n        **config_kwargs,\n    )\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 291, in get_dataset_config_info\n    raise SplitsNotFoundError(\"The split names could not be parsed from the dataset config.\") from err\n",
+      "datasets.inspect.SplitsNotFoundError: The split names could not be parsed from the dataset config.\n"
+     ]
+    }
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "ake_Latn",
+    "error": {
+     "error": "Cannot get the split names for the config 'ake_Latn' of the dataset.",
+     "cause_exception": "SplitsNotFoundError",
+     "cause_message": "The split names could not be parsed from the dataset config.",
+     "cause_traceback": [
+      "Traceback (most recent call last):\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 286, in get_dataset_config_info\n    for split_generator in builder._split_generators(\n                           ~~~~~~~~~~~~~~~~~~~~~~~~~^\n        StreamingDownloadManager(base_path=builder.base_path, download_config=download_config)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/packaged_modules/parquet/parquet.py\", line 138, in _split_generators\n    raise ValueError(\n        f\"At least one valid data file must be specified, all the data_files are invalid: {self.config.data_files}\"\n    )\n",
+      "ValueError: At least one valid data file must be specified, all the data_files are invalid: {'test': [], 'train': ['hf://datasets/HuggingFaceFW/fineweb-2@af9c13333eb981300149d5ca60a8e9d659b276b9/data/ake_Latn/train/000_00000.parquet']}\n",
+      "\nThe above exception was the direct cause of the following exception:\n\n",
+      "Traceback (most recent call last):\n",
+      "  File \"/src/services/worker/src/worker/job_runners/config/split_names.py\", line 68, in compute_split_names_from_streaming_response\n    for split in get_dataset_split_names(\n                 ~~~~~~~~~~~~~~~~~~~~~~~^\n        path=dataset,\n        ^^^^^^^^^^^^^\n        config_name=config,\n        ^^^^^^^^^^^^^^^^^^^\n        token=hf_token,\n        ^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 340, in get_dataset_split_names\n    info = get_dataset_config_info(\n        path,\n    ...<6 lines>...\n        **config_kwargs,\n    )\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 291, in get_dataset_config_info\n    raise SplitsNotFoundError(\"The split names could not be parsed from the dataset config.\") from err\n",
+      "datasets.inspect.SplitsNotFoundError: The split names could not be parsed from the dataset config.\n"
+     ]
+    }
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "akh_Latn",
+    "error": {
+     "error": "Cannot get the split names for the config 'akh_Latn' of the dataset.",
+     "cause_exception": "SplitsNotFoundError",
+     "cause_message": "The split names could not be parsed from the dataset config.",
+     "cause_traceback": [
+      "Traceback (most recent call last):\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 286, in get_dataset_config_info\n    for split_generator in builder._split_generators(\n                           ~~~~~~~~~~~~~~~~~~~~~~~~~^\n        StreamingDownloadManager(base_path=builder.base_path, download_config=download_config)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/packaged_modules/parquet/parquet.py\", line 138, in _split_generators\n    raise ValueError(\n        f\"At least one valid data file must be specified, all the data_files are invalid: {self.config.data_files}\"\n    )\n",
+      "ValueError: At least one valid data file must be specified, all the data_files are invalid: {'test': [], 'train': ['hf://datasets/HuggingFaceFW/fineweb-2@af9c13333eb981300149d5ca60a8e9d659b276b9/data/akh_Latn/train/000_00000.parquet']}\n",
+      "\nThe above exception was the direct cause of the following exception:\n\n",
+      "Traceback (most recent call last):\n",
+      "  File \"/src/services/worker/src/worker/job_runners/config/split_names.py\", line 68, in compute_split_names_from_streaming_response\n    for split in get_dataset_split_names(\n                 ~~~~~~~~~~~~~~~~~~~~~~~^\n        path=dataset,\n        ^^^^^^^^^^^^^\n        config_name=config,\n        ^^^^^^^^^^^^^^^^^^^\n        token=hf_token,\n        ^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 340, in get_dataset_split_names\n    info = get_dataset_config_info(\n        path,\n    ...<6 lines>...\n        **config_kwargs,\n    )\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 291, in get_dataset_config_info\n    raise SplitsNotFoundError(\"The split names could not be parsed from the dataset config.\") from err\n",
+      "datasets.inspect.SplitsNotFoundError: The split names could not be parsed from the dataset config.\n"
+     ]
+    }
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "alj_Latn",
+    "error": {
+     "error": "Cannot get the split names for the config 'alj_Latn' of the dataset.",
+     "cause_exception": "SplitsNotFoundError",
+     "cause_message": "The split names could not be parsed from the dataset config.",
+     "cause_traceback": [
+      "Traceback (most recent call last):\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 286, in get_dataset_config_info\n    for split_generator in builder._split_generators(\n                           ~~~~~~~~~~~~~~~~~~~~~~~~~^\n        StreamingDownloadManager(base_path=builder.base_path, download_config=download_config)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/packaged_modules/parquet/parquet.py\", line 138, in _split_generators\n    raise ValueError(\n        f\"At least one valid data file must be specified, all the data_files are invalid: {self.config.data_files}\"\n    )\n",
+      "ValueError: At least one valid data file must be specified, all the data_files are invalid: {'test': [], 'train': ['hf://datasets/HuggingFaceFW/fineweb-2@af9c13333eb981300149d5ca60a8e9d659b276b9/data/alj_Latn/train/000_00000.parquet']}\n",
+      "\nThe above exception was the direct cause of the following exception:\n\n",
+      "Traceback (most recent call last):\n",
+      "  File \"/src/services/worker/src/worker/job_runners/config/split_names.py\", line 68, in compute_split_names_from_streaming_response\n    for split in get_dataset_split_names(\n                 ~~~~~~~~~~~~~~~~~~~~~~~^\n        path=dataset,\n        ^^^^^^^^^^^^^\n        config_name=config,\n        ^^^^^^^^^^^^^^^^^^^\n        token=hf_token,\n        ^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 340, in get_dataset_split_names\n    info = get_dataset_config_info(\n        path,\n    ...<6 lines>...\n        **config_kwargs,\n    )\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 291, in get_dataset_config_info\n    raise SplitsNotFoundError(\"The split names could not be parsed from the dataset config.\") from err\n",
+      "datasets.inspect.SplitsNotFoundError: The split names could not be parsed from the dataset config.\n"
+     ]
+    }
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "amr_Latn",
+    "error": {
+     "error": "Cannot get the split names for the config 'amr_Latn' of the dataset.",
+     "cause_exception": "SplitsNotFoundError",
+     "cause_message": "The split names could not be parsed from the dataset config.",
+     "cause_traceback": [
+      "Traceback (most recent call last):\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 286, in get_dataset_config_info\n    for split_generator in builder._split_generators(\n                           ~~~~~~~~~~~~~~~~~~~~~~~~~^\n        StreamingDownloadManager(base_path=builder.base_path, download_config=download_config)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/packaged_modules/parquet/parquet.py\", line 138, in _split_generators\n    raise ValueError(\n        f\"At least one valid data file must be specified, all the data_files are invalid: {self.config.data_files}\"\n    )\n",
+      "ValueError: At least one valid data file must be specified, all the data_files are invalid: {'test': [], 'train': ['hf://datasets/HuggingFaceFW/fineweb-2@af9c13333eb981300149d5ca60a8e9d659b276b9/data/amr_Latn/train/000_00000.parquet']}\n",
+      "\nThe above exception was the direct cause of the following exception:\n\n",
+      "Traceback (most recent call last):\n",
+      "  File \"/src/services/worker/src/worker/job_runners/config/split_names.py\", line 68, in compute_split_names_from_streaming_response\n    for split in get_dataset_split_names(\n                 ~~~~~~~~~~~~~~~~~~~~~~~^\n        path=dataset,\n        ^^^^^^^^^^^^^\n        config_name=config,\n        ^^^^^^^^^^^^^^^^^^^\n        token=hf_token,\n        ^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 340, in get_dataset_split_names\n    info = get_dataset_config_info(\n        path,\n    ...<6 lines>...\n        **config_kwargs,\n    )\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 291, in get_dataset_config_info\n    raise SplitsNotFoundError(\"The split names could not be parsed from the dataset config.\") from err\n",
+      "datasets.inspect.SplitsNotFoundError: The split names could not be parsed from the dataset config.\n"
+     ]
+    }
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "anm_Latn",
+    "error": {
+     "error": "Cannot get the split names for the config 'anm_Latn' of the dataset.",
+     "cause_exception": "SplitsNotFoundError",
+     "cause_message": "The split names could not be parsed from the dataset config.",
+     "cause_traceback": [
+      "Traceback (most recent call last):\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 286, in get_dataset_config_info\n    for split_generator in builder._split_generators(\n                           ~~~~~~~~~~~~~~~~~~~~~~~~~^\n        StreamingDownloadManager(base_path=builder.base_path, download_config=download_config)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/packaged_modules/parquet/parquet.py\", line 138, in _split_generators\n    raise ValueError(\n        f\"At least one valid data file must be specified, all the data_files are invalid: {self.config.data_files}\"\n    )\n",
+      "ValueError: At least one valid data file must be specified, all the data_files are invalid: {'test': [], 'train': ['hf://datasets/HuggingFaceFW/fineweb-2@af9c13333eb981300149d5ca60a8e9d659b276b9/data/anm_Latn/train/000_00000.parquet']}\n",
+      "\nThe above exception was the direct cause of the following exception:\n\n",
+      "Traceback (most recent call last):\n",
+      "  File \"/src/services/worker/src/worker/job_runners/config/split_names.py\", line 68, in compute_split_names_from_streaming_response\n    for split in get_dataset_split_names(\n                 ~~~~~~~~~~~~~~~~~~~~~~~^\n        path=dataset,\n        ^^^^^^^^^^^^^\n        config_name=config,\n        ^^^^^^^^^^^^^^^^^^^\n        token=hf_token,\n        ^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 340, in get_dataset_split_names\n    info = get_dataset_config_info(\n        path,\n    ...<6 lines>...\n        **config_kwargs,\n    )\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 291, in get_dataset_config_info\n    raise SplitsNotFoundError(\"The split names could not be parsed from the dataset config.\") from err\n",
+      "datasets.inspect.SplitsNotFoundError: The split names could not be parsed from the dataset config.\n"
+     ]
+    }
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "ann_Latn",
+    "error": {
+     "error": "Cannot get the split names for the config 'ann_Latn' of the dataset.",
+     "cause_exception": "SplitsNotFoundError",
+     "cause_message": "The split names could not be parsed from the dataset config.",
+     "cause_traceback": [
+      "Traceback (most recent call last):\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 286, in get_dataset_config_info\n    for split_generator in builder._split_generators(\n                           ~~~~~~~~~~~~~~~~~~~~~~~~~^\n        StreamingDownloadManager(base_path=builder.base_path, download_config=download_config)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/packaged_modules/parquet/parquet.py\", line 138, in _split_generators\n    raise ValueError(\n        f\"At least one valid data file must be specified, all the data_files are invalid: {self.config.data_files}\"\n    )\n",
+      "ValueError: At least one valid data file must be specified, all the data_files are invalid: {'test': [], 'train': ['hf://datasets/HuggingFaceFW/fineweb-2@af9c13333eb981300149d5ca60a8e9d659b276b9/data/ann_Latn/train/000_00000.parquet']}\n",
+      "\nThe above exception was the direct cause of the following exception:\n\n",
+      "Traceback (most recent call last):\n",
+      "  File \"/src/services/worker/src/worker/job_runners/config/split_names.py\", line 68, in compute_split_names_from_streaming_response\n    for split in get_dataset_split_names(\n                 ~~~~~~~~~~~~~~~~~~~~~~~^\n        path=dataset,\n        ^^^^^^^^^^^^^\n        config_name=config,\n        ^^^^^^^^^^^^^^^^^^^\n        token=hf_token,\n        ^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 340, in get_dataset_split_names\n    info = get_dataset_config_info(\n        path,\n    ...<6 lines>...\n        **config_kwargs,\n    )\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 291, in get_dataset_config_info\n    raise SplitsNotFoundError(\"The split names could not be parsed from the dataset config.\") from err\n",
+      "datasets.inspect.SplitsNotFoundError: The split names could not be parsed from the dataset config.\n"
+     ]
+    }
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "anv_Latn",
+    "error": {
+     "error": "Cannot get the split names for the config 'anv_Latn' of the dataset.",
+     "cause_exception": "SplitsNotFoundError",
+     "cause_message": "The split names could not be parsed from the dataset config.",
+     "cause_traceback": [
+      "Traceback (most recent call last):\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 286, in get_dataset_config_info\n    for split_generator in builder._split_generators(\n                           ~~~~~~~~~~~~~~~~~~~~~~~~~^\n        StreamingDownloadManager(base_path=builder.base_path, download_config=download_config)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/packaged_modules/parquet/parquet.py\", line 138, in _split_generators\n    raise ValueError(\n        f\"At least one valid data file must be specified, all the data_files are invalid: {self.config.data_files}\"\n    )\n",
+      "ValueError: At least one valid data file must be specified, all the data_files are invalid: {'test': [], 'train': ['hf://datasets/HuggingFaceFW/fineweb-2@af9c13333eb981300149d5ca60a8e9d659b276b9/data/anv_Latn/train/000_00000.parquet']}\n",
+      "\nThe above exception was the direct cause of the following exception:\n\n",
+      "Traceback (most recent call last):\n",
+      "  File \"/src/services/worker/src/worker/job_runners/config/split_names.py\", line 68, in compute_split_names_from_streaming_response\n    for split in get_dataset_split_names(\n                 ~~~~~~~~~~~~~~~~~~~~~~~^\n        path=dataset,\n        ^^^^^^^^^^^^^\n        config_name=config,\n        ^^^^^^^^^^^^^^^^^^^\n        token=hf_token,\n        ^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 340, in get_dataset_split_names\n    info = get_dataset_config_info(\n        path,\n    ...<6 lines>...\n        **config_kwargs,\n    )\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 291, in get_dataset_config_info\n    raise SplitsNotFoundError(\"The split names could not be parsed from the dataset config.\") from err\n",
+      "datasets.inspect.SplitsNotFoundError: The split names could not be parsed from the dataset config.\n"
+     ]
+    }
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "any_Latn",
+    "error": {
+     "error": "Cannot get the split names for the config 'any_Latn' of the dataset.",
+     "cause_exception": "SplitsNotFoundError",
+     "cause_message": "The split names could not be parsed from the dataset config.",
+     "cause_traceback": [
+      "Traceback (most recent call last):\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 286, in get_dataset_config_info\n    for split_generator in builder._split_generators(\n                           ~~~~~~~~~~~~~~~~~~~~~~~~~^\n        StreamingDownloadManager(base_path=builder.base_path, download_config=download_config)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/packaged_modules/parquet/parquet.py\", line 138, in _split_generators\n    raise ValueError(\n        f\"At least one valid data file must be specified, all the data_files are invalid: {self.config.data_files}\"\n    )\n",
+      "ValueError: At least one valid data file must be specified, all the data_files are invalid: {'test': [], 'train': ['hf://datasets/HuggingFaceFW/fineweb-2@af9c13333eb981300149d5ca60a8e9d659b276b9/data/any_Latn/train/000_00000.parquet']}\n",
+      "\nThe above exception was the direct cause of the following exception:\n\n",
+      "Traceback (most recent call last):\n",
+      "  File \"/src/services/worker/src/worker/job_runners/config/split_names.py\", line 68, in compute_split_names_from_streaming_response\n    for split in get_dataset_split_names(\n                 ~~~~~~~~~~~~~~~~~~~~~~~^\n        path=dataset,\n        ^^^^^^^^^^^^^\n        config_name=config,\n        ^^^^^^^^^^^^^^^^^^^\n        token=hf_token,\n        ^^^^^^^^^^^^^^^\n    )\n    ^\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 340, in get_dataset_split_names\n    info = get_dataset_config_info(\n        path,\n    ...<6 lines>...\n        **config_kwargs,\n    )\n",
+      "  File \"/usr/local/lib/python3.14/site-packages/datasets/inspect.py\", line 291, in get_dataset_config_info\n    raise SplitsNotFoundError(\"The split names could not be parsed from the dataset config.\") from err\n",
+      "datasets.inspect.SplitsNotFoundError: The split names could not be parsed from the dataset config.\n"
+     ]
+    }
+   }
+  ],
+  "failed__trimmed_from": 550
+ }
+}

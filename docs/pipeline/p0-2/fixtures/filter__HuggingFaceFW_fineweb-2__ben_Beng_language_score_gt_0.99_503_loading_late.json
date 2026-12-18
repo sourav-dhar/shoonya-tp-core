@@ -1,0 +1,9 @@
+{
+ "status": 503,
+ "headers": {
+  "content-type": "application/json"
+ },
+ "body": {
+  "error": "the dataset index is loading, this can take a minute"
+ }
+}

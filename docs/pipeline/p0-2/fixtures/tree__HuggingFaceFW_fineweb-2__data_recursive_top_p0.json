@@ -1,0 +1,132 @@
+{
+ "status": 200,
+ "headers": {
+  "content-type": "application/json; charset=utf-8",
+  "ratelimit": "\"api\";r=495;t=243",
+  "ratelimit-policy": "\"fixed window\";\"api\";q=500;w=300",
+  "link": "<https://huggingface.co/api/datasets/HuggingFaceFW/fineweb-2/tree/af9c13333eb981300149d5ca60a8e9d659b276b9/data?expand=false&recursive=true&limit=1000&cursor=ZXlKbWFXeGxYMjVoYldVaU9pSmtZWFJoTDJKdGRsOU1ZWFJ1TDNSeVlXbHVJaXdpZEhKbFpWOXZhV1FpT2lJM05HVXhOVFF6TVdZMU1EVXdaVE5sTldFeE4ySTBOakJpTnpCbU9EUTBORFpoT0RVd05qTXhJbjA9OjEwMDA%3D>; rel=\"next\""
+ },
+ "body": [
+  {
+   "type": "directory",
+   "oid": "6392941b8906e6aa25c1ff83a7aee2dfe3545d4d",
+   "size": 0,
+   "path": "data/aai_Latn"
+  },
+  {
+   "type": "directory",
+   "oid": "ea27bf229e153dd5b7006e635a59a0ade831a267",
+   "size": 0,
+   "path": "data/aai_Latn/test"
+  },
+  {
+   "type": "directory",
+   "oid": "2f9356d04b48952f544db69853df5c8a05ffd278",
+   "size": 0,
+   "path": "data/aai_Latn/train"
+  },
+  {
+   "type": "directory",
+   "oid": "c6868f16a64ff2f74dfe37a6fcfc7f4fde79e79a",
+   "size": 0,
+   "path": "data/aai_Latn_removed"
+  },
+  {
+   "type": "directory",
+   "oid": "a471164063adc0455e069cdc99662b2e7820cd31",
+   "size": 0,
+   "path": "data/aai_Latn_removed/train"
+  },
+  {
+   "type": "directory",
+   "oid": "0a8d43ff7baa84ade294ab7326629ab6ad237938",
+   "size": 0,
+   "path": "data/aak_Latn"
+  },
+  {
+   "type": "directory",
+   "oid": "c314ce81e8b8dd12ced1e50c8b2c89a20d2c13cc",
+   "size": 0,
+   "path": "data/aak_Latn/test"
+  },
+  {
+   "type": "directory",
+   "oid": "f669074e64fc046247474d01a0022db6a6983616",
+   "size": 0,
+   "path": "data/aak_Latn/train"
+  },
+  {
+   "type": "directory",
+   "oid": "f024fc93e73f29b13afc3d554d3e25bdeca645d6",
+   "size": 0,
+   "path": "data/aak_Latn_removed"
+  },
+  {
+   "type": "directory",
+   "oid": "2d74117f376b10f5a7f3ea662afc575f3c034d31",
+   "size": 0,
+   "path": "data/aak_Latn_removed/train"
+  },
+  {
+   "type": "directory",
+   "oid": "62991733055cc1b6b0e2e0264c406a660d9a2e10",
+   "size": 0,
+   "path": "data/aau_Latn"
+  },
+  {
+   "type": "directory",
+   "oid": "52a6c43dbf3a4680aef65c8e066207d1a94d14eb",
+   "size": 0,
+   "path": "data/aau_Latn/test"
+  },
+  {
+   "type": "directory",
+   "oid": "54500e71a7f6e5079c562a56072542647fa5628b",
+   "size": 0,
+   "path": "data/aau_Latn/train"
+  },
+  {
+   "type": "directory",
+   "oid": "226113a80187fa21e40f923e07fb55e5b1068e11",
+   "size": 0,
+   "path": "data/aau_Latn_removed"
+  },
+  {
+   "type": "directory",
+   "oid": "45c9b231a67ed8147544dae88d03fde1e09273c5",
+   "size": 0,
+   "path": "data/aau_Latn_removed/train"
+  },
+  {
+   "type": "directory",
+   "oid": "0859ecacd06a7f4c59fd4defd8588c444592d7c0",
+   "size": 0,
+   "path": "data/aaz_Latn"
+  },
+  {
+   "type": "directory",
+   "oid": "28a802945930c6b9eeec52341427f635a16c77d0",
+   "size": 0,
+   "path": "data/aaz_Latn/test"
+  },
+  {
+   "type": "directory",
+   "oid": "6b7521729c3c785ff9ce516179e25082f6be6ded",
+   "size": 0,
+   "path": "data/aaz_Latn/train"
+  },
+  {
+   "type": "directory",
+   "oid": "63e53d294e03cbef69b4cac68c03027e492ff046",
+   "size": 0,
+   "path": "data/aaz_Latn_removed"
+  },
+  {
+   "type": "directory",
+   "oid": "aac2f0a5df3feb89a65e26d826d14aefed8a109e",
+   "size": 0,
+   "path": "data/aaz_Latn_removed/train"
+  }
+ ],
+ "body_trimmed_from": 1000
+}

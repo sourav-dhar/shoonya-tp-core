@@ -1,0 +1,55 @@
+{
+ "status": 200,
+ "headers": {
+  "content-type": "application/json"
+ },
+ "body": {
+  "dataset_info": {
+   "description": "",
+   "citation": "",
+   "homepage": "",
+   "license": "",
+   "features": {
+    "act": {
+     "dtype": "string",
+     "_type": "Value"
+    },
+    "prompt": {
+     "dtype": "string",
+     "_type": "Value"
+    },
+    "for_devs": {
+     "dtype": "bool",
+     "_type": "Value"
+    },
+    "type": {
+     "dtype": "string",
+     "_type": "Value"
+    },
+    "contributor": {
+     "dtype": "string",
+     "_type": "Value"
+    }
+   },
+   "builder_name": "csv",
+   "dataset_name": "prompts.chat",
+   "config_name": "default",
+   "version": {
+    "version_str": "0.0.0",
+    "major": 0,
+    "minor": 0,
+    "patch": 0
+   },
+   "splits": {
+    "train": {
+     "name": "train",
+     "num_bytes": 12310799,
+     "num_examples": 3259,
+     "dataset_name": "prompts.chat"
+    }
+   },
+   "dataset_size": 12310799
+  },
+  "partial": false
+ }
+}

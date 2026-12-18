@@ -1,0 +1,34 @@
+{
+ "status": 200,
+ "headers": {
+  "content-type": "application/json; charset=utf-8",
+  "ratelimit": "\"api\";r=498;t=295",
+  "ratelimit-policy": "\"fixed window\";\"api\";q=500;w=300"
+ },
+ "body": [
+  {
+   "type": "directory",
+   "oid": "8727faae0b8969181b2e032dd82a3a0ce4818f1e",
+   "size": 0,
+   "path": "data"
+  },
+  {
+   "type": "file",
+   "oid": "a770de78287b5353fb380cf8774b1e6caf2881d9",
+   "size": 1566,
+   "path": ".gitattributes"
+  },
+  {
+   "type": "file",
+   "oid": "f8382c1f208146f2b285a4f1ee937ca844114999",
+   "size": 87646,
+   "path": "README.md"
+  },
+  {
+   "type": "file",
+   "oid": "2219996d8f0688843a5397a454ec6fc33036c43c",
+   "size": 46377,
+   "path": "classes.py"
+  }
+ ]
+}

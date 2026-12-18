@@ -1,0 +1,137 @@
+{
+ "status": 200,
+ "headers": {
+  "content-type": "application/json"
+ },
+ "body": {
+  "features": [
+   {
+    "feature_idx": 0,
+    "name": "text",
+    "type": {
+     "dtype": "string",
+     "_type": "Value"
+    }
+   },
+   {
+    "feature_idx": 1,
+    "name": "id",
+    "type": {
+     "dtype": "string",
+     "_type": "Value"
+    }
+   },
+   {
+    "feature_idx": 2,
+    "name": "dump",
+    "type": {
+     "dtype": "string",
+     "_type": "Value"
+    }
+   },
+   {
+    "feature_idx": 3,
+    "name": "url",
+    "type": {
+     "dtype": "string",
+     "_type": "Value"
+    }
+   },
+   {
+    "feature_idx": 4,
+    "name": "date",
+    "type": {
+     "dtype": "string",
+     "_type": "Value"
+    }
+   },
+   {
+    "feature_idx": 5,
+    "name": "file_path",
+    "type": {
+     "dtype": "string",
+     "_type": "Value"
+    }
+   },
+   {
+    "feature_idx": 6,
+    "name": "language",
+    "type": {
+     "dtype": "string",
+     "_type": "Value"
+    }
+   },
+   {
+    "feature_idx": 7,
+    "name": "language_score",
+    "type": {
+     "dtype": "float64",
+     "_type": "Value"
+    }
+   },
+   {
+    "feature_idx": 8,
+    "name": "language_script",
+    "type": {
+     "dtype": "string",
+     "_type": "Value"
+    }
+   },
+   {
+    "feature_idx": 9,
+    "name": "minhash_cluster_size",
+    "type": {
+     "dtype": "int64",
+     "_type": "Value"
+    }
+   },
+   {
+    "feature_idx": 10,
+    "name": "top_langs",
+    "type": {
+     "dtype": "string",
+     "_type": "Value"
+    }
+   }
+  ],
+  "rows": [
+   {
+    "row_idx": 0,
+    "row": {
+     "text": "Synthetic placeholder text for row 0 (1628 characters in the original).",
+     "id": "<urn:uuid:2fe25252-91a4-4d6d-8e9b-934d6ecf1a06>",
+     "dump": "CC-MAIN-2017-17",
+     "url": "https://example.invalid/row/0",
+     "date": "2017-05-01T06:04:31Z",
+     "file_path": "s3://commoncrawl/<path redacted, row 0>",
+     "language": "trp",
+     "language_score": 0.6433002948760986,
+     "language_script": "Latn",
+     "minhash_cluster_size": 2,
+     "top_langs": "{}"
+    },
+    "truncated_cells": []
+   },
+   {
+    "row_idx": 1,
+    "row": {
+     "text": "Synthetic placeholder text for row 1 (2000 characters in the original).",
+     "id": "<urn:uuid:7a8efb58-78ff-4216-8d70-e0de34a709e3>",
+     "dump": "CC-MAIN-2018-17",
+     "url": "https://example.invalid/row/1",
+     "date": "2018-04-27T07:02:51Z",
+     "file_path": "s3://commoncrawl/<path redacted, row 1>",
+     "language": "trp",
+     "language_score": 0.9903771877288818,
+     "language_script": "Latn",
+     "minhash_cluster_size": 6,
+     "top_langs": "{}"
+    },
+    "truncated_cells": []
+   }
+  ],
+  "num_rows_total": 222,
+  "num_rows_per_page": 100,
+  "partial": false
+ }
+}
