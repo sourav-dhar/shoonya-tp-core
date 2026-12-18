@@ -32,6 +32,7 @@ services:
     working_dir: /usr/src/backend
     volumes:
       - ./backend:/usr/src/backend
+      - ./scripts:/usr/src/scripts:ro   # scripts/ is tested too (test_language_projects_script)
     environment:
       ENV: prod
       # as on the live server: JSON only, secure cookies, client address from X-Forwarded-For (one proxy)
