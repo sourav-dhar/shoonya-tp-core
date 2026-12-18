@@ -338,22 +338,24 @@ All rules live in `backend/shoonya_backend/scope.py`; views use it instead of re
 - Users created through the Django admin or an import have `is_approved=False` (migration 0034) and cannot log in
   until an owner approves them (or you tick the box); superusers are exempt.
 
-## Third-party calls that leave the server (owner decision pending)
+## What still leaves the server (owner decision: middle path)
 
-Nothing below was changed. Annotator text can reach servers run by AI4Bharat, so decide whether that is acceptable
-for your data before real annotators work with sensitive text.
+Decision: keep the transliteration suggestion lookups to AI4Bharat, switch off the calls that send usage logs or
+typed text to AI4Bharat's own backend. This is done in the frontend (`privacyGuard.js`, PR `privacy/no-ai4bharat-logging`
+in the frontend repository); the details are in that repository's `FORK_NOTES.md`.
 
-| Call | Made by | What it sends |
+| Call | Status | What it sends |
 |---|---|---|
-| `POST https://backend.shoonya.ai4bharat.org/logs/transliteration_selection/` | the bundled `@ai4bharat/indic-transliterate` library, in the browser, whenever a user picks a transliteration suggestion | a JSON log of the typing session: the language, the typed (romanised) word, the suggestions and the selected one, steps and a random session id (the call is hard-coded in the library, not our API) |
-| `GET/POST https://xlit-api.ai4bharat.org/tl/` and `/languages` | the same library, when no `customApiURL` is given | the word being transliterated and the language. The app passes `customApiURL=<our API>/tasks/xlit-api/generic/transliteration/` in most places, but our backend has no such route, so it needs checking which screens still fall back to the AI4Bharat host |
-| `https://glossary-api.ai4bharat.org/glossary-explorer/...` | the glossary screens (`src/redux/actions/api/Glossary/*`) | glossary phrases, domains, suggested edits, votes and the sentences searched for (I did not verify whether an auth header is attached; check `src/redux/actions/api/Glossary/*`) |
-| Google Fonts (`fonts.googleapis.com`, `fonts.gstatic.com`) | the vendored Label Studio build and the transliteration library | the visitor's IP address and browser, no annotation data |
-| Task media on `*.e2enetworks.net` and `sosnm1.shakticloud.ai` | the browser, when a project's audio files are hosted there | nothing from our data; it downloads the task's audio |
+| `POST https://backend.shoonya.ai4bharat.org/logs/transliteration_selection/` (made by the bundled `@ai4bharat/indic-transliterate` library) | **blocked in the frontend** | would have sent the whole text of the input box, the language and the selection steps |
+| Glossary writes `.../glossary-explorer/.../glossary/create` and `.../suggest` on `glossary-api.ai4bharat.org` | **blocked in the frontend** | text typed by the annotator |
+| `GET https://xlit-api.ai4bharat.org/tl/<lang>/<word>` and `/languages` (library default API) | **kept** | the Latin text of the word being typed, and the language. Components that set `customApiURL` to our own API get no suggestions, because the backend has no such route; repoint `customApiURL` to `https://xlit-api.ai4bharat.org/tl/` to use AI4Bharat's service |
+| Glossary reads on `glossary-api.ai4bharat.org`: domain list, votes, `sentence/phrases/search` | kept | the domain request nothing; votes the item hash and +1/-1; the sentence search the task's **source text** and target language when the glossary panel is opened on a translation task (dataset text, not text typed by the annotator; the requests no longer carry our access token) |
+| Google Fonts (`fonts.googleapis.com`, `fonts.gstatic.com`) | kept | the visitor's IP address and browser, no annotation data |
+| Task media on `*.e2enetworks.net` and `sosnm1.shakticloud.ai` | kept | nothing from our data; the browser downloads the project's audio |
 
-Options if you decide against the first three: rebuild the frontend with those calls removed or pointed at your own
-services (the frontend repo is the place to change it), or block the hosts at the network level (the CSP in Report-Only
-mode would then list them; once enforced it limits `connect-src` to exactly these hosts).
+**After the frontend PR is merged and deployed**, tighten the CSP in `deploy/linode/Caddyfile`: remove
+`https://backend.shoonya.ai4bharat.org` from `connect-src` (and `https://glossary-api.ai4bharat.org` if you also remove
+the read-only glossary calls), reload Caddy, and run the Playwright check in the frontend repository once more.
 
 ## Patching routine
 
