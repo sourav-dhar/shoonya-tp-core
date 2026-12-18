@@ -207,3 +207,52 @@ class ProjectAndWorkspaceCreator(TenantTestCase):
 
     def test_a_manager_of_another_workspace_does_not_see_the_workspace(self):
         self.assertEqual(self.client_for(self.other_manager).get(f"/workspaces/{self.ws_a.id}/").status_code, 403)
+
+
+class OrganisationUserListIsDocumented(TenantTestCase):
+    """M-5, first item: ``GET /organizations/<id>/users/`` gives every workspace manager of the organisation the e-mail
+    address and role of every person in it (also people of workspaces they do not manage). The add-member dialogs, the
+    Members tab and the Invites tab of the frontend need exactly these fields (e-mail to pick a person, role to offer only
+    people who may be a reviewer or super checker, the accepted-invite flag), so the route stays and what it returns is
+    pinned here, and documented in the runbook. No phone number, pending e-mail or active flag."""
+
+    FIELDS = {"id", "username", "email", "first_name", "last_name", "role", "has_accepted_invite"}
+
+    def setUp(self):
+        super().setUp()
+        self.annotator.phone = "9999900001"
+        self.annotator.unverified_email = "pending-annotator@a.test"
+        self.annotator.save()
+
+    def fetch(self, user, org=None):
+        return self.client_for(user).get(f"/organizations/{(org or self.org).id}/users/")
+
+    def test_owner_admin_superuser_and_every_workspace_manager_get_the_list(self):
+        for user in (self.owner, self.admin_a, self.superuser, self.manager, self.other_manager):
+            r = self.fetch(user)
+            self.assertEqual(r.status_code, 200, user.email)
+            rows = r.json()
+            self.assertEqual({row["email"] for row in rows} >= {"annotator@a.test", "reviewer@a.test"}, True)
+            for row in rows:
+                self.assertEqual(set(row), self.FIELDS, user.email)
+            text = r.content.decode()
+            self.assertNotIn("9999900001", text)
+            self.assertNotIn("pending-annotator@a.test", text)
+
+    def test_the_people_of_the_organisation_only(self):
+        text = self.fetch(self.manager).content.decode()
+        for other in ("owner@b.test", "annotator@b.test", "manager@b.test"):
+            self.assertNotIn(other, text)
+
+    def test_annotators_reviewers_and_super_checkers_get_nothing(self):
+        for user in (self.annotator, self.reviewer, self.checker, self.outsider):
+            self.assertEqual(self.fetch(user).status_code, 403, user.email)
+
+    def test_other_organisations_are_404(self):
+        for user in (self.other_owner, self.manager_b, self.annotator_b):
+            self.assertEqual(self.fetch(user, self.org).status_code, 404, user.email)
+
+    def test_a_demoted_manager_gets_nothing(self):
+        demoted = self.make_user("demoted@a.test", User.ANNOTATOR)
+        self.ws_a.managers.add(demoted)
+        self.assertEqual(self.fetch(demoted).status_code, 403)
