@@ -75,7 +75,8 @@ from rapidfuzz.distance import Levenshtein
 import sacrebleu
 
 from utils.date_time_conversions import utc_to_ist
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
+from django.db.models import ProtectedError
 
 # Create your views here.
 
@@ -2503,13 +2504,45 @@ class AnnotationViewSet(
             request.user, instance.task.project_id
         ):
             raise PermissionDenied("You may only delete your own annotations.")
-        annotation_id = instance.id
-        annotation = Annotation.objects.get(pk=annotation_id)
-        task = annotation.task
-        task.task_status = INCOMPLETE
-        task.save()
-
-        annotation_response = super().destroy(request)
+        task = instance.task
+        editor = can_edit_project(request.user, task.project_id)
+        # Work other people built on (a review of an annotation, a super check of a review) is never
+        # deleted from here: it would either fail halfway or silently drop their work. A project editor
+        # uses the unassign routes, which remove the whole chain deliberately.
+        if Annotation.objects.filter(parent_annotation=instance).exists():
+            return Response(
+                {
+                    "message": "This annotation has been reviewed or built upon and cannot be deleted."
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+        if not editor and task.task_status in (
+            REVIEWED,
+            SUPER_CHECKED,
+            EXPORTED,
+            FREEZED,
+        ):
+            return Response(
+                {"message": "The task is past this stage; ask a project manager."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        # the task goes back to the stage the deleted work belonged to, and only if the delete succeeded
+        previous_status = {
+            REVIEWER_ANNOTATION: ANNOTATED,
+            SUPER_CHECKER_ANNOTATION: REVIEWED,
+        }.get(instance.annotation_type, INCOMPLETE)
+        try:
+            with transaction.atomic():
+                instance.delete()
+                task.task_status = previous_status
+                task.save()
+        except ProtectedError:
+            return Response(
+                {
+                    "message": "This annotation has been reviewed or built upon and cannot be deleted."
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
 
         return Response({"message": "Annotation Deleted"}, status=status.HTTP_200_OK)
 

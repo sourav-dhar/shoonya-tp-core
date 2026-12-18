@@ -21,6 +21,7 @@ from .utils import (
     get_user_from_query_params,
     get_status_from_query_params,
     get_annotations_for_project,
+    refuse_destroying_downstream_work,
     ocr_word_count,
     process_conversation_tasks,
     process_speech_tasks,
@@ -2590,6 +2591,16 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
         )
         if response != None:
             return response
+        response = refuse_destroying_downstream_work(
+            request,
+            Project.objects.get(pk=pk),
+            "annotator",
+            flag,
+            annotation_status,
+            ann,
+        )
+        if response != None:
+            return response
         if ann != None:
             review_annotations_ids = []
             reviewer_pulled_tasks = []
@@ -2871,6 +2882,16 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
         )
         if response != None:
             return response
+        response = refuse_destroying_downstream_work(
+            request,
+            Project.objects.get(pk=pk),
+            "reviewer",
+            flag,
+            review_status,
+            ann,
+        )
+        if response != None:
+            return response
 
         if ann != None:
             superchecker_annotation_ids = []
@@ -3099,6 +3120,16 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
 
         ann, response = get_annotations_for_project(
             flag, pk, user, supercheck_status, task_ids, SUPER_CHECKER_ANNOTATION
+        )
+        if response != None:
+            return response
+        response = refuse_destroying_downstream_work(
+            request,
+            Project.objects.get(pk=pk),
+            "superchecker",
+            flag,
+            supercheck_status,
+            ann,
         )
         if response != None:
             return response
