@@ -9,7 +9,9 @@ test no longer fails (remove its line), 2 when the output is not that of a finis
 import re
 import sys
 
-FAILED = re.compile(r"^(?:ERROR|FAIL): (\w+) \(([\w.]+)\)", re.M)
+FAILED = re.compile(r"^(?:ERROR|FAIL): (\S+) \(([^)\s]+)\)", re.M)
+HEADER = re.compile(r"^(?:ERROR|FAIL): ", re.M)
+SUMMARY = re.compile(r"^FAILED \((.*)\)\s*$", re.M)
 FINISHED = re.compile(r"^Ran \d+ tests? in ", re.M)
 
 
@@ -27,6 +29,19 @@ def compare(output, known_text):
     """Returns (status, report lines)."""
     if not FINISHED.search(output):
         return 2, ["The test output has no 'Ran N tests' line: the run did not finish."]
+    headers = len(HEADER.findall(output))
+    if headers != len(FAILED.findall(output)):
+        return 2, ["An ERROR/FAIL entry of the test output could not be parsed."]
+    summary = SUMMARY.search(output)
+    counts = (
+        {k.strip(): int(v) for k, v in re.findall(r"([a-z ]+)=(\d+)", summary.group(1))}
+        if summary
+        else {}
+    )
+    if counts.get("failures", 0) + counts.get("errors", 0) != headers:
+        return 2, [f"{headers} ERROR/FAIL entries, but the summary says {counts}."]
+    if counts.get("unexpected successes", 0):
+        return 1, ["UNEXPECTED SUCCESS: a test marked expectedFailure passed."]
     failing, known = failing_tests(output), known_failures(known_text)
     report = []
     for test in sorted(failing - known):
