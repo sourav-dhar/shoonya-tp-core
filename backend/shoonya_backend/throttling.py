@@ -146,3 +146,15 @@ class EmailChangeMinuteThrottle(_UserRateThrottle):
 class EmailChangeHourThrottle(_UserRateThrottle):
     scope = "emailchange_hour"
     rate = os.getenv("EMAIL_CHANGE_THROTTLE_HOUR", "10/hour")
+
+
+class EmailVerifyMinuteThrottle(_UserRateThrottle):
+    """verify_email_updation compares two secret codes: guessing them must not be free."""
+
+    scope = "emailverify_minute"
+    rate = os.getenv("EMAIL_VERIFY_THROTTLE_MINUTE", "10/min")
+
+
+class EmailVerifyHourThrottle(_UserRateThrottle):
+    scope = "emailverify_hour"
+    rate = os.getenv("EMAIL_VERIFY_THROTTLE_HOUR", "30/hour")

@@ -1,3 +1,4 @@
+import hmac
 import json
 import os
 from http.client import responses
@@ -15,6 +16,7 @@ from rest_framework.response import Response
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from django.contrib.auth.hashers import check_password, make_password
 from django.contrib.auth import password_validation
+from django.core.validators import validate_email
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import connections
 import threading
@@ -31,6 +33,8 @@ from shoonya_backend.scope import (
 from shoonya_backend.throttling import (
     EmailChangeHourThrottle,
     EmailChangeMinuteThrottle,
+    EmailVerifyHourThrottle,
+    EmailVerifyMinuteThrottle,
     PasswordChangeHourThrottle,
     PasswordChangeMinuteThrottle,
     LoginHourThrottle,
@@ -744,6 +748,7 @@ class UserViewSet(ActionAccessMixin, ScopedViewSetMixin, viewsets.ViewSet):
     permission_classes = (IsAuthenticated,)
     throttles_by_action = {
         "update_email": (EmailChangeMinuteThrottle, EmailChangeHourThrottle),
+        "verify_email_updation": (EmailVerifyMinuteThrottle, EmailVerifyHourThrottle),
     }
 
     def scoped_objects(self):
@@ -817,67 +822,63 @@ class UserViewSet(ActionAccessMixin, ScopedViewSetMixin, viewsets.ViewSet):
         """
         Updates the User Email
         """
+        invalid = Response(
+            {"message": "Please enter a valid email!"},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+        user = request.user
+        unverified_email = request.data.get("email")
+        # a real, new address: text, valid syntax, not the current one, not somebody else's
+        if not isinstance(unverified_email, str) or len(unverified_email) > 254:
+            return invalid
+        unverified_email = User.objects.normalize_email(unverified_email.strip())
         try:
-            user = request.user
-            unverified_email = request.data.get("email")
+            validate_email(unverified_email)
+        except DjangoValidationError:
+            return invalid
+        if unverified_email.lower() == user.email.lower() or (
+            User.objects.filter(email__iexact=unverified_email)
+            .exclude(pk=user.pk)
+            .exists()
+        ):
+            return invalid
 
-            old_email_update_code = generate_random_string(10)
-            new_email_verification_code = generate_random_string(10)
+        old_email_update_code = generate_random_string(10)
+        new_email_verification_code = generate_random_string(10)
+        subject = "Email Verification"
 
-            subject = "Email Verification"
-            message = f"<p>Your email verification code is:{old_email_update_code}</p>"
-
-            compiled_code = send_email_template(subject, message)
-
+        # each address receives only ITS OWN code (review 4, I3)
+        def send_code(address, code):
+            message = f"<p>Your email verification code is:{code}</p>"
             msg = EmailMultiAlternatives(
                 subject,
                 message,
                 settings.DEFAULT_FROM_EMAIL,
-                [user.email],
+                [address],
             )
-            msg.attach_alternative(compiled_code, "text/html")
+            msg.attach_alternative(send_email_template(subject, message), "text/html")
             msg.send()
 
-            # send_mail(
-            #     "Email Verification",
-            #     f"Your email verification code is:{old_email_update_code}",
-            #     settings.DEFAULT_FROM_EMAIL,
-            #     [user.email],
-            # )
-
-            # send_mail(
-            #     "Email Verification",
-            #     f"Your email verification code is:{new_email_verification_code}",
-            #     settings.DEFAULT_FROM_EMAIL,
-            #     [unverified_email],
-            # )
-
-            message = f"Your email verification code is: {new_email_verification_code} "
-            msg1 = EmailMultiAlternatives(
-                subject,
-                message,
-                settings.DEFAULT_FROM_EMAIL,
-                [unverified_email],
-            )
-            msg1.attach_alternative(compiled_code, "text/html")
-            msg1.send()
-
-            user.unverified_email = unverified_email
-            user.old_email_update_code = old_email_update_code
-            user.new_email_verification_code = new_email_verification_code
+        user.unverified_email = unverified_email
+        user.old_email_update_code = old_email_update_code
+        user.new_email_verification_code = new_email_verification_code
+        user.save()
+        try:
+            send_code(user.email, old_email_update_code)
+            send_code(unverified_email, new_email_verification_code)
+        except Exception:
+            user.unverified_email = ""
+            user.old_email_update_code = ""
+            user.new_email_verification_code = ""
             user.save()
+            return invalid
 
-            return Response(
-                {
-                    "message": "Verification email sent to both of your email ids.Please verify to update your email"
-                },
-                status=status.HTTP_200_OK,
-            )
-        except:
-            return Response(
-                {"message": "Please enter a valid email!"},
-                status=status.HTTP_403_FORBIDDEN,
-            )
+        return Response(
+            {
+                "message": "Verification email sent to both of your email ids.Please verify to update your email"
+            },
+            status=status.HTTP_200_OK,
+        )
 
     @swagger_auto_schema(
         method="post",
@@ -905,14 +906,27 @@ class UserViewSet(ActionAccessMixin, ScopedViewSetMixin, viewsets.ViewSet):
         Verify email updation
         """
         user = request.user
-        if (user.unverified_email) != "":
+        if (user.unverified_email) != "" and (
+            user.old_email_update_code and user.new_email_verification_code
+        ):
             old_email_update_code = request.data.get("old_email_update_code")
             new_email_verification_code = request.data.get(
                 "new_email_verification_code"
             )
-            if (user.old_email_update_code) == old_email_update_code and (
-                user.new_email_verification_code
-            ) == new_email_verification_code:
+            if (
+                isinstance(old_email_update_code, str)
+                and isinstance(new_email_verification_code, str)
+                and hmac.compare_digest(
+                    user.old_email_update_code.encode(), old_email_update_code.encode()
+                )
+                and hmac.compare_digest(
+                    user.new_email_verification_code.encode(),
+                    new_email_verification_code.encode(),
+                )
+                and not User.objects.filter(email__iexact=user.unverified_email)
+                .exclude(pk=user.pk)
+                .exists()
+            ):
                 user.email = user.unverified_email
                 user.unverified_email = ""
                 user.old_email_update_code = ""
