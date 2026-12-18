@@ -1,0 +1,55 @@
+# Throwaway stack for running the Django test suite. It has its own Postgres (data in tmpfs) and Redis,
+# publishes no ports and holds no real secrets (every value below is a dummy for tests only).
+#
+#   docker compose -f docker-compose-test.yml run --rm web python manage.py test shoonya_backend --noinput
+#   docker compose -f docker-compose-test.yml down        # when done
+#
+# NEVER run the tests with docker-compose-linode.yml or against a real database: they create users, and
+# the throttle tests wipe the rate-limit keys of the Redis they are pointed at.
+name: shoonya-test
+
+services:
+  db:
+    image: postgres:11
+    environment:
+      POSTGRES_USER: test
+      POSTGRES_PASSWORD: test-only-password
+      POSTGRES_DB: main
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U test -d main"]
+      interval: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+
+  web:
+    build:
+      context: ./backend
+    image: shoonya-test:latest
+    working_dir: /usr/src/backend
+    volumes:
+      - ./backend:/usr/src/backend
+    environment:
+      ENV: prod
+      LOGGING: "false"
+      SECRET_KEY: dummy-secret-key-for-tests-only-0123456789
+      SECRET_KEY_RESET_PASSWORD: dummy-reset-key-for-tests-only-0123456789
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_NAME: main
+      DB_USER: test
+      DB_PASSWORD: test-only-password
+      CELERY_BROKER_URL: redis://redis:6379
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      DEFAULT_CELERY_LOCK_TIMEOUT: "60"
+      ALLOWED_HOSTS: testserver,localhost
+      EXPORT_DIR: /tmp/exports
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started

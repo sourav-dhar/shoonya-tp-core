@@ -37,8 +37,7 @@ Internet --80/443--> Caddy (TLS, compression, security headers)
 - **Every API route requires a login by default** (`DEFAULT_PERMISSION_CLASSES = IsAuthenticated`). The only
   anonymous routes are the ones the frontend needs before login: `POST /users/auth/jwt/create` (login),
   `POST /users/auth/reset_password` (forgot and reset password), `PATCH /users/invite/<code>/accept/` (sign-up from an
-  invite), `GET /users/languages/fetch/` and `GET /organizations/public/<id>/cumulative_tasks_count/`. A new view is
-  therefore private unless it opts out in `shoonya_backend/access.py` style. Never rely on a `@permission_classes`
+  invite). A new view is therefore private unless it opts out in `shoonya_backend/access.py` style. Never rely on a `@permission_classes`
   decorator on a ViewSet method: DRF ignores it. `python manage.py test shoonya_backend` (see "Tests") fails if any
   other route answers an anonymous request.
 - Rate limits (per client IP, counted in Redis so all workers share them): login 10 per minute and 100 per hour,
@@ -62,7 +61,7 @@ Internet --80/443--> Caddy (TLS, compression, security headers)
 - Content-Security-Policy: the app host enforces `object-src 'none'; base-uri 'self'; frame-ancestors 'self';
   form-action 'self'` and sends the full policy as `Content-Security-Policy-Report-Only` (self-hosted scripts, Google
   Fonts, the API host and the third-party hosts listed below). The landing, sign-in, sign-up and forgot-password pages
-  produce no violations, but the annotation screens could not be exercised against real project data. Open the
+  produce no violations, but the annotation screens could not be exercised against real project data. Known gaps: the vendored Label Studio bundle uses `eval` / `new Function` (about 33 places), so enforcing will probably need `'unsafe-eval'` in `script-src`; `https://sosnm1.shakticloud.ai:9024` (task audio) is not in `connect-src`; there is no `report-uri`, so violations are visible only in the browser console. Open the
   logged-in pages in a browser with the console open for a while, and when it stays clean change the header name in
   `deploy/linode/Caddyfile` from `Content-Security-Policy-Report-Only` to `Content-Security-Policy`.
 
@@ -299,18 +298,45 @@ For shell-level admin tasks use `deploy/linode/compose.sh exec web python manage
 
 ## Tests
 
-The authorization, password-reset, throttling and export tests live in `backend/shoonya_backend/tests/`. They need
-Postgres (ArrayField), so run them against a throwaway database, never the live one. With Docker, build the image,
-start a scratch Postgres and Redis and run:
+The authorization, tenancy, password-reset, throttling and export tests live in `backend/shoonya_backend/tests/`.
+They create users and wipe rate-limit keys, so they run **only** on the throwaway stack in `docker-compose-test.yml`
+(its own Postgres in tmpfs and Redis, no published ports, dummy credentials). **Never** run them with
+`docker-compose-linode.yml`, `compose.sh` or on the server: they would hit the live Postgres and Redis.
 
 ```
-docker compose run --rm web python manage.py test shoonya_backend --noinput
+docker compose -f docker-compose-test.yml run --rm web python manage.py test shoonya_backend --noinput
+docker compose -f docker-compose-test.yml down
 ```
 
-(A minimal compose file for this is a `postgres:11` with `tmpfs` data, a `redis` and the `backend/Dockerfile` image
-with `backend/` bind-mounted; set `ENV=prod`, `SECRET_KEY`, `DB_*`, `REDIS_HOST` and `NLTK_DATA`.) Run them before
-every deploy. The sweep test walks every URL of the project and fails if a route outside the public list answers an
-anonymous request, which is what catches the "decorator on a ViewSet method is ignored" mistake.
+Run them before every deploy. What they guard: a sweep over every URL that fails if a route outside the short public
+list answers an anonymous request (catches the "decorator on a ViewSet method is ignored" mistake), a tenancy matrix
+(cross-organisation and same-organisation non-member access for every role), the role-escalation attempts from the
+security reviews, and the calls the annotation, review and super-check screens make.
+
+## Who may do what (permission model)
+
+All rules live in `backend/shoonya_backend/scope.py`; views use it instead of re-implementing checks.
+
+- A **superuser** (Django `is_superuser`) is the platform operator and sees everything. It is never derived from a role
+  and cannot be created through the API.
+- **Organisation owner and the Admin role** act on everything in their own organisation only. Nobody can assign a role
+  above their own; only a superuser can create an Admin; nobody edits someone ranked above them.
+- **Workspace managers** act on the workspaces they manage (and projects they are members of).
+- **Annotators, reviewers and super checkers** see the projects they were added to and write only their own annotations
+  (and skip a task). They cannot edit or delete tasks, create projects or write predictions.
+- Objects of another organisation, or a project you are not part of, do not exist for you: those requests answer 404.
+- Tasks, annotations and predictions are scoped through their project (`get_queryset`), every `/projects/<id>/...`
+  route checks membership first (`ProjectViewSet.initial`), `/organizations/<id>/...` and `/workspaces/<id>/...` check
+  the organisation. New views are private by default (`DEFAULT_PERMISSION_CLASSES = IsAuthenticated`) and should use
+  `visible_*` / `require_*` from `scope.py`.
+- Anonymous routes are only login, reset password and accepting an invite. The language list and the task counter
+  (`/organizations/public/<id>/cumulative_tasks_count/`) need a login; for another organisation the counter only counts
+  workspaces that opted in to public analytics.
+- Celery control (`/tasks/get_celery_tasks`, `stopping_celery_tasks`, `resume_celery_task`, `delete_celery_task`) is
+  superuser only. Reports and bulk downloads always run as the logged-in user.
+- Web requests run with a 60 s PostgreSQL `statement_timeout` (`DB_STATEMENT_TIMEOUT_MS`); Celery workers have none.
+- Users created through the Django admin or an import have `is_approved=False` (migration 0034) and cannot log in
+  until an owner approves them (or you tick the box); superusers are exempt.
 
 ## Third-party calls that leave the server (owner decision pending)
 
