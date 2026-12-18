@@ -1686,6 +1686,22 @@ class AnnotationViewSet(
             raise MethodNotAllowed("PUT")
         return super().update(request, *args, **kwargs)
 
+    def retrieve(self, request, *args, **kwargs):
+        # Review 4: any member of the project could read everybody's annotations by id. Own annotations
+        # always; other people's only for the project's reviewers, super checkers and managers (404 otherwise,
+        # so the id is not confirmed). The frontend reads annotations through /task/<id>/annotations/.
+        annotation = self.get_object()
+        user = request.user
+        project = annotation.task.project_id
+        if not (
+            annotation.completed_by_id == user.id
+            or can_edit_project(user, project)
+            or project.annotation_reviewers.filter(pk=user.pk).exists()
+            or project.review_supercheckers.filter(pk=user.pk).exists()
+        ):
+            return Response({"message": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(self.get_serializer(annotation).data)
+
     def create(self, request):
         task = visible_tasks(request.user).filter(pk=parse_plain_id(request.data.get("task"))).first()
         if task is None:
