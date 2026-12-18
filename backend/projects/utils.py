@@ -330,6 +330,57 @@ def get_user_from_query_params(
     return request.user, None
 
 
+def editor_deallocation_users(request, user_type, pk, status_type):
+    """``(users, response)`` for "deallocate by task ids" as a project editor does it from the Advanced Operation
+    screen: the body names tasks, the query names nobody (no ``<user_type>_id``, no ``<status_type>_status``).
+    Then the people who hold those tasks in that role (in this project only) are the ones whose work is given
+    back. ``(None, None)`` for every other request, which the ordinary rules handle (the caller's own work, or the
+    person named by ``<user_type>_id``). Callers who do not run the project never get here: they act on their
+    own tasks only."""
+    if (
+        user_type + "_id" in request.query_params
+        or status_type + "_status" in request.query_params
+    ):
+        return None, None
+    project = Project.objects.get(pk=pk)
+    if not caller_edits_project(request, project):
+        return None, None
+    task_ids, response = get_task_ids(request)
+    if response is not None:
+        return None, response
+    if task_ids is None:
+        return None, None
+    link = UNASSIGN_ROLES[user_type][1]
+    holders = Task.objects.filter(project_id=pk, id__in=task_ids).values_list(
+        link, flat=True
+    )
+    return list(User.objects.filter(pk__in=set(i for i in holders if i is not None))), None
+
+
+def unassign_for_callers(unassign_one, request, pk, user_type, status_type):
+    """Runs ``unassign_one(request, pk, user)`` for the person the request is about: the caller or the named
+    person (``get_user_from_query_params``), or, for an editor who gives task ids and names nobody, for each
+    person who holds those tasks."""
+    users, response = editor_deallocation_users(request, user_type, pk, status_type)
+    if response is not None:
+        return response
+    if users is None:
+        user, response = get_user_from_query_params(request, user_type, pk)
+        if response is not None:
+            return response
+        return unassign_one(request, pk, user)
+    done = False
+    for user in users:
+        response = unassign_one(request, pk, user)
+        if response.status_code >= 400:
+            return response
+        done = done or response.data.get("message") == "Tasks unassigned"
+    return Response(
+        {"message": "Tasks unassigned" if done else "No tasks to unassign"},
+        status=status.HTTP_200_OK,
+    )
+
+
 def get_status_from_query_params(request, status_type):
     status_key = status_type + "_status"
     if status_key in dict(request.query_params).keys():
