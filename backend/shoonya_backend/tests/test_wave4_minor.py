@@ -266,3 +266,87 @@ class UploadCapTests(TenantTestCase):
 
         # Redis holds 200 MB for every queued job, the proxy accepts 100 MB bodies
         self.assertLessEqual(MAX_DATASET_UPLOAD_BYTES * 4 // 3, 40 * 1024 * 1024)
+
+
+class InviteRobustnessTests(TenantTestCase):
+    """invite_users / request_user / re_invite: no 500, no address squatting, rate limited."""
+
+    def post(self, user, route, emails, org=None, role=User.ANNOTATOR):
+        return self.client_for(user).post(
+            f"/users/invite/{route}/",
+            {"emails": emails, "organization_id": (org or self.org).pk, "role": role},
+            format="json",
+        )
+
+    def test_existing_addresses_do_not_crash_either_route(self):
+        taken = [
+            self.superuser.email,  # a user without an invite
+            self.annotator.email,  # a member of this organisation
+            self.annotator_b.email,  # a member of another one
+            self.annotator.email.upper(),  # same address, other spelling
+        ]
+        for user, route in ((self.owner, "generate"), (self.manager, "request_user")):
+            response = self.post(user, route, taken)
+            self.assertEqual(response.status_code, 400, (route, response.content))
+            self.assertIn("No ", response.json()["message"])
+        # a mix of taken and new addresses invites only the new one
+        response = self.post(self.owner, "generate", taken + ["fresh@x.test"])
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertTrue(User.objects.filter(email="fresh@x.test", organization=self.org).exists())
+        self.assertEqual(User.objects.filter(email__iexact=self.annotator_b.email).count(), 1)
+        self.assertEqual(
+            User.objects.get(email=self.annotator_b.email).organization_id, self.other_org.pk
+        )
+
+    def test_a_pending_request_cannot_reserve_an_address(self):
+        # a manager of organisation A "requests" an address that organisation B wants to invite
+        self.assertEqual(
+            self.post(self.manager, "request_user", ["victim@x.test"]).status_code, 201
+        )
+        self.assertEqual(User.objects.get(email="victim@x.test").organization_id, self.org.pk)
+        response = self.post(self.other_owner, "generate", ["victim@x.test"], org=self.other_org)
+        self.assertEqual(response.status_code, 201, response.content)
+        invited = User.objects.get(email="victim@x.test")
+        self.assertEqual(invited.organization_id, self.other_org.pk)
+        self.assertTrue(invited.is_approved)
+        from organizations.models import Invite
+
+        self.assertTrue(Invite.objects.filter(user=invited, organization=self.other_org).exists())
+
+    def test_an_approved_or_invited_user_of_another_organisation_cannot_be_taken_over(self):
+        response = self.post(self.other_owner, "generate", [self.annotator.email], org=self.other_org)
+        self.assertEqual(response.status_code, 400, response.content)
+        annotator = User.objects.get(pk=self.annotator.pk)
+        self.assertEqual(annotator.organization_id, self.org.pk)
+        # an invited, not yet accepted user of A stays A's too
+        self.post(self.owner, "generate", ["pending@x.test"])
+        response = self.post(self.other_owner, "generate", ["pending@x.test"], org=self.other_org)
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertEqual(User.objects.get(email="pending@x.test").organization_id, self.org.pk)
+
+    def test_garbage_bodies_answer_400_not_500(self):
+        for route, user in (("generate", self.owner), ("regenerate", self.owner), ("request_user", self.manager)):
+            for emails in (None, "a@b.test", 5, [], [1, 2], [["a@b.test"]], [None], ["x"] * 201):
+                from shoonya_backend import throttling
+
+                throttling.store.clear()  # this test is about the answers, not the rate limit
+                response = self.post(user, route, emails)
+                self.assertEqual(response.status_code, 400, (route, emails))
+        from shoonya_backend import throttling
+
+        throttling.store.clear()
+        response = self.client_for(self.owner).post(
+            "/users/invite/generate/", {"emails": ["a@b.test"], "organization_id": "abc"}, format="json"
+        )
+        self.assertEqual(response.status_code, 404)
+
+    def test_invite_routes_are_rate_limited_per_user(self):
+        from shoonya_backend import throttling
+
+        statuses = [self.post(self.owner, "generate", ["n%d@x.test" % i]).status_code for i in range(8)]
+        self.assertIn(429, statuses)
+        self.assertEqual(statuses[:6], [201] * 6)
+        # another user has a budget of their own
+        self.assertEqual(self.post(self.manager, "request_user", ["m1@x.test"]).status_code, 201)
+        throttling.store.clear()
+        self.assertEqual(self.post(self.owner, "generate", ["again@x.test"]).status_code, 201)
