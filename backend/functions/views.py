@@ -31,6 +31,43 @@ from .utils import (
 )
 from dotenv import load_dotenv
 import os
+from rest_framework.exceptions import NotFound
+from shoonya_backend.scope import require_org_manager, require_project_edit
+
+
+def _require_scope_access(user, wid=None, oid=None, did=None):
+    """The workspace, organisation or dataset a report or download refers to must belong to the
+    caller's organisation, and the caller must be a manager there."""
+    from workspaces.models import Workspace
+
+    if wid:
+        workspace = Workspace.objects.filter(pk=wid).first()
+        if workspace is None:
+            raise NotFound("Workspace not found")
+        require_org_manager(user, workspace.organization_id)
+    if oid:
+        require_org_manager(user, int(oid) if str(oid).isdigit() else -1)
+    if did:
+        dataset = dataset_models.DatasetInstance.objects.filter(pk=did).first()
+        if dataset is None:
+            raise NotFound("Dataset not found")
+        require_org_manager(user, dataset.organisation_id)
+
+
+def _project_and_dataset_for_copy(request):
+    """Shared checks of the copy_from_* functions: an editor of the project, and a target dataset of
+    the same organisation."""
+    project = Project.objects.filter(pk=request.data["project_id"]).first()
+    if project is None:
+        raise NotFound("Project not found")
+    require_project_edit(request.user, project)
+    dataset = dataset_models.DatasetInstance.objects.filter(
+        instance_id__exact=request.data["export_dataset_instance_id"]
+    ).first()
+    if dataset is None:
+        raise NotFound("Dataset not found")
+    require_org_manager(request.user, dataset.organisation_id)
+    return project, dataset
 
 
 @api_view(["POST"])
@@ -40,7 +77,7 @@ def copy_from_block_text_to_sentence_text(request):
     """
     export_dataset_instance_id = request.data["export_dataset_instance_id"]
     project_id = request.data["project_id"]
-    project = Project.objects.get(pk=project_id)
+    project, _target_dataset = _project_and_dataset_for_copy(request)
 
     # if project.is_archived == False:
     #     ret_dict = {"message": "Project is not archived!"}
@@ -103,7 +140,7 @@ def copy_from_ocr_document_to_block_text(request):
     """
     export_dataset_instance_id = request.data["export_dataset_instance_id"]
     project_id = request.data["project_id"]
-    project = Project.objects.get(pk=project_id)
+    project, _target_dataset = _project_and_dataset_for_copy(request)
 
     # if project.is_archived == False:
     #     ret_dict = {"message": "Project is not archived!"}
@@ -712,16 +749,9 @@ def schedule_project_reports_email(request):
         ret_status = status.HTTP_400_BAD_REQUEST
         return Response(ret_dict, status=ret_status)
 
-    try:
-        user_id = request.data.get("user_id")
-    except KeyError:
-        return Response(
-            {"message": "Please send an user id"}, status=status.HTTP_404_NOT_FOUND
-        )
-    try:
-        user = User.objects.get(id=user_id)
-    except User.DoesNotExist:
-        return Response({"message": "User not found"}, status=status.HTTP_404_NOT_FOUND)
+    # The caller is always the logged-in user; a user_id in the body is ignored.
+    user = request.user
+    user_id = user.id
 
     if not (
         user.is_authenticated
@@ -734,6 +764,7 @@ def schedule_project_reports_email(request):
             "message": "You do not have enough permissions to access this!"
         }
         return Response(final_response, status=status.HTTP_401_UNAUTHORIZED)
+    _require_scope_access(user, wid=wid or None, oid=oid or None, did=did or None)
 
     try:
         project_type = request.data.get("project_type")
@@ -832,16 +863,9 @@ def download_all_projects(request):
         ret_status = status.HTTP_400_BAD_REQUEST
         return Response(ret_dict, status=ret_status)
 
-    try:
-        user_id = request.data.get("user_id")
-    except KeyError:
-        return Response(
-            {"message": "Please send an user id"}, status=status.HTTP_404_NOT_FOUND
-        )
-    try:
-        user = User.objects.get(id=user_id)
-    except User.DoesNotExist:
-        return Response({"message": "User not found"}, status=status.HTTP_404_NOT_FOUND)
+    # The caller is always the logged-in user; a user_id in the body is ignored.
+    user = request.user
+    user_id = user.id
 
     if not (
         user.is_authenticated
@@ -854,6 +878,7 @@ def download_all_projects(request):
             "message": "You do not have enough permissions to access this!"
         }
         return Response(final_response, status=status.HTTP_401_UNAUTHORIZED)
+    _require_scope_access(user, wid=wid or None, did=did or None)
 
     # Checking lock status, name parameter of the lock is the name of the celery function
     task_name = (
