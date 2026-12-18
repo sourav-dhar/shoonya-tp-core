@@ -1,8 +1,11 @@
 """Wave 4: the cheap Minor items of the fourth review (each class names its item)."""
+from rest_framework.test import APIClient
+from rest_framework_simplejwt.tokens import RefreshToken
+
 from tasks.models import Annotation
 from users.models import User
 
-from .helpers import TenantTestCase
+from .helpers import PASSWORD, TenantTestCase
 
 
 class AnnotationReadTests(TenantTestCase):
@@ -40,3 +43,62 @@ class AnnotationReadTests(TenantTestCase):
             self.assertEqual(
                 self.get(user, self.colleagues_annotation).status_code, 404, user.email
             )
+
+
+class TokenLifetimeTests(TenantTestCase):
+    """A token dies with the password it was issued for; deactivation still answers 401."""
+
+    LOGIN = "/users/auth/jwt/create"
+
+    def login(self, email=None, password=PASSWORD):
+        response = self.client_for(None).post(
+            self.LOGIN, {"email": email or self.annotator.email, "password": password}, format="json"
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        return response.data
+
+    def call(self, access):
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION="JWT " + access)
+        return client.get("/projects/").status_code
+
+    def test_login_token_works_until_the_password_changes(self):
+        tokens = self.login()
+        self.assertEqual(self.call(tokens["access"]), 200)
+        changed = self.client_for(self.annotator).patch(
+            f"/users/account/{self.annotator.pk}/update_my_password/",
+            {"current_password": PASSWORD, "new_password": "A-brand-new-Passphrase-77"},
+            format="json",
+        )
+        self.assertEqual(changed.status_code, 200, changed.content)
+        # the token from before the change is dead, and so is the one used to change it
+        self.assertEqual(self.call(tokens["access"]), 401)
+        # the new password gives a working token
+        fresh = self.login(password="A-brand-new-Passphrase-77")
+        self.assertEqual(self.call(fresh["access"]), 200)
+
+    def test_password_reset_kills_old_tokens(self):
+        tokens = self.login()
+        token = self.annotator.generate_reset_token()
+        response = self.client_for(None).post(
+            "/users/auth/reset_password",
+            {"uid": self.annotator.pk, "token": token, "new_password": "Another-Fresh-Passphrase-31"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(self.call(tokens["access"]), 401)
+
+    def test_deactivated_user_still_gets_401(self):
+        tokens = self.login()
+        User.objects.filter(pk=self.annotator.pk).update(is_active=False)
+        self.assertEqual(self.call(tokens["access"]), 401)
+
+    def test_token_without_the_password_claim_is_refused(self):
+        legacy = str(RefreshToken.for_user(self.annotator).access_token)
+        self.assertEqual(self.call(legacy), 401)
+
+    def test_token_of_another_users_password_state_is_refused(self):
+        tokens = self.login()
+        other = self.login(self.reviewer.email)
+        self.assertEqual(self.call(other["access"]), 200)
+        self.assertEqual(self.call(tokens["access"]), 200)

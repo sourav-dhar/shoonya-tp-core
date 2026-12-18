@@ -89,6 +89,7 @@ from django.core.mail import send_mail, EmailMultiAlternatives
 from workspaces.views import WorkspaceCustomViewSet
 from .utils import generate_random_string, get_role_name
 from rest_framework_simplejwt.tokens import RefreshToken
+from users.authentication import tokens_for
 from dotenv import load_dotenv
 import logging
 from workspaces.views import WorkspaceusersViewSet
@@ -682,7 +683,7 @@ class AuthViewSet(ActionAccessMixin, ScopedViewSetMixin, viewsets.ViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        refresh = RefreshToken.for_user(user)
+        refresh = tokens_for(user)
         access_token = str(refresh.access_token)
         refresh_token = str(refresh)
 
