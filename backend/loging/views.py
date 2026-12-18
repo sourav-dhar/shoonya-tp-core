@@ -9,7 +9,6 @@ from rest_framework.permissions import IsAuthenticated
 from utils.blob_functions import test_container_connection
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework.permissions import IsAuthenticated
-from rest_framework.decorators import permission_classes
 from rest_framework.decorators import action
 
 import os
