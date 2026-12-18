@@ -399,3 +399,28 @@ class OwnerOnlySettingsTests(TenantTestCase):
         self.assertEqual(response.status_code, 200, response.content)
         self.project_a.refresh_from_db()
         self.assertTrue(self.project_a.is_archived)
+
+
+class GetProjectTasksRoleTests(TenantTestCase):
+    """GET /projects/<id>/get_project_tasks/ answered 500 for reviewer, super checker and Admin."""
+
+    def tasks(self, user):
+        response = self.client_for(user).get(f"/projects/{self.project_a.pk}/get_project_tasks/")
+        self.assertEqual(response.status_code, 200, (user.email, response.content))
+        return {t["id"] for t in response.json()}
+
+    def test_every_role_gets_its_own_tasks(self):
+        from tasks.models import Task
+
+        other = Task.objects.create(project_id=self.project_a, data={"text": "not assigned to anybody"})
+        everyone = {self.task_a.pk, other.pk}
+        for user in (self.owner, self.admin_a, self.manager, self.superuser):
+            self.assertEqual(self.tasks(user), everyone, user.email)
+        # task_a is assigned to the annotator, the reviewer (review_user) and the super checker
+        for user in (self.annotator, self.reviewer, self.checker):
+            self.assertEqual(self.tasks(user), {self.task_a.pk}, user.email)
+
+    def test_non_members_still_get_nothing(self):
+        for user in (self.outsider, self.outsider_reviewer, self.annotator_b):
+            response = self.client_for(user).get(f"/projects/{self.project_a.pk}/get_project_tasks/")
+            self.assertEqual(response.status_code, 404, user.email)

@@ -2360,15 +2360,21 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
         try:
             # role check
             if (
-                request.user.role == User.ORGANIZATION_OWNER
-                or request.user.role == User.WORKSPACE_MANAGER
+                request.user.role in (User.ORGANIZATION_OWNER, User.ADMIN, User.WORKSPACE_MANAGER)
                 or request.user.is_superuser
             ):
                 tasks = Task.objects.filter(project_id=pk).order_by("id")
-            elif request.user.role == User.ANNOTATOR:
-                tasks = Task.objects.filter(
-                    project_id=pk, annotation_users=request.user
-                ).order_by("id")
+            else:
+                # annotator, reviewer, super checker: the tasks they work on in this project (the
+                # reviewer and super checker roles used to answer 500 here)
+                mine = Q(annotation_users=request.user)
+                if request.user.role in (User.REVIEWER, User.SUPER_CHECKER):
+                    mine |= Q(review_user=request.user)
+                if request.user.role == User.SUPER_CHECKER:
+                    mine |= Q(super_check_user=request.user)
+                tasks = (
+                    Task.objects.filter(project_id=pk).filter(mine).distinct().order_by("id")
+                )
             tasks = tasks.filter(
                 **process_search_query(
                     request.GET, "data", list(tasks.first().data.keys())

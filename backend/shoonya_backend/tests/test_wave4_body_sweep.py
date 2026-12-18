@@ -44,7 +44,6 @@ SKIP_PREFIXES = ("admin/", "session/", "swagger", "redoc")
 SKIP_ACTIONS = {"login", "reset_password", "sign_up_user"}
 #: Calls that answer 500 on this body, with the reason. A new 500 fails the build. Keep this EMPTY where possible.
 KNOWN_500 = {
-    ("ProjectViewSet", "get_project_tasks"): "TO FIX (review 4 Minor): reviewer / super checker / Admin role",
     ("InviteViewSet", "request_user"): "TO FIX (review 4 Minor): existing address",
     ("InviteViewSet", "invite_users"): "TO FIX (review 4 Minor): existing address",
     ("InviteViewSet", "re_invite"): "TO FIX: garbage body",
