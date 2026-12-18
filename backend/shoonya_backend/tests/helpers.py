@@ -26,6 +26,10 @@ class SecurityTestCase(TestCase):
         )
         patcher.start()
         self.addCleanup(patcher.stop)
+        # the global per-account throttle is tested on its own; sweeps make thousands of calls
+        rate = mock.patch.object(throttling.GlobalUserThrottle, "rate", "1000000/min")
+        rate.start()
+        self.addCleanup(rate.stop)
 
         self.org = Organization.objects.create(title="Org A")
         self.other_org = Organization.objects.create(title="Org B")

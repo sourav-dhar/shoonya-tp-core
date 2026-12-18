@@ -171,3 +171,18 @@ class InviteMinuteThrottle(_UserRateThrottle):
 class InviteHourThrottle(_UserRateThrottle):
     scope = "invite_hour"
     rate = os.getenv("INVITE_THROTTLE_HOUR", "40/hour")
+
+
+class GlobalUserThrottle(_UserRateThrottle):
+    """Default for every API route (``DEFAULT_THROTTLE_CLASSES``): one logged-in account may not use up the three
+    gunicorn workers on its own (review 5, I7). The limit is per account, high enough for the annotation screens
+    (they poll and autosave), low enough that a script in a loop is stopped. Anonymous requests are limited by the
+    per-address throttles of the login routes; a route with its own throttles keeps them as well."""
+
+    scope = "user_global"
+    rate = os.getenv("USER_THROTTLE_RATE", "600/min")
+
+    def get_cache_key(self, request, view):
+        if not (request.user and request.user.is_authenticated):
+            return None  # anonymous: see the per-address throttles of the public routes
+        return super().get_cache_key(request, view)

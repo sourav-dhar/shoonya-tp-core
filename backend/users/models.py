@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 
 from django.core.mail import send_mail, EmailMultiAlternatives
 from django.db import models
-from django.db.models.signals import post_delete
+from django.db.models.signals import post_delete, post_save
 from django.dispatch import receiver
 from django.contrib.postgres.fields import ArrayField
 from django.contrib.auth.base_user import AbstractBaseUser
@@ -47,6 +47,9 @@ load_dotenv()
 
 #     def __str__(self):
 #         return str(self.language)
+
+
+RESET_TOKEN_PURPOSE = "password_reset"
 
 
 class User(AbstractBaseUser, PermissionsMixin):
@@ -311,6 +314,9 @@ class User(AbstractBaseUser, PermissionsMixin):
             "user_id": self.pk,
             "exp": expiration_time,
             "pwd": self._password_fingerprint(),
+            # a reset token is for resetting a password and nothing else: an access or refresh token
+            # (same claims, and the same key if the two secrets were ever set equal) is not one
+            "purpose": RESET_TOKEN_PURPOSE,
         }
         return jwt.encode(payload, secret_key, algorithm="HS256")
 
@@ -322,6 +328,8 @@ class User(AbstractBaseUser, PermissionsMixin):
         try:
             payload = jwt.decode(token, secret_key, algorithms=["HS256"])
         except jwt.InvalidTokenError:  # bad signature, malformed, expired, ...
+            return False
+        if payload.get("purpose") != RESET_TOKEN_PURPOSE or "token_type" in payload:
             return False
         if str(payload.get("user_id")) != str(self.pk):
             return False
@@ -415,3 +423,22 @@ class CustomPeriodicTask(models.Model):
 @receiver(post_delete, sender=CustomPeriodicTask)
 def delete_celery_task(sender, instance, **kwargs):
     instance.celery_task.delete()
+
+
+@receiver(post_save, sender=User)
+def drop_report_schedules_on_demotion(sender, instance, **kwargs):
+    """A deactivated person, or one who is no longer a manager, owner or Admin, gets no scheduled reports
+    (the task also re-checks every time it runs, for a change of organisation or of workspace)."""
+    update_fields = kwargs.get("update_fields")
+    if kwargs.get("created") or (
+        update_fields and not {"role", "is_active", "is_superuser"} & set(update_fields)
+    ):
+        return
+    if instance.is_active and (
+        instance.is_superuser
+        or instance.role
+        in (User.WORKSPACE_MANAGER, User.ORGANIZATION_OWNER, User.ADMIN)
+    ):
+        return
+    for schedule in CustomPeriodicTask.objects.filter(user=instance):
+        schedule.delete()
