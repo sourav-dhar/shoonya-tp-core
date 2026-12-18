@@ -1,0 +1,94 @@
+{
+ "status": 200,
+ "headers": {
+  "content-type": "application/json; charset=utf-8",
+  "ratelimit": "\"api\";r=496;t=244",
+  "ratelimit-policy": "\"fixed window\";\"api\";q=500;w=300"
+ },
+ "body": [
+  {
+   "type": "directory",
+   "oid": "3717f89b5b6646f9a22abe8b9d7b18da1d078dd7",
+   "size": 0,
+   "path": "data/ben_Beng/test"
+  },
+  {
+   "type": "directory",
+   "oid": "5ff850e47310948b7bc75f0102458f7b6d6c3870",
+   "size": 0,
+   "path": "data/ben_Beng/train"
+  },
+  {
+   "type": "file",
+   "oid": "04218f430aa2e03739254a0fc306796324275951",
+   "size": 94475656,
+   "lfs": {
+    "oid": "b2c5a237061c8e9d0fb999f376dc23e417eacae316f5667cd0653bb2f6e477c2",
+    "size": 94475656,
+    "pointerSize": 133
+   },
+   "xetHash": "a6ed8fe4475d8b4b6215f47e4fe9f6b33d134ee7dcc2ec111083dc3d01c16eff",
+   "path": "data/ben_Beng/test/000_00000.parquet"
+  },
+  {
+   "type": "file",
+   "oid": "e84663a6824cb35bb26034e1dfe2888a5d9b3dd1",
+   "size": 4843454638,
+   "lfs": {
+    "oid": "c726acf370c13ee5aad1e5a6e9949d83654f4b231ef7a03754ced5c1e3b8e755",
+    "size": 4843454638,
+    "pointerSize": 135
+   },
+   "xetHash": "e2deb923d2447b6a72a4f448fd64111758cd256f2b48296d3bd9c3db40299ca7",
+   "path": "data/ben_Beng/train/000_00000.parquet"
+  },
+  {
+   "type": "file",
+   "oid": "f3a2281541d819c7b7e14712d9e6d0f64161f52b",
+   "size": 4844220493,
+   "lfs": {
+    "oid": "95951eb45b30abd90e4d637870f79ed0dcd2c109da2c5affcbab9dd2b846bacf",
+    "size": 4844220493,
+    "pointerSize": 135
+   },
+   "xetHash": "4b434dc07e0607ca829787b08e4447a7d0dd4681d38591c0e7d34a78309f077d",
+   "path": "data/ben_Beng/train/001_00000.parquet"
+  },
+  {
+   "type": "file",
+   "oid": "753b22c4dc2f27b21ffe50287d50118069166c6d",
+   "size": 4844693262,
+   "lfs": {
+    "oid": "39b546cea7fff4b007e872287053ec6f8b82920ac331d217ba5c306feaf9c5ff",
+    "size": 4844693262,
+    "pointerSize": 135
+   },
+   "xetHash": "8eb28fd97841ad8510ea5864d1a3b89ae229fb7cbf25d67175a074e7f75d893a",
+   "path": "data/ben_Beng/train/002_00000.parquet"
+  },
+  {
+   "type": "file",
+   "oid": "3ddba38c670f9e480cb14c0d08751d79cc1b4a09",
+   "size": 4843890412,
+   "lfs": {
+    "oid": "678b254ff74b9d3da614aa1fb1fe0b91a20712863ee83881bd48c55a518d818e",
+    "size": 4843890412,
+    "pointerSize": 135
+   },
+   "xetHash": "469dc9cef018103bfbcb62253b5f8149271345fe414992117ec56b6c5b203c97",
+   "path": "data/ben_Beng/train/003_00000.parquet"
+  },
+  {
+   "type": "file",
+   "oid": "112397749a91ee1f4fe2dc6803410f2e24a3de2d",
+   "size": 4518694895,
+   "lfs": {
+    "oid": "a2fe9d8564319a5faef13caa7be323fe7c6478744982d62ad7e1bfbbf1b73d02",
+    "size": 4518694895,
+    "pointerSize": 135
+   },
+   "xetHash": "c23b64da3d31ada6d03d921919ca4883e2d69abd4b030de92a49e34b52bda713",
+   "path": "data/ben_Beng/train/004_00000.parquet"
+  }
+ ]
+}

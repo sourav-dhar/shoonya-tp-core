@@ -3,6 +3,7 @@ all_data
 vhosts
 # Ignore all json and csv files
 *.json
+!docs/pipeline/p0-2/fixtures/*.json
 *.csv
 
 #certbot

@@ -1,0 +1,46 @@
+{
+ "status": 200,
+ "headers": {
+  "content-type": "application/json; charset=utf-8",
+  "ratelimit": "\"api\";r=497;t=245",
+  "ratelimit-policy": "\"fixed window\";\"api\";q=500;w=300"
+ },
+ "body": [
+  {
+   "type": "directory",
+   "oid": "77caa7b615dfc4a45e2cea70e201d088b161d06a",
+   "size": 0,
+   "path": "data/trp_Latn/test"
+  },
+  {
+   "type": "directory",
+   "oid": "92051014d4ae2473422a90091d8bdef08db52bcc",
+   "size": 0,
+   "path": "data/trp_Latn/train"
+  },
+  {
+   "type": "file",
+   "oid": "5d197fc18b1770373f93cad822005549a822f327",
+   "size": 23245,
+   "lfs": {
+    "oid": "18b9059b96e18148350efbb260dc6120c72ca251dc317fe51b543100bef495ea",
+    "size": 23245,
+    "pointerSize": 130
+   },
+   "xetHash": "9cffa55cdc288ad8259e9e6c64aa7c2ca4d8fccf42b4d64ab53f8b0480fe3cc9",
+   "path": "data/trp_Latn/test/000_00000.parquet"
+  },
+  {
+   "type": "file",
+   "oid": "6d280a5a300a8b79c487aac86a27c453cacddd31",
+   "size": 259923,
+   "lfs": {
+    "oid": "3becfceb5073d2991ba09f7f69d6d76a045bc154d10b5b058aca4bb0b44ace9c",
+    "size": 259923,
+    "pointerSize": 131
+   },
+   "xetHash": "529b177e7a1ea7eaf431715448dcbd6c5268e6f4769c41e6ca20c88df2613220",
+   "path": "data/trp_Latn/train/000_00000.parquet"
+  }
+ ]
+}

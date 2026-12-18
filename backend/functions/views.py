@@ -37,6 +37,7 @@ from shoonya_backend.scope import (
     parse_plain_id,
     require_dataset_access,
     require_org_manager,
+    require_org_owner,
     require_project_edit,
     require_workspace_manage,
 )
@@ -57,16 +58,22 @@ def _refuse_bad_filter(filter_string):
 
 def _require_scope_access(user, wid=None, oid=None, did=None):
     """The workspace, organisation or dataset a report or download refers to must be in the caller's
-    organisation, and the caller must run it: owner/Admin of the organisation, or the manager of that
-    workspace (a manager of another workspace of the same organisation is refused)."""
-    if wid:
+    organisation, and the caller must run it: owner/Admin of the organisation (for the whole organisation, only
+    they), or the manager of that workspace (a manager of another workspace of the same organisation is refused).
+    ``None`` means "not asked for"; any other value, an empty one too, is checked and refused when it is no id."""
+    if wid is not None:
         wid = parse_plain_id(wid)
         if wid is None:
             raise NotFound("Workspace not found")
         require_workspace_manage(user, wid)
-    if oid:
-        require_org_manager(user, parse_plain_id(oid) or -1)
-    if did:
+    if oid is not None:
+        # the report of a whole organisation (every project of it) is for its owner / Admin; a workspace manager
+        # asks for the report of a workspace he runs (review 8, D)
+        oid = parse_plain_id(oid)
+        if oid is None:
+            raise NotFound("Organization not found")
+        require_org_owner(user, oid)
+    if did is not None:
         did = parse_plain_id(did)
         if did is None:
             raise NotFound("Dataset not found")
@@ -763,13 +770,13 @@ def schedule_project_reports_email(request):
     ) = (False, False, False, 0, 0, 0)
     if "workspace_id" in request.data:
         workspace_level_reports = True
-        wid = request.data.get("workspace_id")
+        wid = request.data.get("workspace_id") or ""
     elif "organization_id" in request.data:
         organization_level_reports = True
-        oid = request.data.get("organization_id")
+        oid = request.data.get("organization_id") or ""
     elif "dataset_id" in request.data:
         dataset_level_reports = True
-        did = request.data.get("dataset_id")
+        did = request.data.get("dataset_id") or ""
     else:
         ret_dict = {
             "message": "Please send a workspace_id or a organization_id or a dataset_id"
@@ -804,7 +811,12 @@ def schedule_project_reports_email(request):
             "message": "You do not have enough permissions to access this!"
         }
         return Response(final_response, status=status.HTTP_401_UNAUTHORIZED)
-    _require_scope_access(user, wid=wid or None, oid=oid or None, did=did or None)
+    _require_scope_access(
+        user,
+        wid=wid if workspace_level_reports else None,
+        oid=oid if organization_level_reports else None,
+        did=did if dataset_level_reports else None,
+    )
 
     try:
         project_type = request.data.get("project_type")
@@ -918,7 +930,11 @@ def download_all_projects(request):
             "message": "You do not have enough permissions to access this!"
         }
         return Response(final_response, status=status.HTTP_401_UNAUTHORIZED)
-    _require_scope_access(user, wid=wid or None, did=did or None)
+    _require_scope_access(
+        user,
+        wid=wid if workspace_level_projects else None,
+        did=did if dataset_level_projects else None,
+    )
 
     # Checking lock status, name parameter of the lock is the name of the celery function
     task_name = (

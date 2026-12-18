@@ -53,6 +53,22 @@ class SlimMembersForNonEditorsMixin:
                 data["created_by"] = slim_person_unless_contactable(
                     getattr(request, "user", None), instance.created_by, data["created_by"], cache
                 )
+            # the same rule for the frozen (removed) members: an editor gets the full record of the ones they may
+            # view and the slim one of the others (review 8, C)
+            if isinstance(data.get("frozen_users"), list):
+                request = self.context.get("request")
+                cache = getattr(self.root, "_contact_visible", None)
+                if cache is None:
+                    cache = self.root._contact_visible = {}
+                people = {p.pk: p for p in instance.frozen_users.all()}
+                data["frozen_users"] = [
+                    slim_person_unless_contactable(
+                        getattr(request, "user", None), people.get(row.get("id")), row, cache
+                    )
+                    if people.get(row.get("id")) is not None
+                    else {k: row.get(k) for k in SLIM_MEMBER_FIELDS}
+                    for row in data["frozen_users"]
+                ]
             return data
 
         def slim(person):

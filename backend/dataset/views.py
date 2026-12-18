@@ -12,7 +12,7 @@ from django.db.models import Q
 from django.http import StreamingHttpResponse
 from django.shortcuts import get_object_or_404
 from django_celery_results.models import TaskResult
-from users.serializers import UserFetchSerializer
+from users.serializers import UserFetchSerializer, slim_person_unless_contactable
 from filters import filter
 from filters.lookups import (
     LookupRefused,
@@ -695,12 +695,18 @@ class DatasetInstanceViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
 
     @action(methods=["GET"], detail=True, name="List all Users using Dataset")
     def users(self, request, pk):
-        users = User.objects.filter(dataset_users__instance_id=pk)
-        # print(users)
-        serializer = UserFetchSerializer(many=True, data=users)
-        # print(serializer)
-        serializer.is_valid()
-        return Response(serializer.data)
+        users = list(User.objects.filter(dataset_users__instance_id=pk))
+        rows = UserFetchSerializer(users, many=True).data
+        # e-mail, role and accepted-invite flag only of people the caller may view (``can_view_contact_details``); the
+        # others come as id, user name and first and last name, which is all the member table and the add-member
+        # dialog need (review 8, B: every manager who may see the dataset got the e-mail address of all its users)
+        cache = {}
+        return Response(
+            [
+                slim_person_unless_contactable(request.user, person, row, cache)
+                for person, row in zip(users, rows)
+            ]
+        )
 
     # creating endpoint for adding workspacemanagers
 

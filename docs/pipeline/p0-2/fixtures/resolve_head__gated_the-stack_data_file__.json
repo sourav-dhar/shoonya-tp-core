@@ -1,0 +1,11 @@
+{
+ "status": 401,
+ "headers": {
+  "content-type": "text/plain; charset=utf-8",
+  "ratelimit": "\"resolvers\";r=2997;t=117",
+  "ratelimit-policy": "\"fixed window\";\"resolvers\";q=3000;w=300",
+  "x-error-code": "GatedRepo",
+  "x-error-message": "Access to dataset bigcode/the-stack is restricted. You must have access to it and be authenticated to access it. Please log in."
+ },
+ "body": null
+}

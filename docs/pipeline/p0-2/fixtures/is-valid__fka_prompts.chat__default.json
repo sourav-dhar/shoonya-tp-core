@@ -1,0 +1,13 @@
+{
+ "status": 200,
+ "headers": {
+  "content-type": "application/json"
+ },
+ "body": {
+  "preview": true,
+  "viewer": true,
+  "search": true,
+  "filter": true,
+  "statistics": true
+ }
+}

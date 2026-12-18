@@ -1,0 +1,13 @@
+{
+ "status": 302,
+ "headers": {
+  "content-type": "text/plain; charset=utf-8",
+  "location": "https://us.aws.cdn.hf.co/xet-bridge-us/6751d39f333cc16b83338960/529b177e7a1ea7eaf431715448dcbd6c5268e6f4769c41e6ca20c88df2613220?<query redacted: signed address>",
+  "ratelimit": "\"resolvers\";r=2999;t=120",
+  "ratelimit-policy": "\"fixed window\";\"resolvers\";q=3000;w=300",
+  "x-repo-commit": "af9c13333eb981300149d5ca60a8e9d659b276b9",
+  "x-linked-size": "259923",
+  "link": "<https://huggingface.co/api/datasets/HuggingFaceFW/fineweb-2/xet-read-token/af9c13333eb981300149d5ca60a8e9d659b276b9>; rel=\"xet-auth\", <https://cas-server.xethub.hf.co/v1/reconstructions/529b177e7a1ea7eaf431715448dcbd6c5268e6f4769c41e6ca20c88df2613220>; rel=\"xet-reconstruction-info\""
+ },
+ "body": null
+}

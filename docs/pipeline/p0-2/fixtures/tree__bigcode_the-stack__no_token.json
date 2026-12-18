@@ -1,0 +1,52 @@
+{
+ "status": 200,
+ "headers": {
+  "content-type": "application/json; charset=utf-8",
+  "ratelimit": "\"api\";r=493;t=2",
+  "ratelimit-policy": "\"fixed window\";\"api\";q=500;w=300"
+ },
+ "body": [
+  {
+   "type": "directory",
+   "oid": "5486ac808e198b45346c9e8bd523ce8e8c1157b7",
+   "size": 0,
+   "path": "data"
+  },
+  {
+   "type": "file",
+   "oid": "dd8843296bbc7c5a1e734759662c3199d4240de7",
+   "size": 2213,
+   "path": ".gitattributes"
+  },
+  {
+   "type": "file",
+   "oid": "9654cef651e25719160f7b3c5787a001589db55b",
+   "size": 19608,
+   "path": "README.md"
+  },
+  {
+   "type": "file",
+   "oid": "ed0c97c4aba651d7cd80a3b894b40f84cc70dfa9",
+   "size": 3310,
+   "lfs": {
+    "oid": "****************************************************************",
+    "size": 3310,
+    "pointerSize": 129
+   },
+   "xetHash": "****************************************************************",
+   "path": "licenses.json"
+  },
+  {
+   "type": "file",
+   "oid": "752fa443c9cc671f360703dc35201590e12b4a11",
+   "size": 23953,
+   "lfs": {
+    "oid": "****************************************************************",
+    "size": 23953,
+    "pointerSize": 130
+   },
+   "xetHash": "****************************************************************",
+   "path": "programming-languages.json"
+  }
+ ]
+}

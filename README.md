@@ -93,7 +93,7 @@ The full list of changes against upstream is in [`FORK_NOTES.md`](FORK_NOTES.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/languages-dark.svg">
-  <img src="docs/assets/readme/languages-light.svg" width="100%" alt="Survey sheet of language plots. Kokborok is the anchor plot, next to Chakma and Bishnupriya written in their own scripts and eleven more Tripura languages. A second panel shows Bengali and seven dialects of Tripura outlined with dashed lines because they are being added by an open pull request.">
+  <img src="docs/assets/readme/languages-light.svg" width="100%" alt="Survey sheet of language plots. Kokborok is the anchor plot, next to Chakma and Bishnupriya written in their own scripts and eleven more Tripura languages. A second panel shows Bengali and seven dialects of Tripura drawn as solid plots because they are live in the language list.">
 </picture>
 
 The language list is `LANG_CHOICES` in [`backend/utils/constants.py`](backend/utils/constants.py). Kokborok is the anchor language; the other Tripura languages were added alongside it. The machine-translation and speech services Shoonya integrates do not support these languages, so annotation is manual by design and the machine-translation language maps were deliberately not extended.
@@ -106,7 +106,7 @@ The language list is `LANG_CHOICES` in [`backend/utils/constants.py`](backend/ut
 | Bishnupriya | বিষ্ণুপ্রিয়া | In the language list (stored as `Bishnupriya`: language fields are capped at 15 characters) |
 | Halam, Reang, Jamatia, Noatia, Darlong, Kuki, Orang, Uchai | | In the language list |
 | Bengali, Manipuri, Hindi, Santali, English and the other languages upstream ships | | In the language list |
-| **Bengali dialects of Tripura**: Khas Bangla (Agartala), Sylheti, Noakhali, Chittagonian, Cumilla, Mymensingh, Dhakaiya | | **Being added** by an open pull request; not on `master` yet |
+| **Bengali dialects of Tripura**: Khas Bangla (Agartala), Sylheti, Noakhali, Chittagonian, Cumilla, Mymensingh, Dhakaiya | | **Live**: in the language list (migrations `dataset/0054`, `projects/0061`, `users/0037`) |
 
 ## Architecture
 

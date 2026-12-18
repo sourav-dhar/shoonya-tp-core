@@ -8,7 +8,7 @@ placeholders where the runbook uses them (`<host>`, `<bucket>`).
 |---|---|---|
 | `hero-*.svg` | Cover: survey-sheet plots that fill in, native-script names | Decorative; names from `backend/utils/constants.py` |
 | `data-lifecycle-*.svg` | Seven lifecycle stages, review loop, role ladder | `backend/users/models.py` (roles), `backend/projects/models.py` (stages), `backend/tasks/` |
-| `languages-*.svg` | Tripura language plots and the Bengali dialects marked "being added" | `LANG_CHOICES` in `backend/utils/constants.py` on `master` (the dialects are not in it yet) |
+| `languages-*.svg` | Tripura language plots and the seven Bengali dialects, shown as live | `LANG_CHOICES` in `backend/utils/constants.py` on `master` (the dialects are in it, migrations `dataset/0054`, `projects/0061`, `users/0037`) |
 | `architecture-*.svg` | Services and flows | `docker-compose-linode.yml`, `deploy/linode/Caddyfile` |
 | `request-lifecycle-*.svg` | The order of checks and the status code of each refusal | `backend/shoonya_backend/{scope,access,throttling}.py`, `backend/users/authentication.py` |
 | `security-layers-*.svg` | Eight layers and their controls | the files named in the README's security table |

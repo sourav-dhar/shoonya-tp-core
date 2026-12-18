@@ -53,9 +53,16 @@ Internet --80/443--> Caddy (TLS, compression, security headers)
   `clamp_records` / `CustomPagination.max_page_size`; a value that is not plain digits gives the default page of 10;
   `test_wave6_page_size`). `GET /task/` without `page` is page 1 (in every branch of the list, so no request to `GET /task/` returns
   more than 200 rows; `test_wave7_task_lists`), a `page` that is not a number is page 1 in the dataset task history and the Celery
-  listing (`clamp_page`, `test_wave7_pages`) and a 400 in `GET /task/`. The one list that is not paged is the Celery
-  listing when `page` is left out altogether: the superuser's queue screen asks for the whole queue, and the route is
-  superuser only. The bulk id lists and ranges are bounded (100,000 ids, a range of 1,000,000). Override with `LOGIN_THROTTLE_MINUTE`, `LOGIN_THROTTLE_HOUR`,
+  listing (`clamp_page`, `test_wave7_pages`) and a 400 in `GET /task/`. Which lists take `page` (and `records`, or
+  `page_size` where noted): `GET /task/`, the dataset task history (`/data/instances/<id>/get_async_task_results/`,
+  `page_size`), `GET /data/dataitems/get_data_items/`, `annotated_and_reviewed_tasks/get_users_recent_tasks`, the list of
+  `/organizations/` (the default `CustomPagination`) and the Celery listing, which is paged only when `page` is sent: the
+  superuser's queue screen asks for the whole queue, and the route is superuser only. These lists are **not** paged and
+  return everything the caller may see (nothing caps them; each is scoped to the caller): `GET /projects/`,
+  `/projects/projects_list/optimized/`, `/workspaces/`, `/workspaces/<id>/projects/`, `/workspaces/<id>/members/`,
+  `/data/instances/`, `/data/dataitems/`, `/projects/<id>/get_project_tasks/`, `/organizations/<id>/users/` and
+  `/data/instances/<id>/users/` (checked by sending `page=1&records=5` to each of them with more than five rows).
+  The bulk id lists and ranges are bounded (100,000 ids, a range of 1,000,000). Override with `LOGIN_THROTTLE_MINUTE`, `LOGIN_THROTTLE_HOUR`,
   `RESET_THROTTLE_MINUTE`, `RESET_THROTTLE_HOUR`, `SIGNUP_THROTTLE_MINUTE` in `.env.prod` (for example `30/min`
   when many annotators sign in from one office network).
 - Scheduled report mails (payment reports) re-check the recipient every time they run (active, owner/Admin of the
@@ -77,20 +84,23 @@ Internet --80/443--> Caddy (TLS, compression, security headers)
   404). Caddy also rejects, before they reach Django, writes to `/organizations/public/*`, its detail route, and
   `/users/invite/pending_users*` / `request_user*` without an `Authorization: JWT` header. These edge rules are
   defence in depth; the application enforces the same through permissions.
-- Content-Security-Policy: the app host enforces `object-src 'none'; base-uri 'self'; frame-ancestors 'self';
-  form-action 'self'` and sends the full policy as `Content-Security-Policy-Report-Only` (self-hosted scripts, Google
-  Fonts, the API host and the third-party hosts listed below). The landing, sign-in, sign-up and forgot-password pages
-  produce no violations; the annotation screens could not be exercised against real project data, so the
-  full policy is **not enforced yet** and the script-injection defence does not rest on it. What protects the
-  annotation screens today is server side: the label config of a project cannot be written through the API (see
-  "Label configs" below). What is still open and is a frontend task: the Conversation config generators paste
-  task values into `value="..."` unescaped, `JsonTable` renders dataset metadata as raw HTML, `image_url` is opened
-  without checking its scheme, and the batch-number parser in `AnnotationProject.jsx` uses `new Function`. A
+- Content-Security-Policy: the app host **enforces** `object-src 'none'; base-uri 'self'; frame-ancestors 'self';
+  form-action 'self'; script-src 'self'` (the frontend build has no inline scripts, and the browser tests run under
+  it: an injected script cannot run, so it cannot read the login token) and sends the full policy as
+  `Content-Security-Policy-Report-Only` (self-hosted scripts, Google Fonts, the API host and the third-party hosts
+  listed below): `media-src` and `connect-src` (and the other fetch directives) are still Report-Only, so a media or
+  network request that the full policy would refuse is reported in the browser console, not blocked. The landing,
+  sign-in, sign-up and forgot-password pages produce no violations; the annotation screens could not be exercised
+  against real project data, so the **full** policy is not enforced yet. A second defence is server side: the label config of a project cannot be written through the API (see
+  "Label configs" below). The frontend fixes that
+  this depended on (escaped task values in the Conversation config generators, `SafeJsonTable` instead of `JsonTable`,
+  `image_url` opened through `openSafeUrl`, no `new Function`) are merged in the frontend repository. A
   headless-browser run of the shipped Label Studio 1.4.0 bundle with the report-only policy enforced
   (`script-src 'self'`, no `'unsafe-inline'`, no `'unsafe-eval'`) blocked every payload tried and showed no eval
   violations, so `'unsafe-eval'` is not expected to be needed; the OCR screens were not exercised in a browser. Enforcing
-  the policy (change the header name in `deploy/linode/Caddyfile` from `Content-Security-Policy-Report-Only` to
-  `Content-Security-Policy`) is a separate step after those frontend fixes are deployed. `https://sosnm1.shakticloud.ai:9024`
+  the rest of the policy (`media-src`, `connect-src` and the other fetch directives: move them from the
+  `Content-Security-Policy-Report-Only` header to the enforced `Content-Security-Policy` header in
+  `deploy/linode/Caddyfile`) is a separate step once the report-only run is clean. `https://sosnm1.shakticloud.ai:9024`
   (task audio) is not in `connect-src`, and there is no `report-uri`, so violations are visible only in the browser console.
 - Label configs: `Project.label_config` is read-only in the API (create and update ignore a value from the request)
   and the server sets it from the project type when the project is created (`projects/serializers.py`,
@@ -240,6 +250,25 @@ curl -sI https://<app-host>/ | head -1
 
 Rollback: rsync the previous working tree (or check out the previous commit and rsync) and run `up -d --build`
 again. Migrations are forward-only; restore a backup if a migration must be undone.
+
+### Deploying a changed Caddyfile
+
+`deploy/linode/Caddyfile` is bind-mounted into the `caddy` container as a single file. `rsync` replaces a file by writing a
+new one and renaming it over the old one, so the container keeps looking at the **old** file (the old inode): after the
+rsync, `caddy reload` (or `docker exec <caddy> caddy reload`) reads the old content and reports success without applying
+your change. After a deploy that changed the Caddyfile, recreate the container instead:
+
+```
+deploy/linode/compose.sh up -d --force-recreate --no-deps caddy
+```
+
+`--no-deps` leaves `web`, Postgres and Redis alone; Caddy keeps its certificates because they live in the `caddy_data` volume.
+Then check the header that changed, for example
+`curl -sI https://<app-host>/ | grep -i content-security-policy`: the live policy **enforces**
+`object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'; script-src 'self'` and sends the
+full policy as `Content-Security-Policy-Report-Only`, where `media-src` and `connect-src` are still only reported.
+(`compose.sh up -d --build` alone does not recreate Caddy for a changed bind-mounted file, because the container
+configuration did not change.)
 
 ## Loading data
 
@@ -594,6 +623,10 @@ reformat, a non-required job on changed files only is a possible follow-up) and 
   in the review and super check lists and a missing `page`, project reports by the right to edit, the organisation,
   project and workspace creator, the reviewer and super check stage rules, review creation, the notification order,
   held tasks of the unassign routes, junk page numbers, the two mutants that survived wave 6).
+- `test_wave7b_findings`, `test_wave7b_mutation_gaps`: regression tests for the eighth review (the task list of a plain
+  member who is a manager of another workspace, `req_user` text, the member list of a dataset, the frozen members of a
+  project, the organisation-wide project report, and the three wave-7 mutants that survived: the creator cache is per
+  person, the creator rule is contact details and not activity, a creator is slim without a request).
 - `test_wave6_profile`, `test_wave6_patch_guard`, `test_wave6_deallocate`, `test_wave6_mutation_gaps`,
   `test_wave6_page_size`: regression tests for the sixth review (profile record, rewriting finished work, deallocation by
   task ids and the editor test, the three mutants that survived wave 5, page sizes).
@@ -626,12 +659,25 @@ All rules live in `backend/shoonya_backend/scope.py`; views use it instead of re
 - **Workspace managers** act on the workspaces they manage (and see the projects they are members of). They cannot read
   reports, member lists or analytics of another workspace of the same organisation, and see activity only of people
   who work in their workspaces. In a project of ANOTHER workspace that they were added to as annotator, reviewer or super
-  checker they are a plain member, whatever their role: the project reports (`POST /projects/<id>/get_analytics/`, all three
-  report types, with the e-mail address of every person) and the full task list of the project (`get_project_tasks`) are
-  decided by the right to edit that project (`can_edit_project`: workspace manager of the project's workspace, owner,
-  Admin, superuser) and not by the role, so such a manager gets their own report and their own tasks only
-  (`test_wave7_analytics`). One list is open to every workspace manager of the organisation on purpose:
-  `GET /organizations/<id>/users/` gives owner, Admin, superuser and every workspace manager (of any workspace) the id,
+  checker they are a plain member, whatever their role. What is decided by the right to edit that project
+  (`can_edit_project`: workspace manager of the project's workspace, owner, Admin, superuser) and not by the role: the
+  project reports (`POST /projects/<id>/get_analytics/`, all three report types, with the e-mail address of every person;
+  `test_wave7_analytics`), the full task list of the project (`get_project_tasks`) and every branch of `GET /task/`
+  including `task_status` without `req_user` (`test_wave7b_findings.RV8_A_TaskStatusListByRole`); such a manager gets
+  their own report and their own tasks only. `req_user` of `GET /task/` is a user id written in plain digits (anything
+  else is a 400; `test_wave7b_findings.RV8_G_ReqUserIsAnId`). The report of a whole **organisation**
+  (`POST /functions/schedule_project_reports_email` with `organization_id`, the statistics of every project of it) is for
+  that organisation's owner / Admin (and a superuser); a workspace manager asks for the report of a workspace he runs
+  (`workspace_id`), and an id that is empty or not plain digits is refused, not skipped
+  (`test_wave7b_findings.RV8_D_OrgLevelProjectReportForAnyManager`). The member list of a dataset
+  (`GET /data/instances/<id>/users/`, open to the managers who may see the dataset) gives e-mail address, role and
+  accepted-invite flag only for the people whose contact details the caller may view, and id, user name and first and
+  last name for the others, like the member lists of a project (`test_wave7b_findings.RV8_B_DatasetUsersList`); the
+  frozen (removed) members in the project record follow the same rule
+  (`test_wave7b_findings.RV8_C_ProjectFrozenUsers`). One list that carries e-mail addresses is open to every workspace manager of the
+  organisation on purpose, and it is the only one: `GET /organizations/<id>/users/` (re-checked: the member lists of
+  a workspace, `list-managers` and the project records are refused or slimmed for a manager who does not run that
+  workspace or project) gives owner, Admin, superuser and every workspace manager (of any workspace) the id,
   user name, first and last name, e-mail address, role and accepted-invite flag of every person of the organisation
   (never phone number, pending e-mail or active flag). The dialogs that add people to a project, workspace or dataset, the
   Members tab and the Invites tab need those fields (the e-mail to pick a person, the role to offer only people who may
@@ -711,11 +757,14 @@ All rules live in `backend/shoonya_backend/scope.py`; views use it instead of re
 - Web requests run with a 60 s PostgreSQL `statement_timeout` (`DB_STATEMENT_TIMEOUT_MS`); Celery workers have none.
 - Task pulling takes a database lock per project and stage (`ProjectTaskRequestLock`, unique per project and stage, 5 s);
   a request releases only its own lock.
-- Frontend changes the backend now expects (not done in this repository's wave): store the `access` / `refresh` tokens
-  returned by `PATCH /users/account/<id>/update_my_password/` and show "password changed" instead of landing on the
-  sign-in page; hide the e-mail and role columns of the project member tables for people who do not run the project
-  (they now get only id, user name and first and last name); escape task values in the Conversation config generators,
-  replace `JsonTable`, check `image_url`, and replace `new Function` before the CSP is enforced.
+- Frontend changes the backend expects: all of them are merged in the frontend repository (not part of this repository, and
+  whether they are live depends on the build that was deployed): the `access` / `refresh` tokens returned by
+  `PATCH /users/account/<id>/update_my_password/` are stored and "Password changed" is shown (`ChangePassword.test.jsx`);
+  the member tables (`MembersTable`, the project, workspace and dataset member lists) hide the e-mail and role columns when
+  the records carry none (`MembersTable.test.jsx`), which is what people who do not run the project get (id, user name,
+  first and last name); task values in the Conversation config generators are escaped (`xmlEscape`), `JsonTable` is
+  replaced by `SafeJsonTable`, `image_url` is opened through `openSafeUrl`, and `new Function` / `eval` / `innerHTML`
+  are ESLint errors (`securitySinks.test.js`).
 - Users created through the Django admin or an import have `is_approved=False` (migration 0034) and cannot log in
   until an owner approves them (or you tick the box); superusers are exempt.
 
@@ -798,7 +847,7 @@ sending account.
 - Add the Gmail app password to `/opt/shoonya/smtp.env` (see "Turning on email"); until then mail is refused and logged, not delivered.
 - Decide on the third-party calls above (transliteration logs, xlit API, glossary API).
 - Set `REACT_APP_JOIN_EMAIL` at the next frontend build.
-- Enforce the Content-Security-Policy after a trial period (see Architecture).
+- Enforce the rest of the Content-Security-Policy (`media-src`, `connect-src`; `script-src 'self'` is already enforced) after a trial period (see Architecture).
 - Move to a real domain, add an external uptime monitor and a monthly restore test (off-box encrypted backups are set up: see "Off-box backups").
 - Restrict SSH (port 22) to your own addresses in the Linode cloud firewall; the server cannot do that for you.
 - Plan the Python / Django / Postgres upgrade, and add token refresh to the frontend so access tokens can be short.
