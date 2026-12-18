@@ -31,26 +31,41 @@ FOREIGN_MARKERS = (
     "B data",
 )
 
-#: Routes that do not carry an object of ours in the URL, or that are public by design. Every entry
-#: says why. Anything not served by a ScopedViewSetMixin ViewSet and not listed here fails the build.
-NOT_ID_SCOPED = {
-    # third party / framework views
+#: Third-party URL trees (prefix match is fine: we do not own their routes). Every entry says why.
+FRAMEWORK_PREFIXES = {
     "admin/": "Django admin: staff session login only; Caddy does not serve it on the public hosts",
     "session/": "DRF browsable-API login pages (Caddy answers 404 on the public hosts)",
     "swagger": "API docs, staff only (IsAdminUser) and not served by Caddy",
     "redoc": "API docs, staff only (IsAdminUser) and not served by Caddy",
-    # id-less function views; their body ids are covered by test_wave3_scope.FunctionScopeTests
-    "functions/": "function views with ids in the body: test_wave3_scope.FunctionScopeTests and wave 2 platform tests",
+}
+#: Routes that do not carry an object of ours in the URL, or that are public by design. Every route of OUR code
+#: that is not served by a ScopedViewSetMixin ViewSet must be listed here, EXACTLY (no prefixes: a new route
+#: next to an old one fails the build until somebody classifies it), with the reason and what covers it.
+#: Their ids in the body / query string are exercised by test_wave4_body_sweep (every one of them is swept).
+NOT_ID_SCOPED = {
     "tasks/get_celery_tasks/": "superuser only (test_wave2_platform)",
     "tasks/stopping_celery_tasks/": "superuser only (test_wave2_platform)",
     "tasks/resume_celery_task/": "superuser only (test_wave2_platform)",
     "tasks/delete_celery_task/": "superuser only (test_wave2_platform)",
     "notifications/": "own notifications only (receiver id = caller)",
+    "notifications/changeState": "marks only the caller's own notifications as seen (test_wave3_scope.MinorItemTests)",
     "projects/user-projects/": "own bookmarks, limited to visible projects (test_wave3_scope)",
-    "data/dataset_fields/": "static field list for a dataset type",
-    "logs/": "transliteration logging: writes the caller's own entries; the log read is superuser only",
-    "users/auth/jwt/create": "public login (throttled)",
-    "users/auth/reset_password": "public reset (throttled)",
+    "projects/<int:project_id>/bookmark/": "visible_projects check in the view (AuthenticatedRouteSweep.test_bookmarks_*)",
+    "projects/<int:project_id>/unbookmark/": "visible_projects check in the view (AuthenticatedRouteSweep.test_bookmarks_*)",
+    "data/dataset_fields/<str:dataset_type>/": "static field list for a dataset type: no data of ours",
+    "logs/transliteration_selection/": "POST writes the caller's own log entry; GET is superuser only (test_wave3_scope.MinorItemTests)",
+    "logs/transliteration-log/": "log read: superuser only (test_wave3_scope.MinorItemTests)",
+    # functions/*: function views with ids in the body, one entry per route (review 4, I4: no prefix exemption)
+    "functions/copy_from_block_text_to_sentence_text": "project must be editable by the caller and the target dataset belong to the project's organisation (_project_and_dataset_for_copy; test_wave3_scope.DatasetScopeTests.test_copy_functions_need_a_dataset_of_the_projects_organisation)",
+    "functions/copy_from_ocr_document_to_block_text": "same check as copy_from_block_text_to_sentence_text (_project_and_dataset_for_copy)",
+    "functions/automated_sentence_text_translation_job": "owner of the organisation only; every dataset id must belong to that organisation (check_if_particular_organization_owner; test_wave3_scope.DatasetScopeTests); filter_string whitelisted (test_wave4_lookups)",
+    "functions/get_indic_trans_supported_languages": "static list of language codes: no data of ours",
+    "functions/schedule_conversation_translation_job": "owner of the organisation only; dataset ids checked by check_if_particular_organization_owner (test_wave3_scope.DatasetScopeTests)",
+    "functions/schedule_draft_data_json_population": "owner only; dataset ids checked by check_if_particular_organization_owner; filter_string whitelisted (test_wave4_lookups)",
+    "functions/schedule_ocr_prediction_json_population": "owner only; dataset ids checked by check_if_particular_organization_owner; filter_string whitelisted (test_wave4_lookups)",
+    "functions/schedule_asr_prediction_json_population": "owner only; dataset ids checked by check_if_particular_organization_owner; filter_string whitelisted (test_wave4_lookups)",
+    "functions/schedule_project_reports_email": "workspace / organisation named in the body must be run by the caller (_require_scope_access; test_wave3_scope.WorkspaceManagerScopeTests); recipients limited to the caller's organisation",
+    "functions/download_all_projects": "workspace / organisation named in the body must be run by the caller (_require_scope_access; test_wave3_scope.WorkspaceManagerScopeTests)",
 }
 #: framework views without data of ours
 FRAMEWORK_VIEWS = {
@@ -195,22 +210,27 @@ class AuthenticatedRouteSweep(RouteSweepBase):
             if cls is not None and hasattr(cls, "get_queryset") and "ViewSet" in cls.__name__:
                 problems.append("%s (%s): a ViewSet without ScopedViewSetMixin" % (route, cls.__name__))
                 continue
-            if route.startswith("projects/<int:project_id>/"):
-                continue  # bookmark views: visible_projects, covered below
             if cls is not None and cls.__name__ in FRAMEWORK_VIEWS:
                 continue
             plain = route.lstrip("^")
-            if not any(plain.startswith(prefix) for prefix in NOT_ID_SCOPED):
-                problems.append("%s: unclassified (add it to NOT_ID_SCOPED with a reason)" % route)
+            if plain in NOT_ID_SCOPED or any(plain.startswith(p) for p in FRAMEWORK_PREFIXES):
+                continue
+            problems.append("%s: unclassified (add it to NOT_ID_SCOPED with a reason)" % route)
         self.assertEqual(problems, [], "\n".join(problems))
 
     def test_every_viewset_uses_the_numeric_id_regex(self):
+        # a LITERAL, not the imported constant: changing PLAIN_ID_REGEX (to \\d+, [0-9]* ...) must fail here
+        self.assertEqual(PLAIN_ID_REGEX, "[0-9]+")
+        checked = 0
         for route, pattern in all_routes():
             if "(?P<pk>" in route:
                 cls = view_class(pattern.callback)
                 if cls.__name__ in NOT_AN_ID:
                     continue
-                self.assertIn("(?P<pk>%s)" % PLAIN_ID_REGEX, route, route)
+                self.assertIn("(?P<pk>[0-9]+)", route, route)
+                self.assertEqual(cls.lookup_value_regex, "[0-9]+", cls.__name__)
+                checked += 1
+        self.assertGreater(checked, 60)
 
     def run_sweep(self, actor, ids, label):
         client = self.client_for(actor)
