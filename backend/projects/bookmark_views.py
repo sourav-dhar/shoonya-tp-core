@@ -3,16 +3,17 @@ from rest_framework import generics, permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from shoonya_backend.scope import visible_projects
+
 from .models import Project, ProjectBookmark
 from .serializers import ProjectSerializer
 
 
 def _accessible_projects(user):
-    """Projects a user may see/bookmark: their own organization's (all, for superusers)."""
-    qs = Project.objects.all()
-    if user.is_superuser:
-        return qs
-    return qs.filter(workspace_id__organization=user.organization_id)
+    """Projects a user may see (and so bookmark): the ones they are a member of or run, in their own
+    organisation (every project for a superuser). An organisation-mate who is not part of a project
+    must not be able to bookmark it and read its details back."""
+    return visible_projects(user)
 
 
 class UserProjectListView(generics.ListAPIView):

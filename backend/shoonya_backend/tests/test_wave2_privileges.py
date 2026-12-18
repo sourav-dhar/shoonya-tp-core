@@ -147,15 +147,21 @@ class EditUserDetailsTests(TenantTestCase):
         self.assertEqual(response.status_code, 200)
 
     def test_user_cannot_change_own_organisation_through_the_edit_route(self):
-        response = self.edit(
-            self.owner,
-            self.outsider,
-            role=User.ANNOTATOR,
-            is_active=True,
-            organization={"title": "x"},
-        )
-        self.outsider.refresh_from_db()
-        self.assertEqual(self.outsider.organization_id, self.org.id)
+        """The body names the other organisation by id (the old test sent a dict, which fails validation
+        whatever the code does); the user must stay where they are and the request must not move them."""
+        for value in (self.other_org.id, str(self.other_org.id), {"id": self.other_org.id}):
+            response = self.edit(
+                self.owner,
+                self.outsider,
+                role=User.ANNOTATOR,
+                is_active=True,
+                organization=value,
+                first_name="renamed",
+            )
+            self.assertEqual(response.status_code, 200, (value, response.content))
+            self.outsider.refresh_from_db()
+            self.assertEqual(self.outsider.organization_id, self.org.id)
+            self.assertEqual(self.outsider.first_name, "renamed")  # the allowed fields did save
 
 
 class AdminRoleIsNotGlobalTests(TenantTestCase):

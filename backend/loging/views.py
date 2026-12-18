@@ -1,6 +1,7 @@
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from shoonya_backend.scope import require_superuser
 from loging.serializers import TransliterationSerializer, TransliterationLogSerializer
 from azure.storage.blob import BlobServiceClient, BlobClient
 from .tasks import retrieve_logs_and_send_through_email
@@ -94,6 +95,8 @@ class TransliterationSelectionViewSet(APIView):
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
     def get(self, request):
+        # The log holds what every annotator typed, across organisations: platform operators only.
+        require_superuser(request.user)
         try:
             if not test_container_connection(
                 AZURE_STORAGE_CONNECTION_STRING, TRANSLITERATION_CONTAINER_NAME

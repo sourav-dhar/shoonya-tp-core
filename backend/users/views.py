@@ -20,12 +20,17 @@ from django.db import connections
 import threading
 from shoonya_backend.access import ActionAccessMixin
 from shoonya_backend.scope import (
+    ScopedViewSetMixin,
+    can_view_user_activity,
     max_assignable_role,
+    parse_plain_id,
     require_org_owner,
     same_organization,
     visible_users,
 )
 from shoonya_backend.throttling import (
+    EmailChangeHourThrottle,
+    EmailChangeMinuteThrottle,
     PasswordChangeHourThrottle,
     PasswordChangeMinuteThrottle,
     LoginHourThrottle,
@@ -124,8 +129,12 @@ def _is_ascii_id(value):
     return text.isascii() and text.isdigit() and len(text) < 19
 
 
-class InviteViewSet(ActionAccessMixin, viewsets.ViewSet):
+class InviteViewSet(ActionAccessMixin, ScopedViewSetMixin, viewsets.ViewSet):
     permission_classes = (IsAuthenticated,)
+    # The only URL value is the invite code of the public sign-up call (checked against the Invite
+    # table together with the invitee's email), not an object id.
+    scoped_id_kwarg = None
+    lookup_value_regex = "[A-Za-z0-9]{1,64}"
     # Accepting an invite happens before the user can log in.
     public_actions = ("sign_up_user",)
     throttles_by_action = {"sign_up_user": (SignUpMinuteThrottle,)}
@@ -609,8 +618,11 @@ def _run_in_background(func, *args):
     threading.Thread(target=runner, daemon=True).start()
 
 
-class AuthViewSet(ActionAccessMixin, viewsets.ViewSet):
+class AuthViewSet(ActionAccessMixin, ScopedViewSetMixin, viewsets.ViewSet):
     permission_classes = (IsAuthenticated,)
+    # Public actions only (login, reset password); the router's `auth/<pk>/login/` copies carry no
+    # meaningful id.
+    scoped_id_kwarg = None
     public_actions = ("login", "reset_password")
     throttles_by_action = {
         "login": (LoginMinuteThrottle, LoginHourThrottle),
@@ -728,8 +740,16 @@ class AuthViewSet(ActionAccessMixin, viewsets.ViewSet):
         return Response({"message": "Password changed."}, status=status.HTTP_200_OK)
 
 
-class UserViewSet(viewsets.ViewSet):
+class UserViewSet(ActionAccessMixin, ScopedViewSetMixin, viewsets.ViewSet):
     permission_classes = (IsAuthenticated,)
+    throttles_by_action = {
+        "update_email": (EmailChangeMinuteThrottle, EmailChangeHourThrottle),
+    }
+
+    def scoped_objects(self):
+        # people of the caller's own organisation (everybody for a superuser); the actions then say
+        # what may be done to them (own account only for password and photo)
+        return visible_users(self.request.user)
 
     @swagger_auto_schema(request_body=SelfProfileUpdateSerializer)
     @action(detail=False, methods=["patch"], url_path="update", url_name="edit_profile")
@@ -1207,8 +1227,11 @@ class UserViewSet(viewsets.ViewSet):
         )
 
 
-class AnalyticsViewSet(viewsets.ViewSet):
+class AnalyticsViewSet(ScopedViewSetMixin, viewsets.ViewSet):
     permission_classes = (IsAuthenticated,)
+
+    def scoped_objects(self):
+        return visible_users(self.request.user)
 
     @action(
         detail=False,
@@ -1284,8 +1307,15 @@ class AnalyticsViewSet(viewsets.ViewSet):
         )  # flag for distinguishing between textual and audio projects
 
         try:
-            user = User.objects.get(id=user_id)
+            user = User.objects.get(id=parse_plain_id(user_id))
         except User.DoesNotExist:
+            return Response(
+                {"message": "User not found"}, status=status.HTTP_404_NOT_FOUND
+            )
+        # `request` is a plain dict when the daily-report job calls this directly (no caller to check)
+        if not isinstance(request, dict) and not can_view_user_activity(
+            request.user, user
+        ):
             return Response(
                 {"message": "User not found"}, status=status.HTTP_404_NOT_FOUND
             )
@@ -1846,6 +1876,11 @@ class AnalyticsViewSet(viewsets.ViewSet):
             }
             return Response(final_response, status=status.HTTP_401_UNAUTHORIZED)
 
+        # the schedules a person has set up are theirs alone
+        if not user.is_superuser and parse_plain_id(pk) != user.id:
+            return Response(
+                {"message": "Not Authorized"}, status=status.HTTP_403_FORBIDDEN
+            )
         user_periodic_tasks = CustomPeriodicTask.objects.filter(
             user__id=pk,
         )
@@ -1891,7 +1926,7 @@ class AnalyticsViewSet(viewsets.ViewSet):
         return Response(result, status=status.HTTP_200_OK)
 
 
-class LanguageViewSet(viewsets.ViewSet):
+class LanguageViewSet(ScopedViewSetMixin, viewsets.ViewSet):
     # Only logged-in pages (profile, progress) list languages; the sign-up page does not.
     permission_classes = (IsAuthenticated,)
 

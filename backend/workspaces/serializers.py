@@ -28,6 +28,13 @@ class WorkspaceSerializer(serializers.ModelSerializer):
         ]
 
 
+class WorkspaceUpdateSerializer(WorkspaceSerializer):
+    """Used for PUT/PATCH: a workspace never moves to another organisation and keeps its creator."""
+
+    class Meta(WorkspaceSerializer.Meta):
+        read_only_fields = ["organization", "created_by", "id", "created_at"]
+
+
 class WorkspaceManagerSerializer(serializers.ModelSerializer):
     managers = UserProfileSerializer(required=True)
 

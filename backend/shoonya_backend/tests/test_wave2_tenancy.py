@@ -1,4 +1,6 @@
 """K2, I1-I5: data of one organisation (or one project) is invisible and untouchable for outsiders."""
+from unittest import mock
+
 from organizations.models import Organization
 from projects.models import Project
 from tasks.models import Annotation, Task
@@ -368,7 +370,8 @@ class PasswordChangeTests(TenantTestCase):
     ):
         for target in (self.owner, self.outsider, self.annotator_b):
             response = self.change(self.annotator, target, PASSWORD)
-            self.assertEqual(response.status_code, 403)
+            # same organisation: refused (403); another organisation: the user does not exist (404)
+            self.assertEqual(response.status_code, 404 if target is self.annotator_b else 403)
             target.refresh_from_db()
             self.assertTrue(target.check_password(PASSWORD))
 
@@ -395,8 +398,32 @@ class PasswordChangeTests(TenantTestCase):
         self.assertEqual(response.status_code, 429)
         self.assertIn("message", response.json())
 
-    def test_profile_image_only_for_yourself(self):
-        response = self.client_for(self.annotator).post(
-            f"/users/account/{self.owner.id}/edit_user_profile_image/"
+    def upload(self, caller, target):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        picture = SimpleUploadedFile("me.png", b"\x89PNG\r\n\x1a\n" + b"0" * 32, content_type="image/png")
+        return self.client_for(caller).post(
+            f"/users/account/{target.id}/edit_user_profile_image/", {"image": picture}, format="multipart"
         )
-        self.assertEqual(response.status_code, 403)
+
+    def test_profile_image_only_for_yourself(self):
+        """A real image is sent, so a 403 can only come from the ownership rule (and not from the
+        missing file, which used to make the old version of this test pass whatever the code did)."""
+        with mock.patch("users.views.BlobClient") as blob:
+            blob.from_connection_string.return_value.url = "https://storage.invalid/photo.png"
+            for target in (self.owner, self.outsider):
+                response = self.upload(self.annotator, target)
+                self.assertEqual(response.status_code, 403, target.email)
+            self.assertFalse(blob.from_connection_string.called)  # nothing was uploaded for them
+            # positive control: the same request for your own account goes through
+            own = self.upload(self.annotator, self.annotator)
+            self.assertEqual(own.status_code, 201, own.content)
+            self.assertTrue(blob.from_connection_string.called)
+        self.owner.refresh_from_db()
+        self.assertNotEqual(self.owner.profile_photo, "https://storage.invalid/photo.png")
+
+    def test_profile_image_of_another_organisation(self):
+        with mock.patch("users.views.BlobClient") as blob:
+            response = self.upload(self.annotator, self.annotator_b)
+            self.assertIn(response.status_code, (403, 404))
+            self.assertFalse(blob.from_connection_string.called)

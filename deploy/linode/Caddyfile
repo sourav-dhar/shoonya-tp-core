@@ -31,7 +31,7 @@
 	# Studio annotation screens load task media from arbitrary https hosts and could not be exercised
 	# against real project data. After a trial period, rename the second header to Content-Security-Policy.
 	header Content-Security-Policy "object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'"
-	header Content-Security-Policy-Report-Only "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self' https://{$API_HOST} https://xlit-api.ai4bharat.org https://backend.shoonya.ai4bharat.org https://glossary-api.ai4bharat.org https://*.e2enetworks.net; frame-src 'self'; worker-src 'self' blob:"
+	header Content-Security-Policy-Report-Only "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self' https://{$API_HOST} https://xlit-api.ai4bharat.org https://glossary-api.ai4bharat.org https://*.e2enetworks.net; frame-src 'self'; worker-src 'self' blob:"
 
 	# Hashed build assets: a missing file is a real 404, never index.html.
 	handle /static/* {

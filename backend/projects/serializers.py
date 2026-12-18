@@ -50,6 +50,40 @@ class ProjectSerializer(serializers.ModelSerializer):
         ]
 
 
+    def validate(self, attrs):
+        """A new project is created inside one organisation: its workspace and the datasets it draws
+        from must belong to that same organisation."""
+        if self.instance is None:
+            org = attrs.get("organization_id")
+            workspace = attrs.get("workspace_id")
+            if org is not None and workspace is not None and workspace.organization_id != org.pk:
+                raise serializers.ValidationError(
+                    {"workspace_id": "This workspace belongs to another organisation."}
+                )
+            for dataset in attrs.get("dataset_id") or []:
+                if org is not None and dataset.organisation_id_id != org.pk:
+                    raise serializers.ValidationError(
+                        {"dataset_id": "This dataset belongs to another organisation."}
+                    )
+        return attrs
+
+
+class ProjectUpdateSerializer(ProjectSerializer):
+    """PUT / PATCH of a project. The organisation, the workspace and the datasets a project belongs
+    to are fixed when it is created (a project never moves to another organisation); the people are
+    changed through the add / remove routes, which check the organisation."""
+
+    class Meta(ProjectSerializer.Meta):
+        read_only_fields = [
+            "id",
+            "created_by",
+            "created_at",
+            "organization_id",
+            "workspace_id",
+            "dataset_id",
+        ]
+
+
 class ProjectUsersSerializer(serializers.ModelSerializer):
     annotators = UserProfileSerializer(required=True, many=True)
     annotation_reviewers = UserProfileSerializer(required=True, many=True)
