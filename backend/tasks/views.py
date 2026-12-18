@@ -113,8 +113,12 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
             return TaskUpdateSerializer
         return TaskSerializer
 
+    #: actions whose URL id is a PROJECT id, not a task id (the frontend calls
+    #: /task/<project id>/find_and_replace_words_in_annotation/ and /task/<project id>/delete_project_tasks/)
+    PROJECT_ID_ACTIONS = ("delete_project_tasks", "find_and_replace_words_in_annotation")
+
     def scoped_id_objects(self):
-        if self.action == "delete_project_tasks":
+        if self.action in self.PROJECT_ID_ACTIONS:
             return visible_projects(self.request.user)  # this route's id is a project id
         return super().scoped_id_objects()
 
