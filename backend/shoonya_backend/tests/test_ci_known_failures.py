@@ -102,3 +102,43 @@ class KnownFailuresTests(SimpleTestCase):
                 "workspaces.tests.UserTestcase.test_assign_manager",
             },
         )
+
+    def test_a_test_module_that_fails_to_import_is_a_new_failure(self):
+        # What unittest prints for `import tasks.tests` failing: the "test" is a _FailedTest named after the module.
+        run = RUN.replace(
+            "----------------------------------------------------------------------\nRan 8",
+            "======================================================================\n"
+            "ERROR: tasks.tests (unittest.loader._FailedTest)\n"
+            "----------------------------------------------------------------------\n"
+            "ImportError: Failed to import test module: tasks.tests\n\n"
+            "----------------------------------------------------------------------\nRan 8",
+        ).replace("errors=2", "errors=3")
+        known = "workspaces.tests.UserTestcase.test_archive\nusers.tests.UserTestcase.test_sign_up_user\n"
+        status, report = checker.compare(run, known)
+        self.assertEqual(status, 1, report)
+        self.assertEqual(
+            report,
+            [
+                "NEW FAILURE (not in known-failures.txt): unittest.loader._FailedTest.tasks.tests"
+            ],
+        )
+
+    def test_an_entry_that_cannot_be_parsed_is_refused(self):
+        run = RUN.replace(
+            "FAIL: test_sign_up_user (users.tests.UserTestcase)",
+            "FAIL: something odd without a class",
+        )
+        status, report = checker.compare(run, "")
+        self.assertEqual(status, 2, report)
+
+    def test_a_summary_that_disagrees_with_the_entries_is_refused(self):
+        status, report = checker.compare(RUN.replace("errors=2", "errors=3"), "")
+        self.assertEqual(status, 2, report)
+
+    def test_an_unexpected_success_is_a_failure(self):
+        run = "Ran 3 tests in 0.1s\n\nFAILED (unexpected successes=1)\n"
+        status, report = checker.compare(run, "")
+        self.assertEqual(status, 1, report)
+        self.assertEqual(
+            report, ["UNEXPECTED SUCCESS: a test marked expectedFailure passed."]
+        )
