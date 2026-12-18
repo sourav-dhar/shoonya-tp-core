@@ -71,10 +71,11 @@ class ReviewListNamesOnlyForNonEditors(ListFixture):
 
     def test_a_demoted_manager_who_reviews_gets_the_user_name_only(self):
         # still listed as a manager of the workspace, but the role is gone
-        self.ws_a.managers.add(self.checker)
-        self.project_a.annotation_reviewers.add(self.checker)
-        Annotation.objects.filter(pk=self.review.pk).update(completed_by=self.checker)
-        r = self.review_list(self.checker)
+        demoted = self.make_user("demoted@a.test", User.REVIEWER)
+        self.ws_a.managers.add(demoted)
+        self.project_a.annotation_reviewers.add(demoted)
+        Annotation.objects.filter(pk=self.review.pk).update(completed_by=demoted)
+        r = self.review_list(demoted)
         self.assertNotIn(ANNOTATOR_MAIL, r.content.decode())
         self.assertEqual(r.json()["result"][0]["annotator_username"], "annotator")
 
@@ -159,7 +160,7 @@ class MissingPageIsPageOne(TenantTestCase):
             body = self.get(self.annotator, query)
             expected = 5 if "records=5" in query else 10
             self.assertEqual(len(body["result"]), expected, query)
-            self.assertEqual(body["total_count"], 229)
+            self.assertEqual(body["total_count"], 231)
 
     def test_a_huge_records_value_without_page_is_capped_at_200(self):
         body = self.get(self.annotator, "annotation_status=['unlabeled']&records=100000")

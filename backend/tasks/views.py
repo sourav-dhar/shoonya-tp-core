@@ -248,9 +248,8 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
     def list(self, request, *args, **kwargs):
         user_id = request.user.id
         user = request.user
-        page_number = None
-        if "page" in dict(request.query_params):
-            page_number = request.query_params["page"]
+        # a request without ``page`` is page 1 (it used to be the whole list, past the 200 row cap)
+        page_number = request.query_params.get("page", 1)
         records = 10
         if "records" in dict(request.query_params):
             # at most 200 rows a page, whatever is asked (and a number that is not one is the default page)
@@ -289,6 +288,10 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
             if exist_req_user:
                 user_id = int(req_user)
             from projects.utils import get_audio_project_types
+
+            # who may see the e-mail of the other people who worked on a task: the editors of the project (a
+            # manager of another workspace who was added as a plain member is not one)
+            caller_edits = can_edit_project(user, proj_objs[0])
 
             if "annotation_status" in dict(request.query_params):
                 ann_status = request.query_params["annotation_status"]
@@ -635,6 +638,11 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
                         if parent_annotator_object
                         else "-"
                     )
+                    task_obj["parent_annotator_username"] = (
+                        parent_annotator_object[0].completed_by.username
+                        if parent_annotator_object
+                        else "-"
+                    )
                     task_objs.append(task_obj)
                 task_objs.sort(key=lambda x: x["id"])
                 ordered_tasks = []
@@ -644,7 +652,9 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
                     tas = tas.values()[0]
                     tas["review_status"] = task_obj["annotation_status"]
                     tas["user_mail"] = task_obj["user_mail"]
-                    tas["annotator_mail"] = task_obj["parent_annotator_mail"]
+                    tas["annotator_username"] = task_obj["parent_annotator_username"]
+                    if caller_edits:
+                        tas["annotator_mail"] = task_obj["parent_annotator_mail"]
                     if proj_type == "ContextualTranslationEditing":
                         if rew_status[0] in [
                             "draft",
@@ -836,6 +846,16 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
                         if annotator_object
                         else "-"
                     )
+                    task_obj["reviewer_username"] = (
+                        reviewer_object[0].completed_by.username
+                        if reviewer_object
+                        else "-"
+                    )
+                    task_obj["annotator_username"] = (
+                        annotator_object[0].completed_by.username
+                        if annotator_object
+                        else "-"
+                    )
                     task_objs.append(task_obj)
 
                 task_objs.sort(key=lambda x: x["id"])
@@ -847,8 +867,11 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
                     tas = tas.values()[0]
                     tas["supercheck_status"] = task_obj["annotation_status"]
                     tas["user_mail"] = task_obj["user_mail"]
-                    tas["reviewer_mail"] = task_obj["reviewer_mail"]
-                    tas["annotator_mail"] = task_obj["annotator_mail"]
+                    tas["reviewer_username"] = task_obj["reviewer_username"]
+                    tas["annotator_username"] = task_obj["annotator_username"]
+                    if caller_edits:
+                        tas["reviewer_mail"] = task_obj["reviewer_mail"]
+                        tas["annotator_mail"] = task_obj["annotator_mail"]
                     if proj_type == "ContextualTranslationEditing":
                         if supercheck_status[0] in [
                             "draft",
