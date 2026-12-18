@@ -134,7 +134,7 @@ class ImportReportTests(TenantTestCase):
     def test_too_long_field_names_row_and_column_without_echoing_it(self):
         bad = GOOD.replace("Hindi", "H" * 5000)
         text = self.assert_failed_cleanly(failure_of(self.ds, bad), "row 3", "language")
-        self.assertNotIn("H" * 50, text)
+        self.assertNotIn("H" * 250, text)
         self.assertLess(len(text), 2000)
 
     def test_a_long_message_is_cut(self):
@@ -358,10 +358,10 @@ class DuplicateGuardTests(TenantTestCase):
             (self.annotator, 403),
             (self.reviewer, 403),
             (self.manager, 403),  # in the dataset's user list, still not an owner
-            (self.other_manager, 403),
+            (self.other_manager, 404),  # not added to the dataset, not public: it does not exist for them
             (self.annotator_b, 403),
             (self.other_owner, 404),  # another organisation: the dataset does not exist
-            (self.manager_b, 403),
+            (self.manager_b, 404),
         ):
             for fields in ({}, {"force_duplicate": "true"}):
                 response, delay = self.post(self.ds.pk, user=user, **fields)
@@ -428,7 +428,7 @@ class UploadHistoryTests(TenantTestCase):
             (self.annotator, 403),
             (self.reviewer, 403),
             (self.manager, 403),
-            (self.other_manager, 403),
+            (self.other_manager, 404),
             (self.admin_a, 403),
             (self.other_owner, 404),
             (self.annotator_b, 403),

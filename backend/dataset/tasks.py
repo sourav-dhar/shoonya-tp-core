@@ -5,21 +5,158 @@ from tablib import Dataset
 
 from .resources import RESOURCE_MAP
 
-from dataset.models import DatasetInstance
+from dataset.models import DatasetInstance, DatasetUploadLog
 from django.apps import apps
+from django.core.exceptions import FieldDoesNotExist
+from django.db import connection, transaction
+from django.db.models import JSONField
+from users.models import User
 from tasks.models import Task, Annotation
+
+#: At most this many bad rows are listed in the failure report of an upload.
+MAX_REPORTED_ROWS = 200
+#: At most this many characters of a message (which may quote a cell) are shown.
+MAX_CELL_ECHO = 200
+#: Namespace of the per-instance advisory lock that serialises uploads into one dataset instance.
+UPLOAD_LOCK_NAMESPACE = 7301
+
+JSON_CELL_MESSAGE = (
+    "this column holds JSON and must be a text cell. A JSON or YAML upload passes an object here and fails: "
+    "upload datasets with a metadata_json column as CSV"
+)
+
+
+class DatasetUploadError(Exception):
+    """An upload that was refused or failed; ``str()`` is the report shown on the dataset's task history.
+
+    ``errors`` is the same report as a list of ``{"row", "column", "message"}`` dicts (row 0: the file itself)."""
+
+    def __init__(self, message, errors=None):
+        super().__init__(message)
+        self.errors = errors or []
+
+
+class _ImportFailed(Exception):
+    """Raised inside the import's transaction so that it is rolled back."""
+
+
+def _clip(text, limit=MAX_CELL_ECHO):
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def _is_json_column(model, column):
+    try:
+        return isinstance(model._meta.get_field(column), JSONField)
+    except FieldDoesNotExist:
+        return False
+
+
+def _missing_required_columns(resource, headers):
+    model = resource._meta.model
+    missing = []
+    for field in resource.get_import_fields():
+        if not field.attribute or field.column_name in headers:
+            continue
+        try:
+            model_field = model._meta.get_field(field.attribute)
+        except FieldDoesNotExist:
+            continue
+        if model_field.primary_key or model_field.auto_created:
+            continue
+        if not model_field.blank and not model_field.has_default():
+            missing.append(field.column_name)
+    return missing
+
+
+def _problems_of_row(resource, result, row):
+    """``[(column, message)]`` for one dry-run import result of one row."""
+    problems = []
+    model = resource._meta.model
+    # a JSON column that holds an object instead of text (a JSON/YAML upload, or a numeric spreadsheet cell)
+    for column, value in row.items():
+        if value is not None and not isinstance(value, str) and _is_json_column(model, column):
+            problems.append((column, _clip(JSON_CELL_MESSAGE)))
+    if problems:
+        return problems
+    for invalid in result.invalid_rows:
+        for column, messages in invalid.error_dict.items():
+            column = "(row)" if column == "__all__" else column
+            for message in messages:
+                problems.append((column, _clip(message)))
+    for _number, errors in result.row_errors():
+        for error in errors:
+            problems.append(("(row)", _clip("%s: %s" % (type(error.error).__name__, error.error))))
+    for error in result.base_errors:
+        problems.append(("(row)", _clip("%s: %s" % (type(error.error).__name__, error.error))))
+    return problems or [("(row)", "the row could not be imported")]
+
+
+def build_failure_report(errors, limit_reached):
+    """The text of a failed upload: bounded, one line per problem."""
+    shown = errors[:MAX_REPORTED_ROWS]
+    if len(shown) == 1 and shown[0]["row"] == 0:
+        return "Upload failed, no rows were imported. %s" % shown[0]["message"]
+    rows = sorted({e["row"] for e in shown})
+    head = "Upload failed, no rows were imported. %d problem(s) found in %d row(s)%s. " % (
+        len(shown),
+        len(rows),
+        " (the first %d; there may be more)" % MAX_REPORTED_ROWS if limit_reached else "",
+    )
+    head += "Row 1 is the first data row below the header."
+    lines = [
+        "row %d, column %s: %s" % (e["row"], e["column"], e["message"]) for e in shown
+    ]
+    return "\n".join([head] + lines)
+
+
+def _find_bad_rows(resource, imported_data, headers):
+    """Dry-run every row on its own (nothing is saved); stops after MAX_REPORTED_ROWS problems."""
+    errors = []
+    limit_reached = False
+    for number, row in enumerate(imported_data.dict, 1):
+        row_dataset = Dataset()
+        row_dataset.headers = headers
+        row_dataset.append(tuple(row[h] for h in headers))
+        result = resource.import_data(row_dataset, raise_errors=False, dry_run=True)
+        if result.has_errors() or result.has_validation_errors():
+            for column, message in _problems_of_row(resource, result, row):
+                errors.append({"row": number, "column": column, "message": message})
+            if len(errors) >= MAX_REPORTED_ROWS:
+                limit_reached = True
+                break
+    return errors[:MAX_REPORTED_ROWS], limit_reached
+
+
+def _lock_instance_uploads(pk):
+    """One upload at a time per dataset instance (released when the transaction ends)."""
+    if connection.vendor == "postgresql":
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT pg_advisory_xact_lock(%s, %s)", [UPLOAD_LOCK_NAMESPACE, int(pk)]
+            )
+
 
 #### CELERY SHARED TASKS
 
 
-@shared_task(queue="default")
+@shared_task(bind=True, queue="default")
 def upload_data_to_data_instance(
-    dataset_string, pk, dataset_type, content_type, deduplicate=False
+    self,
+    dataset_string,
+    pk,
+    dataset_type,
+    content_type,
+    deduplicate=False,
+    file_sha256=None,
+    filename=None,
+    uploaded_by=None,
+    force_duplicate=False,
 ):
-    # sourcery skip: raise-specific-error
     """Celery background task to upload the data to the dataset instance through file upload.
-    First perform a batch upload and if that fails then move on to an iterative format to find rows with errors.
-
+    The whole file is imported in one transaction. If that fails, nothing is saved and the rows with problems are
+    found one by one; the task then fails with a ``DatasetUploadError`` whose message lists them (row, column,
+    message; at most 200 lines, each message cut to 200 characters).
 
     Args:
         dataset_string (str): The data to be uploaded in string format
@@ -27,77 +164,101 @@ def upload_data_to_data_instance(
         dataset_type (str): The type of the dataset instance
         content_type (str): The file format of the uploaded file
         deduplicate (bool): Whether to deduplicate the data or not
+        file_sha256 (str): SHA-256 of the uploaded bytes; when given, the upload is logged on success and a file
+            that was already imported into this instance is refused
+        filename (str): Sanitised name of the file, for the upload log
+        uploaded_by (int): ID of the user who uploaded, for the upload log
+        force_duplicate (bool): Import although the same content was imported before
     """
 
     # Create a new tablib Dataset and load the data into this dataset
-    if content_type in ["xls", "xlsx"]:
-        imported_data = Dataset().load(b64decode(dataset_string), format=content_type)
-    else:
-        imported_data = Dataset().load(dataset_string, format=content_type)
+    try:
+        if content_type in ["xls", "xlsx"]:
+            imported_data = Dataset().load(b64decode(dataset_string), format=content_type)
+        else:
+            imported_data = Dataset().load(dataset_string, format=content_type)
+    except Exception as e:
+        message = "The file could not be read as %s: %s" % (content_type, _clip(e))
+        raise DatasetUploadError(
+            build_failure_report([{"row": 0, "column": "(file)", "message": message}], False),
+            [{"row": 0, "column": "(file)", "message": message}],
+        )
 
     # If deduplicate is True then remove duplicate rows from the imported data
     if deduplicate:
         imported_data.remove_duplicates()
 
+    if len(imported_data) == 0:
+        message = "The file has no data rows."
+        raise DatasetUploadError(
+            build_failure_report([{"row": 0, "column": "(file)", "message": message}], False),
+            [{"row": 0, "column": "(file)", "message": message}],
+        )
+
     # Add the instance_id column to all rows in the dataset
     imported_data.append_col([pk] * len(imported_data), header="instance_id")
-
-    try:
-        data_headers = imported_data.dict[0].keys()
-    except Exception as e:
-        self.update_state(
-            state="FAILURE",
-            meta={
-                "Empty Dataset Uploaded.",
-            },
-        )
-        raise e
+    data_headers = list(imported_data.headers)
 
     # Declare the appropriate resource map based on dataset type
     resource = RESOURCE_MAP[dataset_type]()
 
-    # Perform a full batch upload of the data and return success if all checks are passed
-    try:
-        resource.import_data(imported_data, raise_errors=True)
-        return f"All {len(imported_data.dict)} rows uploaded together."
+    missing = _missing_required_columns(resource, data_headers)
+    if missing:
+        message = "Missing required column(s): %s." % ", ".join(missing)
+        errors = [{"row": 0, "column": "(header)", "message": message}]
+        raise DatasetUploadError(build_failure_report(errors, False), errors)
 
-    # If checks are failed, check which lines have an issue
-    except:
-        # Add row numbers to the dataset
-        imported_data.append_col(range(1, len(imported_data) + 1), header="row_number")
+    # One upload at a time into an instance: the second of two identical files finds the first one's log
+    with transaction.atomic():
+        _lock_instance_uploads(pk)
+        previous = None
+        if file_sha256:
+            previous = DatasetUploadLog.objects.filter(
+                instance_id=pk, sha256=file_sha256
+            ).first()
+            if previous is not None and not force_duplicate:
+                message = previous.already_uploaded_message()
+                errors = [{"row": 0, "column": "(file)", "message": message}]
+                raise DatasetUploadError(message, errors)
 
-        # List with row numbers that couldn't be uploaded
-        failed_rows = []
+        # Perform a full batch upload of the data and return success if all checks are passed
+        try:
+            with transaction.atomic():
+                result = resource.import_data(imported_data, raise_errors=True)
+                if result.has_errors() or result.has_validation_errors():
+                    raise _ImportFailed()
+        except Exception:
+            imported = False
+        else:
+            imported = True
+            if file_sha256:
+                if previous is not None:
+                    previous.repeat_count += 1
+                    previous.save(update_fields=["repeat_count"])
+                else:
+                    DatasetUploadLog.objects.create(
+                        instance_id=pk,
+                        sha256=file_sha256,
+                        filename=(filename or "upload")[:100],
+                        rows_imported=len(imported_data),
+                        uploaded_by=User.objects.filter(pk=uploaded_by).first()
+                        if uploaded_by
+                        else None,
+                    )
+    if imported:
+        return f"All {len(imported_data)} rows uploaded together."
 
-        # Iterate through the dataset and upload each row to the database
-        for row in imported_data.dict:
-            # Remove row number column from the row being uploaded
-            row_number = row["row_number"]
-            del row["row_number"]
-
-            # Convert row to a tablib dataset
-            row_dataset = Dataset()
-            row_dataset.headers = data_headers
-
-            # Add the row to the dataset
-            row_dataset.append(tuple(row.values()))
-
-            upload_result = resource.import_data(
-                row_dataset, raise_errors=False, dry_run=True
-            )
-
-            # check if the upload result has errors
-            if upload_result.has_errors() or upload_result.has_validation_errors():
-                failed_rows.append(row_number)
-
-        # Upload which rows have an error
-        self.update_state(
-            state="FAILURE",
-            meta={
-                "failed_line_numbers": failed_rows,
-            },
-        )
-        raise Exception(f"Upload failed for lines: {failed_rows}")
+    # Nothing was saved. Find the rows with a problem
+    errors, limit_reached = _find_bad_rows(resource, imported_data, data_headers)
+    if not errors:
+        errors = [
+            {
+                "row": 0,
+                "column": "(file)",
+                "message": "the import failed but no single row could be blamed",
+            }
+        ]
+    raise DatasetUploadError(build_failure_report(errors, limit_reached), errors)
 
 
 @shared_task(queue="default")
