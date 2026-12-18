@@ -1,0 +1,17 @@
+{
+ "status": 200,
+ "headers": {
+  "content-type": "application/json"
+ },
+ "body": {
+  "splits": [
+   {
+    "dataset": "fka/prompts.chat",
+    "config": "default",
+    "split": "train"
+   }
+  ],
+  "pending": [],
+  "failed": []
+ }
+}

@@ -1,0 +1,12 @@
+{
+ "status": 307,
+ "headers": {
+  "content-type": "text/plain; charset=utf-8",
+  "location": ":///api/resolve-cache/datasets/HuggingFaceFW/fineweb-2/af9c13333eb981300149d5ca60a8e9d659b276b9/README.md?<query redacted: signed address>",
+  "ratelimit": "\"resolvers\";r=2998;t=119",
+  "ratelimit-policy": "\"fixed window\";\"resolvers\";q=3000;w=300",
+  "x-repo-commit": "af9c13333eb981300149d5ca60a8e9d659b276b9",
+  "x-linked-size": "329009"
+ },
+ "body": null
+}

@@ -1,0 +1,43 @@
+{
+ "status": 200,
+ "headers": {
+  "content-type": "application/json"
+ },
+ "body": {
+  "size": {
+   "config": {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "trp_Latn",
+    "num_bytes_original_files": 283168,
+    "num_bytes_parquet_files": 283168,
+    "num_bytes_memory": 693121,
+    "num_rows": 226,
+    "num_columns": 11,
+    "estimated_num_rows": null
+   },
+   "splits": [
+    {
+     "dataset": "HuggingFaceFW/fineweb-2",
+     "config": "trp_Latn",
+     "split": "test",
+     "num_bytes_parquet_files": 23245,
+     "num_bytes_memory": 14221,
+     "num_rows": 4,
+     "num_columns": 11,
+     "estimated_num_rows": null
+    },
+    {
+     "dataset": "HuggingFaceFW/fineweb-2",
+     "config": "trp_Latn",
+     "split": "train",
+     "num_bytes_parquet_files": 259923,
+     "num_bytes_memory": 678900,
+     "num_rows": 222,
+     "num_columns": 11,
+     "estimated_num_rows": null
+    }
+   ]
+  },
+  "partial": false
+ }
+}

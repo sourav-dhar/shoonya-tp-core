@@ -1,0 +1,86 @@
+{
+ "status": 200,
+ "headers": {
+  "content-type": "application/json"
+ },
+ "body": {
+  "dataset_info": {
+   "description": "",
+   "citation": "",
+   "homepage": "",
+   "license": "",
+   "features": {
+    "text": {
+     "dtype": "string",
+     "_type": "Value"
+    },
+    "id": {
+     "dtype": "string",
+     "_type": "Value"
+    },
+    "dump": {
+     "dtype": "string",
+     "_type": "Value"
+    },
+    "url": {
+     "dtype": "string",
+     "_type": "Value"
+    },
+    "date": {
+     "dtype": "string",
+     "_type": "Value"
+    },
+    "file_path": {
+     "dtype": "string",
+     "_type": "Value"
+    },
+    "language": {
+     "dtype": "string",
+     "_type": "Value"
+    },
+    "language_score": {
+     "dtype": "float64",
+     "_type": "Value"
+    },
+    "language_script": {
+     "dtype": "string",
+     "_type": "Value"
+    },
+    "minhash_cluster_size": {
+     "dtype": "int64",
+     "_type": "Value"
+    },
+    "top_langs": {
+     "dtype": "string",
+     "_type": "Value"
+    }
+   },
+   "builder_name": "parquet",
+   "dataset_name": "fineweb-2",
+   "config_name": "trp_Latn",
+   "version": {
+    "version_str": "0.0.0",
+    "major": 0,
+    "minor": 0,
+    "patch": 0
+   },
+   "splits": {
+    "test": {
+     "name": "test",
+     "num_bytes": 14221,
+     "num_examples": 4,
+     "dataset_name": null
+    },
+    "train": {
+     "name": "train",
+     "num_bytes": 678900,
+     "num_examples": 222,
+     "dataset_name": null
+    }
+   },
+   "download_size": 283168,
+   "dataset_size": 693121
+  },
+  "partial": false
+ }
+}

@@ -1,0 +1,73 @@
+{
+ "status": 200,
+ "headers": {
+  "content-type": "application/json"
+ },
+ "body": {
+  "parquet_files": [
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "trp_Latn",
+    "split": "test",
+    "url": "https://huggingface.co/datasets/HuggingFaceFW/fineweb-2/resolve/refs%2Fconvert%2Fparquet/trp_Latn/test/0000.parquet",
+    "filename": "0000.parquet",
+    "size": 23245
+   },
+   {
+    "dataset": "HuggingFaceFW/fineweb-2",
+    "config": "trp_Latn",
+    "split": "train",
+    "url": "https://huggingface.co/datasets/HuggingFaceFW/fineweb-2/resolve/refs%2Fconvert%2Fparquet/trp_Latn/train/0000.parquet",
+    "filename": "0000.parquet",
+    "size": 259923
+   }
+  ],
+  "features": {
+   "text": {
+    "dtype": "string",
+    "_type": "Value"
+   },
+   "id": {
+    "dtype": "string",
+    "_type": "Value"
+   },
+   "dump": {
+    "dtype": "string",
+    "_type": "Value"
+   },
+   "url": {
+    "dtype": "string",
+    "_type": "Value"
+   },
+   "date": {
+    "dtype": "string",
+    "_type": "Value"
+   },
+   "file_path": {
+    "dtype": "string",
+    "_type": "Value"
+   },
+   "language": {
+    "dtype": "string",
+    "_type": "Value"
+   },
+   "language_score": {
+    "dtype": "float64",
+    "_type": "Value"
+   },
+   "language_script": {
+    "dtype": "string",
+    "_type": "Value"
+   },
+   "minhash_cluster_size": {
+    "dtype": "int64",
+    "_type": "Value"
+   },
+   "top_langs": {
+    "dtype": "string",
+    "_type": "Value"
+   }
+  },
+  "partial": false
+ }
+}

@@ -1,0 +1,33 @@
+{
+ "status": 200,
+ "headers": {
+  "content-type": "application/json"
+ },
+ "body": {
+  "size": {
+   "config": {
+    "dataset": "fka/prompts.chat",
+    "config": "default",
+    "num_bytes_original_files": null,
+    "num_bytes_parquet_files": 6596803,
+    "num_bytes_memory": 12310799,
+    "num_rows": 3259,
+    "num_columns": 5,
+    "estimated_num_rows": null
+   },
+   "splits": [
+    {
+     "dataset": "fka/prompts.chat",
+     "config": "default",
+     "split": "train",
+     "num_bytes_parquet_files": 6596803,
+     "num_bytes_memory": 12310799,
+     "num_rows": 3259,
+     "num_columns": 5,
+     "estimated_num_rows": null
+    }
+   ]
+  },
+  "partial": false
+ }
+}
