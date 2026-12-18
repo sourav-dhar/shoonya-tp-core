@@ -382,16 +382,18 @@ in the frontend repository); the details are in that repository's `FORK_NOTES.md
 
 | Call | Status | What it sends |
 |---|---|---|
-| `POST https://backend.shoonya.ai4bharat.org/logs/transliteration_selection/` (made by the bundled `@ai4bharat/indic-transliterate` library) | **blocked in the frontend** | would have sent the whole text of the input box, the language and the selection steps |
+| `POST https://backend.shoonya.ai4bharat.org/logs/transliteration_selection/` (made by the bundled `@ai4bharat/indic-transliterate` library) | **blocked in the frontend**, and no longer allowed by the CSP | would have sent the whole text of the input box, the language and the selection steps |
 | Glossary writes `.../glossary-explorer/.../glossary/create` and `.../suggest` on `glossary-api.ai4bharat.org` | **blocked in the frontend** | text typed by the annotator |
 | `GET https://xlit-api.ai4bharat.org/tl/<lang>/<word>` and `/languages` (library default API) | **kept** | the Latin text of the word being typed, and the language. Components that set `customApiURL` to our own API get no suggestions, because the backend has no such route; repoint `customApiURL` to `https://xlit-api.ai4bharat.org/tl/` to use AI4Bharat's service |
 | Glossary reads on `glossary-api.ai4bharat.org`: domain list, votes, `sentence/phrases/search` | kept | the domain request nothing; votes the item hash and +1/-1; the sentence search the task's **source text** and target language when the glossary panel is opened on a translation task (dataset text, not text typed by the annotator; the requests no longer carry our access token) |
 | Google Fonts (`fonts.googleapis.com`, `fonts.gstatic.com`) | kept | the visitor's IP address and browser, no annotation data |
 | Task media on `*.e2enetworks.net` and `sosnm1.shakticloud.ai` | kept | nothing from our data; the browser downloads the project's audio |
 
-**After the frontend PR is merged and deployed**, tighten the CSP in `deploy/linode/Caddyfile`: remove
-`https://backend.shoonya.ai4bharat.org` from `connect-src` (and `https://glossary-api.ai4bharat.org` if you also remove
-the read-only glossary calls), reload Caddy, and run the Playwright check in the frontend repository once more.
+The frontend with these changes is deployed and the Report-Only policy no longer lists
+`https://backend.shoonya.ai4bharat.org` in `connect-src` (`https://xlit-api.ai4bharat.org` and
+`https://glossary-api.ai4bharat.org` stay until the owner decides about the remaining calls). The built bundle still
+contains the URL of that backend once, inside the vendored `@ai4bharat/indic-transliterate` library; the frontend's
+`privacyGuard.js` answers any request to it locally, so the browser never sends it, and the policy would block it too.
 
 ## Patching routine
 
