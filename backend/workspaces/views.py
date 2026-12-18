@@ -169,13 +169,13 @@ class WorkspaceViewSet(WorkspaceScopeMixin, viewsets.ModelViewSet):
                 is_archived=False,
                 organization=request.user.organization,
             )
-            serializer = WorkspaceSerializer(data, many=True)
+            serializer = WorkspaceSerializer(data, many=True, context={"request": request})
             return Response(serializer.data)
         elif (int(request.user.role) == User.ORGANIZATION_OWNER) or (
             request.user.is_superuser
         ):
             data = self.queryset.filter(organization=request.user.organization)
-            serializer = WorkspaceSerializer(data, many=True)
+            serializer = WorkspaceSerializer(data, many=True, context={"request": request})
             return Response(serializer.data)
         else:
             return Response(
@@ -272,7 +272,9 @@ class WorkspaceCustomViewSet(WorkspaceScopeMixin, viewsets.ViewSet):
                 {"message": "Workspace not found"}, status=status.HTTP_404_NOT_FOUND
             )
         members = workspace.members.all()
-        serializer = UserProfileSerializer(members, many=True)
+        serializer = UserProfileSerializer(
+            members, many=True, context={"request": request}
+        )
         return Response(serializer.data)
 
     # TODO : add exceptions

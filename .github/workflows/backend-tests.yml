@@ -1,0 +1,47 @@
+name: backend-tests
+
+# Runs the throwaway docker test stack (docker-compose-test.yml: its own Postgres in tmpfs and its own Redis, no
+# published ports, dummy credentials) on every pull request and on master. It is the documented gate of
+# docs/DEPLOY_LINODE.md "Tests". No secret is used.
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  backend-tests:
+    name: backend-tests
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build the test image
+        run: docker compose -f docker-compose-test.yml build web
+
+      - name: Django test suite
+        run: docker compose -f docker-compose-test.yml run --rm web python manage.py test shoonya_backend --noinput
+
+      - name: Migrations match the models
+        run: docker compose -f docker-compose-test.yml run --rm web python manage.py makemigrations --check --dry-run
+
+      # The inherited tests outside the gate (users/tests.py, workspaces/tests.py): four of them fail on master and
+      # are listed in scripts/ci/known-failures.txt. The step is red on a new failure and on a listed test that
+      # now passes, so the list can neither hide a regression nor go stale.
+      - name: Inherited app tests, compared with the known failures
+        run: |
+          docker compose -f docker-compose-test.yml run --rm web python manage.py test users workspaces organizations tasks dataset projects functions loging notifications --noinput 2>&1 | tee app-tests.log || true
+          python3 scripts/ci/check_known_failures.py app-tests.log scripts/ci/known-failures.txt
+
+      - name: Tear down the test stack
+        if: always()
+        run: docker compose -f docker-compose-test.yml down -v

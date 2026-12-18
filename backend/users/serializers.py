@@ -5,6 +5,32 @@ from .models import User
 from django.contrib.auth import authenticate, password_validation
 
 
+#: What anybody gets of a person they may not view in full (name, no phone, e-mail, role or organisation).
+SLIM_PERSON_FIELDS = ("id", "username", "first_name", "last_name")
+
+
+def slim_person_unless_contactable(request_user, person, data, cache=None):
+    """``data`` (the serialized profile of ``person``) as it is for ``request_user``: unchanged when they may view
+    the contact details of that person (``can_view_contact_details``), cut down to ``SLIM_PERSON_FIELDS`` otherwise,
+    and always cut down without a request user (internal use). ``cache`` is a dict that remembers the answer per person
+    for the lifetime of one response."""
+    if person is None or not isinstance(data, dict):
+        return data
+    if request_user is not None and getattr(request_user, "is_authenticated", False):
+        key = person.pk
+        if cache is not None and key in cache:
+            allowed = cache[key]
+        else:
+            from shoonya_backend.scope import can_view_contact_details
+
+            allowed = can_view_contact_details(request_user, person)
+            if cache is not None:
+                cache[key] = allowed
+        if allowed:
+            return data
+    return {k: data.get(k) for k in SLIM_PERSON_FIELDS}
+
+
 class UserLoginSerializer(serializers.Serializer):
     email = serializers.CharField()
     password = serializers.CharField()

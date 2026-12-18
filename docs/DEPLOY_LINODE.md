@@ -51,7 +51,11 @@ Internet --80/443--> Caddy (TLS, compression, security headers)
   (`USER_THROTTLE_RATE`; a route that has its own throttles keeps those instead). A page of a list holds at most 200 rows
   (`records` of the generic lists and of `GET /task/`, `page_size` of the Celery and dataset-task listings;
   `clamp_records` / `CustomPagination.max_page_size`; a value that is not plain digits gives the default page of 10;
-  `test_wave6_page_size`), and the bulk id lists and ranges are bounded (100,000 ids, a range of 1,000,000). Override with `LOGIN_THROTTLE_MINUTE`, `LOGIN_THROTTLE_HOUR`,
+  `test_wave6_page_size`). `GET /task/` without `page` is page 1 (in every branch of the list, so no request to `GET /task/` returns
+  more than 200 rows; `test_wave7_task_lists`), a `page` that is not a number is page 1 in the dataset task history and the Celery
+  listing (`clamp_page`, `test_wave7_pages`) and a 400 in `GET /task/`. The one list that is not paged is the Celery
+  listing when `page` is left out altogether: the superuser's queue screen asks for the whole queue, and the route is
+  superuser only. The bulk id lists and ranges are bounded (100,000 ids, a range of 1,000,000). Override with `LOGIN_THROTTLE_MINUTE`, `LOGIN_THROTTLE_HOUR`,
   `RESET_THROTTLE_MINUTE`, `RESET_THROTTLE_HOUR`, `SIGNUP_THROTTLE_MINUTE` in `.env.prod` (for example `30/min`
   when many annotators sign in from one office network).
 - Scheduled report mails (payment reports) re-check the recipient every time they run (active, owner/Admin of the
@@ -525,7 +529,18 @@ docker compose -f docker-compose-test.yml run --rm web python manage.py test sho
 docker compose -f docker-compose-test.yml down
 ```
 
-Run them before every deploy. What they guard:
+Run them before every deploy. **CI:** the `backend-tests` workflow (`.github/workflows/backend-tests.yml`) runs exactly
+this stack on every pull request and on pushes to `master`: it builds the image, runs
+`manage.py test shoonya_backend --noinput`, runs `makemigrations --check --dry-run` (a model change without its migration
+fails the job) and removes the stack (`down -v`); no secret is used. A second step runs the inherited app tests outside
+the gate (`users`, `workspaces` and the apps whose `tests.py` is empty) and compares what fails with
+`scripts/ci/known-failures.txt`: four tests fail on `master` today (`users.tests.UserTestcase` `test_invite_users` and
+`test_sign_up_user`, `workspaces.tests.UserTestcase` `test_archive` and `test_assign_manager`). They are listed, not skipped:
+a new failure, or a listed test that starts to pass, turns the job red (delete its line when you fix it). Tests of a **new Django app** run in CI only if the app is added to the label list of that step in
+`.github/workflows/backend-tests.yml` (or if its tests live under `backend/shoonya_backend/tests`, which the gate
+discovers); a floor on the number of tests the gate runs is a follow-up idea. The inherited `tests.yml` and `linters.yml`
+(black on Python 3.7, which the hosted runners no longer carry; a repository-wide `black --check` would need a 75-95 file
+reformat, a non-required job on changed files only is a possible follow-up) and upstream's `build-deploy.yaml` were removed. What they guard:
 
 - `test_authorization`: an anonymous sweep over every URL; it fails if a route outside the short public list answers
   an anonymous request (catches the "decorator on a ViewSet method is ignored" mistake).
@@ -543,6 +558,11 @@ Run them before every deploy. What they guard:
   to the third organisation's rows or a new link to them, a 500 answer, or a route the sweep never reached.
 - `test_wave3_route_sweep` also lists every route that is not a ViewSet (all of `functions/*` one by one, no prefix
   exemption) and asserts the literal `[0-9]+` id pattern.
+- `test_wave7_task_lists`, `test_wave7_analytics`, `test_wave7_creator`, `test_wave7_stage_guards`, `test_wave7_unassign`,
+  `test_wave7_pages`, `test_wave7_mutation_gaps`: regression tests for the seventh review (names instead of e-mail addresses
+  in the review and super check lists and a missing `page`, project reports by the right to edit, the organisation,
+  project and workspace creator, the reviewer and super check stage rules, review creation, the notification order,
+  held tasks of the unassign routes, junk page numbers, the two mutants that survived wave 6).
 - `test_wave6_profile`, `test_wave6_patch_guard`, `test_wave6_deallocate`, `test_wave6_mutation_gaps`,
   `test_wave6_page_size`: regression tests for the sixth review (profile record, rewriting finished work, deallocation by
   task ids and the editor test, the three mutants that survived wave 5, page sizes).
@@ -574,7 +594,18 @@ All rules live in `backend/shoonya_backend/scope.py`; views use it instead of re
   above their own; only a superuser can create an Admin; nobody edits someone ranked above them.
 - **Workspace managers** act on the workspaces they manage (and see the projects they are members of). They cannot read
   reports, member lists or analytics of another workspace of the same organisation, and see activity only of people
-  who work in their workspaces. Removing a person from a workspace (`removemembers`) freezes them in the projects of
+  who work in their workspaces. In a project of ANOTHER workspace that they were added to as annotator, reviewer or super
+  checker they are a plain member, whatever their role: the project reports (`POST /projects/<id>/get_analytics/`, all three
+  report types, with the e-mail address of every person) and the full task list of the project (`get_project_tasks`) are
+  decided by the right to edit that project (`can_edit_project`: workspace manager of the project's workspace, owner,
+  Admin, superuser) and not by the role, so such a manager gets their own report and their own tasks only
+  (`test_wave7_analytics`). One list is open to every workspace manager of the organisation on purpose:
+  `GET /organizations/<id>/users/` gives owner, Admin, superuser and every workspace manager (of any workspace) the id,
+  user name, first and last name, e-mail address, role and accepted-invite flag of every person of the organisation
+  (never phone number, pending e-mail or active flag). The dialogs that add people to a project, workspace or dataset, the
+  Members tab and the Invites tab need those fields (the e-mail to pick a person, the role to offer only people who may
+  review or super check); annotators, reviewers and super checkers get 403
+  (`test_wave7_creator.OrganisationUserListIsDocumented`). Removing a person from a workspace (`removemembers`) freezes them in the projects of
   that workspace only, `export_project_tasks` and `change_task_language_field_to_project_target_language` need the
   right to edit that project, a manager can start a project only from datasets shared with them, and the export results
   of a project (`get_async_task_results`) are for the people who run it (`test_wave5_minor`).
@@ -590,17 +621,30 @@ All rules live in `backend/shoonya_backend/scope.py`; views use it instead of re
   through `DELETE /annotation/<id>/` by anybody (`test_wave5_downstream`). The same rule covers rewriting: `PATCH
   /annotation/<id>/` (also with `auto_save`) and the find-and-replace route answer 403 to a person who does not edit the
   project when the task is already past the annotation's stage (annotator work: `reviewed` and later; review: `super_checked`
-  and later; super check: `exported` and `freezed`) or, for an annotator, when a review that is not `to_be_revised` is built
-  on it; revising after `to_be_revised`, re-reviewing after a super check rejection and autosave while working still work
-  (`test_wave6_patch_guard`). "Edits the project" means workspace manager *by role* of the project's workspace, owner, Admin
+  and later; super check: `exported` and `freezed`) or when the next stage is built on it (an annotation with a review that
+  is not `to_be_revised`, a review with a super check that is not `rejected`), and a super check is written only on a task that
+  has reached it (`reviewed` or `super_checked`); revising after `to_be_revised`, re-reviewing after a super check
+  rejection and autosave while working still work (`test_wave6_patch_guard`, `test_wave7_stage_guards`). A review is
+  created through `POST /annotation/` (`mode=review`) only on an `annotated` task. The unassign routes apply the same table
+  to the tasks the caller holds without an annotation of theirs (for example after a project manager deleted the super check:
+  `super_check_user` stays set), so a held `exported` task is not sent back (`test_wave7_unassign`). "Edits the project" means workspace manager *by role* of the project's workspace, owner, Admin
   or superuser: a manager who was demoted but is still listed in the workspace is not one (`test_wave6_deallocate`).
   A project editor deallocates tasks by id (`{"task_ids": [...]}` without naming a person: the tasks of whoever holds them
   in that project); anybody else only their own. Analytics and recent
   tasks of another user are refused (`test_wave3_scope`). Search and filter keys are limited to the fields of the data
   (`test_wave4_lookups`), so a search cannot be used to probe other tables. Reading what other members of the *same
-  project* do (task lists) is allowed: they work on the same tasks. Of the other members of a project they get only the
+  project* do (task lists) is allowed: they work on the same tasks, and the review list names the annotator and the
+  super check list the reviewer and annotator **by user name** (`annotator_username`, `reviewer_username`); the e-mail
+  address of those people (`annotator_mail`, `reviewer_mail`) is added only for the people who edit the project
+  (`test_wave7_task_lists`; a person's own address, `user_mail`, is always in their own list). Of the other members of a
+  project they get only the
   id, user name and first and last name (no e-mail, phone, pending e-mail, role or active flag); the people who run
-  the project get the full record (`test_wave5_member_privacy`). The profile route `GET /users/account/<id>/fetch/` follows
+  the project get the full record (`test_wave5_member_privacy`), except that the creator of a project or workspace
+  (`created_by`) is shown in full only when the viewer may view that person's contact details (below): a workspace manager
+  who has no business with the owner who made the project gets the owner's id and name only (`test_wave7_creator`).
+  The creator of the organisation (on a hosted installation the platform operator) is nested in every profile and in
+  `/organizations/` as `{id, username}`; the full record (e-mail, role) goes only to the organisation's owner and Admin
+  and to a superuser. The profile route `GET /users/account/<id>/fetch/` follows
   the same rule: the full record (phone, e-mail, pending e-mail, role, active flag) goes only to the person, a superuser,
   the owner/Admin of the organisation and the workspace manager of a workspace the person belongs to or of a project of
   such a workspace they work in; everybody else gets name, photo, languages, participation type and the organisation

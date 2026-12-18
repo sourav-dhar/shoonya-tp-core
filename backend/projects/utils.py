@@ -453,14 +453,19 @@ def caller_edits_project(request, project):
     return can_edit_project(request.user, project)
 
 
+#: Task statuses in which a super check is being worked on or done: a super checker writes on a task that has reached
+#: the super check (review 7, M-1), not on one still with the annotator or the reviewer.
+SUPERCHECK_OPEN_TASK_STATUS = frozenset(["reviewed", "super_checked"])
+
 #: Annotation type -> the key of ``SELF_UNASSIGN_BLOCKED_TASK_STATUS`` (the stage that annotation belongs to).
 ANNOTATION_TYPE_STAGE = {1: "annotator", 2: "reviewer", 3: "superchecker"}
 
 
 def refuse_rewriting_finished_work(request, project, annotation, task):
     """A response (403) when a person who is NOT a project editor would rewrite an annotation of theirs (PATCH,
-    find and replace) after the task moved past its stage, or, for an annotator, work a review has been built on
-    (a review that is not ``to_be_revised``); None otherwise. The loops that exist on purpose (revising after
+    find and replace) after the task moved past its stage, or work the next stage has been built on (an annotator's
+    annotation with a review that is not ``to_be_revised``, a review with a super check that is not ``rejected``), or,
+    for a super checker, on a task that has not reached the super check; None otherwise. The loops that exist on purpose (revising after
     ``to_be_revised``, re-reviewing after a super check rejection, autosave while working) never meet these
     conditions. Project editors are not limited."""
     if caller_edits_project(request, project):
@@ -475,20 +480,30 @@ def refuse_rewriting_finished_work(request, project, annotation, task):
     stage = ANNOTATION_TYPE_STAGE.get(annotation.annotation_type)
     if stage is None or task.task_status in SELF_UNASSIGN_BLOCKED_TASK_STATUS[stage]:
         return refusal
+    if stage == "superchecker" and task.task_status not in SUPERCHECK_OPEN_TASK_STATUS:
+        return refusal
+    # work built on this one: a review under an annotation (it is given back by ``to_be_revised``), a super check under
+    # a review (it is given back by ``rejected``)
+    given_back = {"annotator": "to_be_revised", "reviewer": "rejected"}.get(stage)
     if (
-        stage == "annotator"
+        given_back is not None
         and Annotation_model.objects.filter(parent_annotation=annotation)
-        .exclude(annotation_status="to_be_revised")
+        .exclude(annotation_status=given_back)
         .exists()
     ):
         return refusal
     return None
 
 
-def refuse_destroying_downstream_work(request, project, user_type, flag, status_value, ann):
+def refuse_destroying_downstream_work(
+    request, project, user_type, flag, status_value, ann, held_task_ids=None
+):
     """A response (403) when a person who is NOT a project editor would give back submitted work, work
     that has child annotations (the reviewer's / super checker's work built on it) or a task that is
     already past their stage; None when the request is a legitimate withdrawal of unsubmitted work.
+    ``held_task_ids`` are the tasks the caller holds (``assigned_task_ids``) and the route resets whether or not the
+    caller has an annotation on them: they must not be past the caller's stage either (review 7, M-3: a task held
+    without an annotation, e.g. after a project manager deleted the super check, was sent back from ``exported``).
     Project editors are not limited (they may reset finished work, which also removes what depends on it)."""
     if caller_edits_project(request, project):
         return None
@@ -508,6 +523,10 @@ def refuse_destroying_downstream_work(request, project, user_type, flag, status_
     blocked = SELF_UNASSIGN_BLOCKED_TASK_STATUS[user_type]
     if Task.objects.filter(
         id__in=ann.values_list("task_id", flat=True), task_status__in=blocked
+    ).exists():
+        return refusal
+    if held_task_ids and Task.objects.filter(
+        project_id=project.pk, id__in=held_task_ids, task_status__in=blocked
     ).exists():
         return refusal
     return None

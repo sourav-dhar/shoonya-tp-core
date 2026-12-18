@@ -1,0 +1,13 @@
+# Tests that fail on master today and are NOT part of the gate (`manage.py test shoonya_backend`).
+# They are in the inherited app test modules users/tests.py and workspaces/tests.py. They are listed, not skipped:
+# the backend-tests job runs them and compares the failing set with this file (scripts/ci/check_known_failures.py).
+# A new failure, or a listed test that starts to pass, turns the job red. Fix the test, then delete its line.
+#
+# users.tests: the invite call answers 404 where the test expects 201 (AssertionError: 404 != 201).
+users.tests.UserTestcase.test_invite_users
+users.tests.UserTestcase.test_sign_up_user
+# workspaces.tests: setUp fails with AttributeError: 'Workspace' object has no attribute 'users', and the teardown
+# then reports a foreign-key violation (hence two ERROR entries per test in the raw output;
+# the CI step reports failures=2, errors=5; a bare full `manage.py test` gives failures=2, errors=6).
+workspaces.tests.UserTestcase.test_archive
+workspaces.tests.UserTestcase.test_assign_manager

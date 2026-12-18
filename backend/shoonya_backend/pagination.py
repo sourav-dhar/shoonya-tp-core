@@ -16,6 +16,17 @@ def clamp_records(value, default=DEFAULT_PAGE_SIZE, maximum=MAX_PAGE_SIZE):
     return default if number < 1 else min(number, maximum)
 
 
+def clamp_page(value, default=DEFAULT_PAGE):
+    """The page number for a ``page`` query value: a plain ASCII-digit number from 1 up; the default (page 1) for
+    anything else (``abc``, empty, ``-1``, ``+5``, ``5.5``, full-width digits, 0, absurdly long). A page past the last
+    one is the paginator's business (the last page, or an empty one)."""
+    text = value if isinstance(value, str) else str(value)
+    if not text.isascii() or not text.isdigit() or len(text) > 18:
+        return default
+    number = int(text)
+    return default if number < 1 else number
+
+
 class CustomPagination(PageNumberPagination):
     """
     Creates custom pagination class with overridden attributes.
