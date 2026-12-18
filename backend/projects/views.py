@@ -1206,6 +1206,42 @@ def convert_annotation_result_to_formatted_json(
     return transcribed_json_modified
 
 
+def resolve_project_members(request, project, ids, member_field, refuse_frozen=False):
+    """The users named by ``ids`` (a list of plain ids) who belong to the caller's organisation AND are
+    members of ``project`` in the role ``member_field``. Returns ``(users, None)`` or ``(None, response)``;
+    nothing has been written when a response is returned: a malformed list is a 400, an id that is not such
+    a member (another organisation, not in this project, unknown) is a 404 without telling which, and a
+    person already frozen is a 400."""
+    from shoonya_backend.scope import parse_plain_id, users_in_organization
+
+    if not isinstance(ids, (list, tuple)) or len(ids) > 1000:
+        return None, Response(
+            {"message": "ids must be a list of user ids"},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    wanted = {parse_plain_id(i) for i in ids}
+    if None in wanted:
+        return None, Response(
+            {"message": "ids must be a list of user ids"},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    users = list(
+        users_in_organization(request.user, list(wanted))
+        .filter(pk__in=getattr(project, member_field).values("pk"))
+        .distinct()
+        .order_by("pk")
+    )
+    if {u.pk for u in users} != wanted:
+        return None, Response(
+            {"message": "User does not exist"}, status=status.HTTP_404_NOT_FOUND
+        )
+    if refuse_frozen and project.frozen_users.filter(pk__in=wanted).exists():
+        return None, Response(
+            {"message": "User is already frozen"}, status=status.HTTP_400_BAD_REQUEST
+        )
+    return users, None
+
+
 class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
     """
     Project ViewSet
@@ -1555,13 +1591,12 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
                     {"message": "Project does not exist"},
                     status=status.HTTP_404_NOT_FOUND,
                 )
-            for user_id in ids:
-                user = User.objects.get(pk=user_id)
-                if user in project.frozen_users.all():
-                    return Response(
-                        {"message": "User is already frozen"},
-                        status=status.HTTP_400_BAD_REQUEST,
-                    )
+            users, response = resolve_project_members(
+                request, project, ids, "annotators", refuse_frozen=True
+            )
+            if response is not None:
+                return response
+            for user in users:
                 tasks = Task.objects.filter(
                     Q(project_id=project.id) & Q(annotation_users__in=[user])
                 ).filter(Q(task_status="incomplete"))
@@ -1604,7 +1639,7 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
                 super_checkers_bool=True,
                 project_manager_bool=True,
             )
-            notification_ids.extend(ids)
+            notification_ids.extend(user.pk for user in users)
             notification_ids_set = list(set(notification_ids))
             createNotification(title, notification_type, notification_ids_set, pk)
 
@@ -1750,14 +1785,12 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
                     status=status.HTTP_404_NOT_FOUND,
                 )
 
-            for user_id in ids:
-                user = User.objects.get(pk=user_id)
-                # check if the user is already frozen
-                if user in project.frozen_users.all():
-                    return Response(
-                        {"message": "User is already frozen"},
-                        status=status.HTTP_400_BAD_REQUEST,
-                    )
+            users, response = resolve_project_members(
+                request, project, ids, "annotation_reviewers", refuse_frozen=True
+            )
+            if response is not None:
+                return response
+            for user in users:
                 tasks = (
                     Task.objects.filter(project_id=project.id)
                     .filter(review_user=user)
@@ -1804,7 +1837,7 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
                 super_checkers_bool=True,
                 project_manager_bool=True,
             )
-            notification_ids.extend(ids)
+            notification_ids.extend(user.pk for user in users)
             notification_ids_set = list(set(notification_ids))
             createNotification(
                 title, notification_type, notification_ids_set, project.id
@@ -1836,14 +1869,12 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
                     status=status.HTTP_404_NOT_FOUND,
                 )
 
-            for user_id in ids:
-                user = User.objects.get(pk=user_id)
-                # check if the user is already frozen
-                if user in project.frozen_users.all():
-                    return Response(
-                        {"message": "User is already frozen"},
-                        status=status.HTTP_400_BAD_REQUEST,
-                    )
+            users, response = resolve_project_members(
+                request, project, ids, "review_supercheckers", refuse_frozen=True
+            )
+            if response is not None:
+                return response
+            for user in users:
                 tasks = (
                     Task.objects.filter(project_id=project.id)
                     .filter(super_check_user=user)
@@ -1886,7 +1917,7 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
                 super_checkers_bool=True,
                 project_manager_bool=True,
             )
-            notification_ids.extend(ids)
+            notification_ids.extend(user.pk for user in users)
             notification_ids_set = list(set(notification_ids))
             createNotification(title, notification_type, notification_ids_set, pk)
 
@@ -1915,8 +1946,12 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
                     {"message": "Project does not exist"},
                     status=status.HTTP_404_NOT_FOUND,
                 )
-            for user_id in ids:
-                user = User.objects.get(pk=user_id)
+            users, response = resolve_project_members(
+                request, project, ids, "frozen_users"
+            )
+            if response is not None:
+                return response
+            for user in users:
                 project.frozen_users.remove(user)
                 project.save()
             return Response(
