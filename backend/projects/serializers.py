@@ -54,7 +54,35 @@ class SlimMembersForNonEditorsMixin:
         return data
 
 
-class ProjectSerializer(SlimMembersForNonEditorsMixin, serializers.ModelSerializer):
+class SafeLabelConfigMixin:
+    """The label config reaches every annotator's browser: a stored value that breaks the policy (see
+    ``label_config_policy``; it can only be a leftover from before wave 5) is replaced by the template of the
+    project type in what is served."""
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        config = data.get("label_config")
+        if config:
+            from .label_config_policy import is_acceptable
+
+            if not is_acceptable(config):
+                data["label_config"] = registry_label_config(instance.project_type)
+        return data
+
+
+def registry_label_config(project_type):
+    """The annotation screen of a project type, as shipped with the server (empty for types without one)."""
+    from .registry_helper import ProjectRegistry
+
+    registry = ProjectRegistry.get_instance()
+    return registry.project_types.get(project_type, {}).get(
+        "label_studio_jsx_payload", ""
+    )
+
+
+class ProjectSerializer(
+    SafeLabelConfigMixin, SlimMembersForNonEditorsMixin, serializers.ModelSerializer
+):
     annotators = UserProfileSerializer(read_only=True, many=True)
     annotation_reviewers = UserProfileSerializer(read_only=True, many=True)
     review_supercheckers = UserProfileSerializer(read_only=True, many=True)
@@ -98,6 +126,14 @@ class ProjectSerializer(SlimMembersForNonEditorsMixin, serializers.ModelSerializ
             "k_value",
             "metadata_json",
         ]
+        # never taken from a request: derived from the project type (see create())
+        extra_kwargs = {"label_config": {"read_only": True}}
+
+    def create(self, validated_data):
+        validated_data["label_config"] = registry_label_config(
+            validated_data.get("project_type")
+        )
+        return super().create(validated_data)
 
     def validate(self, attrs):
         """A new project is created inside one organisation: its workspace and the datasets it draws
@@ -164,7 +200,9 @@ class ProjectUsersSerializer(SlimMembersForNonEditorsMixin, serializers.ModelSer
         ]
 
 
-class ProjectSerializerOptimized(SlimMembersForNonEditorsMixin, serializers.ModelSerializer):
+class ProjectSerializerOptimized(
+    SafeLabelConfigMixin, SlimMembersForNonEditorsMixin, serializers.ModelSerializer
+):
     created_by = UserProfileSerializer(read_only=True)
 
     class Meta:
