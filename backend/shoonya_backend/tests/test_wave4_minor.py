@@ -449,3 +449,40 @@ class NoServerErrorTests(TenantTestCase):
     def test_export_project_tasks_with_tasks_of_any_shape(self):
         response = self.client_for(self.owner).get(f"/projects/{self.project_a.pk}/export_project_tasks/?export_type=csv")
         self.assertEqual(response.status_code, 200, response.content)
+
+
+class ProfileImageNameTests(TenantTestCase):
+    """The blob is named by user id (a username is changeable and not what the storage should key on)."""
+
+    def upload(self, user, filename="me.png"):
+        from unittest import mock
+
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        picture = SimpleUploadedFile(filename, b"\x89PNG\r\n\x1a\n" + b"0" * 32, content_type="image/png")
+        with mock.patch("users.views.BlobClient") as blob:
+            blob.from_connection_string.return_value.url = "https://storage.invalid/photo"
+            response = self.client_for(user).post(
+                f"/users/account/{user.pk}/edit_user_profile_image/", {"image": picture}, format="multipart"
+            )
+        return response, blob
+
+    def test_blob_name_is_the_user_id_not_the_username(self):
+        response, blob = self.upload(self.annotator)
+        self.assertEqual(response.status_code, 201, response.content)
+        name = blob.from_connection_string.call_args[1]["blob_name"]
+        self.assertEqual(name, "user-%d.png" % self.annotator.pk)
+        self.assertNotIn(self.annotator.username, name)
+
+    def test_two_users_with_the_same_name_do_not_share_a_blob(self):
+        twin = self.make_user("twin@a.test", User.ANNOTATOR)
+        User.objects.filter(pk=twin.pk).update(username=self.annotator.username)
+        twin.refresh_from_db()
+        first = self.upload(self.annotator)[1].from_connection_string.call_args[1]["blob_name"]
+        second = self.upload(twin)[1].from_connection_string.call_args[1]["blob_name"]
+        self.assertNotEqual(first, second)
+
+    def test_only_image_extensions(self):
+        response, blob = self.upload(self.annotator, "evil.html")
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(blob.from_connection_string.called)

@@ -166,6 +166,7 @@ def _is_pending_request(user):
     )
 
 
+PROFILE_IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 FORBIDDEN_ORG = {"message": "You do not belong to this organization!"}
 FORBIDDEN_ROLE = {"message": "You cannot assign that role."}
 
@@ -1084,8 +1085,15 @@ class UserViewSet(ActionAccessMixin, ScopedViewSetMixin, viewsets.ViewSet):
                 )
             user = user[0]
             file = request.FILES["image"]
-            file_extension = pathlib.Path(file.name).suffix
-            file_upload_name = user.username + file_extension
+            file_extension = pathlib.Path(file.name).suffix.lower()
+            if file_extension not in PROFILE_IMAGE_EXTENSIONS:
+                return Response(
+                    {"message": "Please upload a png, jpg, gif or webp image."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            # Named by the id: a username is not unique-by-design for storage and the user can change it
+            # (review 4, Minor), so one account could overwrite the picture of another.
+            file_upload_name = "user-%d%s" % (user.id, file_extension)
             try:
                 blob = BlobClient.from_connection_string(
                     conn_str=os.getenv("STORAGE_ACCOUNT_CONNECTION_STRING"),
