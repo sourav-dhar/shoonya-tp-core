@@ -286,7 +286,13 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
                         req_user = request.query_params["req_user"]
 
             if exist_req_user:
-                user_id = int(req_user)
+                # a user id is plain digits (``int()`` also takes ``+5``, `` 5``, full-width digits; text was a 500)
+                user_id = parse_plain_id(req_user)
+                if user_id is None:
+                    return Response(
+                        {"message": "req_user must be a user id"},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
             from projects.utils import get_audio_project_types
 
             # who may see the e-mail of the other people who worked on a task: the editors of the project (a
@@ -929,7 +935,9 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
                 tas_status = request.query_params["task_status"]
                 tas_status = request_literal(tas_status, "task_status")
 
-            if (
+            # every task of the project: for the people who run it (``caller_edits``), not for a manager of another
+            # workspace who works here as a plain member (review 8, A); the role alone does not decide
+            if caller_edits and (
                 user.role == User.ORGANIZATION_OWNER
                 or user.role == User.WORKSPACE_MANAGER
                 or user.is_superuser
