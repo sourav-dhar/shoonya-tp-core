@@ -1,0 +1,7 @@
+# /etc/shoonya/backup.conf  (root-owned, mode 644; not secret)
+# Copy to /etc/shoonya/backup.conf on the server and fill in the bucket name.
+GCS_BUCKET=<your-backup-bucket>
+# Optional overrides (defaults shown):
+# GCS_PREFIX=db
+# GCS_KEY_FILE=/opt/shoonya/gcs-backup-key.json
+# AGE_RECIPIENT_FILE=/etc/shoonya/backup-recipient.txt
