@@ -51,7 +51,7 @@ class ProfileFetchTests(TenantTestCase):
         self.assertSlim(self.fetch(self.annotator, self.reviewer), self.reviewer, "annotator")
 
     def test_members_of_the_organisation_who_share_nothing_get_the_slim_record(self):
-        for caller in (self.annotator, self.reviewer, self.checker, self.outsider, self.outsider_reviewer):
+        for caller in (self.annotator, self.checker, self.outsider, self.outsider_reviewer):
             self.assertSlim(self.fetch(caller, self.reviewer), self.reviewer, caller.email)
         self.assertSlim(self.fetch(self.annotator, self.owner), self.owner, "owner read by annotator")
         self.assertSlim(self.fetch(self.annotator, self.manager), self.manager, "manager read by annotator")

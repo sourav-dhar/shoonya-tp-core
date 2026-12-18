@@ -24,6 +24,7 @@ import threading
 from shoonya_backend.access import ActionAccessMixin
 from shoonya_backend.scope import (
     ScopedViewSetMixin,
+    can_view_contact_details,
     can_view_user_activity,
     max_assignable_role,
     parse_plain_id,
@@ -51,6 +52,7 @@ from drf_yasg import openapi
 from .serializers import (
     UserLoginSerializer,
     UserProfileSerializer,
+    UserPublicProfileSerializer,
     UserSignUpSerializer,
     UsersPendingSerializer,
     UserUpdateSerializer,
@@ -850,7 +852,9 @@ class UserViewSet(ActionAccessMixin, ScopedViewSetMixin, viewsets.ViewSet):
     @action(detail=True, methods=["get"], url_path="fetch")
     def fetch_other_profile(self, request, pk=None):
         """
-        Fetches profile for any user
+        Fetches the profile of a person of the caller's organisation: the full record for the person themselves,
+        a superuser, the owner/Admin of the organisation and the workspace manager of the person; everybody else
+        gets the name, photo, languages and participation type only.
         """
         try:
             user = User.objects.get(id=pk)
@@ -862,7 +866,10 @@ class UserViewSet(ActionAccessMixin, ScopedViewSetMixin, viewsets.ViewSet):
             return Response(
                 {"message": "Not Authorized"}, status=status.HTTP_403_FORBIDDEN
             )
-        serialized = UserProfileSerializer(user)
+        if can_view_contact_details(request.user, user):
+            serialized = UserProfileSerializer(user)
+        else:
+            serialized = UserPublicProfileSerializer(user)
         return Response(serialized.data, status=status.HTTP_200_OK)
 
     @swagger_auto_schema(

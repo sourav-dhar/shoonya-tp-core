@@ -135,6 +135,32 @@ class UserProfileSerializer(serializers.ModelSerializer):
         ]
 
 
+class UserPublicProfileSerializer(serializers.ModelSerializer):
+    """What a colleague who is not the person, an owner/Admin or the person's workspace manager gets of a profile
+    (review 6, I-A): the name, photo, languages and participation type the profile page shows, and the title of the
+    organisation, which is the caller's own. No phone, e-mail, pending e-mail, role, active flag or mail settings."""
+
+    organization = serializers.SerializerMethodField()
+
+    class Meta:
+        model = User
+        fields = [
+            "id",
+            "username",
+            "first_name",
+            "last_name",
+            "profile_photo",
+            "languages",
+            "participation_type",
+            "organization",
+        ]
+        read_only_fields = fields
+
+    def get_organization(self, obj):
+        org = obj.organization
+        return None if org is None else {"id": org.id, "title": org.title}
+
+
 class UserFetchSerializer(serializers.ModelSerializer):
     class Meta:
         model = User

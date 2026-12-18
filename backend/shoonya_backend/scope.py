@@ -331,6 +331,33 @@ def can_view_user_activity(caller, target):
     return False
 
 
+def can_view_contact_details(caller, target):
+    """Phone, e-mail, pending e-mail, role and active flag of ``target``: themselves, a superuser, an owner/Admin of
+    their organisation, or a workspace manager of a workspace they belong to (as member or manager) or of a
+    project of such a workspace they work in. Stricter than ``can_view_user_activity``: a person who only works
+    in a project of the manager's workspace as a plain member (or the manager as a plain member of someone else's
+    project) gets nothing, and so does a colleague who has no business with the caller (review 6, I-A)."""
+    if caller.is_superuser or caller.pk == target.pk:
+        return True
+    if caller.organization_id is None or caller.organization_id != target.organization_id:
+        return False
+    if caller.role in ORG_WIDE_ROLES:
+        return True
+    if caller.role == User.WORKSPACE_MANAGER:
+        from workspaces.models import Workspace
+
+        managed = Workspace.objects.filter(
+            organization_id=caller.organization_id, managers=caller
+        )
+        return (
+            managed.filter(Q(members=target) | Q(managers=target)).exists()
+            or editable_projects(caller)
+            .filter(Q(annotators=target) | Q(annotation_reviewers=target) | Q(review_supercheckers=target))
+            .exists()
+        )
+    return False
+
+
 class ScopedViewSetMixin:
     """Base for every ViewSet: an object that is not in the caller's scope does not exist for them.
 
