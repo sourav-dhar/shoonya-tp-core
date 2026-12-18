@@ -1,0 +1,9 @@
+[Unit]
+Description=Check that the newest off-box Shoonya backup is recent (alert mail if not)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/shoonya/backend/deploy/linode/backup-freshness.sh
+Nice=10
