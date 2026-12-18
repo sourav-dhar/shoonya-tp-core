@@ -845,7 +845,7 @@ class UserViewSet(ActionAccessMixin, ScopedViewSetMixin, viewsets.ViewSet):
         """
         Fetches profile for logged in user
         """
-        serialized = UserProfileSerializer(request.user)
+        serialized = UserProfileSerializer(request.user, context={"request": request})
         return Response(serialized.data, status=status.HTTP_200_OK)
 
     @swagger_auto_schema(responses={200: UserProfileSerializer})
@@ -867,7 +867,7 @@ class UserViewSet(ActionAccessMixin, ScopedViewSetMixin, viewsets.ViewSet):
                 {"message": "Not Authorized"}, status=status.HTTP_403_FORBIDDEN
             )
         if can_view_contact_details(request.user, user):
-            serialized = UserProfileSerializer(user)
+            serialized = UserProfileSerializer(user, context={"request": request})
         else:
             serialized = UserPublicProfileSerializer(user)
         return Response(serialized.data, status=status.HTTP_200_OK)
@@ -1069,7 +1069,9 @@ class UserViewSet(ActionAccessMixin, ScopedViewSetMixin, viewsets.ViewSet):
             User.ORGANIZATION_OWNER,
         ]:
             user_details = visible_users(request.user)
-            serializer = UserProfileSerializer(user_details, many=True)
+            serializer = UserProfileSerializer(
+                user_details, many=True, context={"request": request}
+            )
             return Response(serializer.data, status=status.HTTP_200_OK)
         else:
             return Response(
@@ -1163,7 +1165,9 @@ class UserViewSet(ActionAccessMixin, ScopedViewSetMixin, viewsets.ViewSet):
                 {"message": "You cannot assign that role."},
                 status=status.HTTP_403_FORBIDDEN,
             )
-        serializer = UserUpdateSerializer(user, request.data, partial=True)
+        serializer = UserUpdateSerializer(
+            user, request.data, partial=True, context={"request": request}
+        )
 
         existing_is_active = user.is_active
         is_active_payload = request.data.get("is_active", existing_is_active)
