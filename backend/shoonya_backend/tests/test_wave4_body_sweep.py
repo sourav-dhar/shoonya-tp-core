@@ -43,13 +43,7 @@ SKIP_PREFIXES = ("admin/", "session/", "swagger", "redoc")
 #: public routes with no data of ours: login, reset and sign-up are throttled and covered by their own tests
 SKIP_ACTIONS = {"login", "reset_password", "sign_up_user"}
 #: Calls that answer 500 on this body, with the reason. A new 500 fails the build. Keep this EMPTY where possible.
-KNOWN_500 = {
-    ("InviteViewSet", "request_user"): "TO FIX (review 4 Minor): existing address",
-    ("InviteViewSet", "invite_users"): "TO FIX (review 4 Minor): existing address",
-    ("InviteViewSet", "re_invite"): "TO FIX: garbage body",
-    ("WorkspaceusersViewSet", "add_members"): "TO FIX: garbage body",
-    ("ProjectViewSet", "export_project_tasks"): "TO FIX: garbage query",
-}
+KNOWN_500 = {}
 
 
 def walk(patterns, prefix=""):

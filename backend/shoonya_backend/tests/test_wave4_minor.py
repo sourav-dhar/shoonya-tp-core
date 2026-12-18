@@ -424,3 +424,28 @@ class GetProjectTasksRoleTests(TenantTestCase):
         for user in (self.outsider, self.outsider_reviewer, self.annotator_b):
             response = self.client_for(user).get(f"/projects/{self.project_a.pk}/get_project_tasks/")
             self.assertEqual(response.status_code, 404, user.email)
+
+
+class NoServerErrorTests(TenantTestCase):
+    """Odd but harmless input that used to answer 500."""
+
+    def test_add_members_accepts_text_ids_and_refuses_the_rest_with_400(self):
+        url = f"/workspaces/{self.ws_a.pk}/addmembers/"
+        client = self.client_for(self.owner)
+        response = client.post(url, {"user_id": f"{self.outsider.pk},{self.outsider_reviewer.pk}"}, format="json")
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertTrue(self.ws_a.members.filter(pk=self.outsider.pk).exists())
+        for bad in (["x"], {"a": 1}, "abc", "+5", "", None):
+            response = client.post(url, {"user_id": bad}, format="json")
+            self.assertIn(response.status_code, (200, 400), (bad, response.status_code))
+        # an integer id works like its text
+        response = client.post(url, {"user_id": self.other_manager.pk}, format="json")
+        self.assertEqual(response.status_code, 200, response.content)
+        # another organisation's user is refused
+        response = client.post(url, {"user_id": str(self.annotator_b.pk)}, format="json")
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(self.ws_a.members.filter(pk=self.annotator_b.pk).exists())
+
+    def test_export_project_tasks_with_tasks_of_any_shape(self):
+        response = self.client_for(self.owner).get(f"/projects/{self.project_a.pk}/export_project_tasks/?export_type=csv")
+        self.assertEqual(response.status_code, 200, response.content)

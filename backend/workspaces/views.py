@@ -3368,11 +3368,15 @@ class WorkspaceusersViewSet(WorkspaceScopeMixin, viewsets.ViewSet):
                 return Response(
                     {"message": "Not authorized!"}, status=status.HTTP_403_FORBIDDEN
                 )
-            user_ids = user_id.split(",")
+            user_ids = [part.strip() for part in str(user_id).split(",")]
             invalid_user_ids = []
             for user_id in user_ids:
                 try:
-                    user = User.objects.get(pk=user_id)
+                    plain_id = parse_plain_id(user_id)
+                    if plain_id is None:
+                        invalid_user_ids.append(user_id)
+                        continue
+                    user = User.objects.get(pk=plain_id)
                     if (user.organization) == (workspace.organization):
                         workspace.members.add(user)
                     else:

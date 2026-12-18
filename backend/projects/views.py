@@ -3588,7 +3588,10 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
 
         tas = Task.objects.filter(project_id=pk)
         tas_id = [ts.id for ts in tas]
-        tas_intext = [ts.data["input_text"] for ts in tas]
+        # a task of another project type has no "input_text": export it as empty instead of answering 500
+        tas_intext = [
+            ts.data.get("input_text") if isinstance(ts.data, dict) else None for ts in tas
+        ]
 
         annotation_text_final = []
         reviewer_text_final = []
