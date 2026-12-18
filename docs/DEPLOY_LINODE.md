@@ -1,6 +1,7 @@
 # Deploying Shoonya TP on a single Linode server
 
-Runbook for the stack defined in `docker-compose-linode.yml`. It contains no secrets: every secret lives
+Runbook for the stack defined in `docker-compose-linode.yml`. `<server-ip>`, `<deploy-user>` and `<ssh-key>` are
+placeholders: the owner keeps the real values privately. It contains no secrets: every secret lives
 in files on the server (`/opt/shoonya/.env.prod`, `/opt/shoonya/smtp.env`, `/opt/shoonya/admin-credentials.txt`)
 and is generated there.
 
@@ -41,7 +42,9 @@ Internet --80/443--> Caddy (TLS, compression, security headers)
   decorator on a ViewSet method: DRF ignores it. `python manage.py test shoonya_backend` (see "Tests") fails if any
   other route answers an anonymous request.
 - Rate limits (per client IP, counted in Redis so all workers share them): login 10 per minute and 100 per hour,
-  password reset 5 per minute and 20 per hour, invite sign-up 10 per minute. Over the limit the API answers
+  password reset 5 per minute and 20 per hour, invite sign-up 10 per minute; per logged-in account: password change
+  5 per minute and 20 per hour, e-mail change (`update_email`, which mails a code to any address named) 3 per minute and 10
+  per hour (`EMAIL_CHANGE_THROTTLE_MINUTE`, `EMAIL_CHANGE_THROTTLE_HOUR`). Over the limit the API answers
   `429` with a `Retry-After` header. Override with `LOGIN_THROTTLE_MINUTE`, `LOGIN_THROTTLE_HOUR`,
   `RESET_THROTTLE_MINUTE`, `RESET_THROTTLE_HOUR`, `SIGNUP_THROTTLE_MINUTE` in `.env.prod` (for example `30/min`
   when many annotators sign in from one office network).
@@ -87,15 +90,15 @@ Run as root over SSH key, keep a second session open until each step is verified
 
 1. Install Docker from the official apt repository (`docker-ce`, `docker-compose-plugin`); set the daemon's
    default log options in `/etc/docker/daemon.json` (`json-file`, `max-size 10m`, `max-file 5`).
-2. Create the deploy user: `adduser --disabled-password shoonya`, copy root's `authorized_keys` to it,
-   `usermod -aG docker shoonya`, and give it passwordless sudo through `/etc/sudoers.d/90-shoonya`
+2. Create the deploy user: `adduser --disabled-password <deploy-user>`, copy root's `authorized_keys` to it,
+   `usermod -aG docker <deploy-user>`, and give it passwordless sudo through `/etc/sudoers.d/90-<deploy-user>`
    (key-only login, so there is no password to type). Verify from a second connection:
-   `ssh shoonya@HOST 'sudo -n true && docker ps'`.
+   `ssh <deploy-user>@<server-ip> 'sudo -n true && docker ps'`.
 3. Only then lock SSH down with `deploy/linode/sshd-hardening.conf`, installed as
    `/etc/ssh/sshd_config.d/00-hardening.conf` (no root login, no passwords, no agent forwarding, no remote
    forwarding; the `00-` prefix makes it win over cloud-init's drop-in). Local (`-L`) forwarding stays on only for the
    admin tunnel below; set `AllowTcpForwarding no` if you prefer `docker exec` for admin work. `sshd -t && systemctl reload ssh`, then verify a *new* connection works as
-   `shoonya` and that root and password logins are refused. Check with `sudo sshd -T | grep -E 'permitroot|passwordauth'`.
+   the deploy user and that root and password logins are refused. Check with `sudo sshd -T | grep -E 'permitroot|passwordauth'`.
 4. `ufw`: `default deny incoming`, `allow 22/tcp`, `allow 80/tcp`, `allow 443/tcp`, then `ufw enable`.
 5. `fail2ban` with an `sshd` jail (`backend = systemd`, 5 tries in 10 minutes, 1 hour ban).
 6. `unattended-upgrades` for security updates (`/etc/apt/apt.conf.d/20auto-upgrades`; no automatic reboot).
@@ -104,7 +107,7 @@ Run as root over SSH key, keep a second session open until each step is verified
 
 ### 2. Secrets and env files
 
-On the server, as `shoonya`, create `/opt/shoonya/.env.prod` from `.env.prod.example` (mode 600):
+On the server, as the deploy user, create `/opt/shoonya/.env.prod` from `.env.prod.example` (mode 600):
 
 ```
 umask 077
@@ -123,7 +126,7 @@ In the frontend repository on `master` (`git pull` first):
 
 ```
 GENERATE_SOURCEMAP=false CI=false PUBLIC_URL=/ REACT_APP_BASE_URL=https://api.<ip-with-dashes>.sslip.io npm run build
-rsync -az --delete -e "ssh -i ~/.ssh/shoonya_linode" build/ shoonya@HOST:/opt/shoonya/frontend/
+rsync -az --delete -e "ssh -i <ssh-key>" build/ <deploy-user>@<server-ip>:/opt/shoonya/frontend/
 ```
 
 `REACT_APP_BASE_URL` is baked into the bundle, so a hostname change needs a rebuild (see "Change the domain").
@@ -133,12 +136,12 @@ contact link; unset, the panel says the address is not set up.
 ### 4. Backend: copy and start
 
 ```
-rsync -az --delete -e "ssh -i ~/.ssh/shoonya_linode" \
+rsync -az --delete -e "ssh -i <ssh-key>" \
   --include='.env*.example' --exclude='.env*' --exclude='.git/' --exclude='.github/' \
   --exclude='postgres_data/' --exclude='node_modules/' --exclude='__pycache__/' --exclude='*.pyc' \
   --exclude='logs/' --exclude='*.log' --exclude='*.sql' --exclude='smtp.env' --exclude='*credentials*' \
-  ./ shoonya@HOST:/opt/shoonya/backend/
-ssh shoonya@HOST
+  ./ <deploy-user>@<server-ip>:/opt/shoonya/backend/
+ssh <deploy-user>@<server-ip>
 cd /opt/shoonya/backend && deploy/linode/compose.sh up -d --build
 ```
 
@@ -183,7 +186,7 @@ Code change:
 ```
 # laptop, backend repo, on the branch you want live
 rsync ... (the command from step 4)
-ssh shoonya@HOST 'cd /opt/shoonya/backend && deploy/linode/compose.sh up -d --build'
+ssh <deploy-user>@<server-ip> 'cd /opt/shoonya/backend && deploy/linode/compose.sh up -d --build'
 ```
 
 `up -d --build` rebuilds the image, re-runs `migrate`, and recreates only the containers whose image or
@@ -277,7 +280,7 @@ example `rclone sync` from a second systemd unit), with credentials kept on the 
 - **SMTP credentials**: edit `smtp.env`, then `deploy/linode/compose.sh up -d`.
 - **Admin password**: change it in the app, or rerun the `create_admin.py` step after editing the credentials
   file *and* resetting the user with `manage.py changepassword`.
-- **SSH key**: add the new key to `/home/shoonya/.ssh/authorized_keys`, verify a new session, then remove the old one.
+- **SSH key**: add the new key to `/home/<deploy-user>/.ssh/authorized_keys`, verify a new session, then remove the old one.
 
 Never paste secrets into commands that other users can see in `ps`, into the repository, or into chat.
 
@@ -286,13 +289,13 @@ Never paste secrets into commands that other users can see in `ps`, into the rep
 The admin is not on the public hostnames. From your own machine:
 
 ```
-SHOONYA_HOST=<server ip> SHOONYA_KEY=~/.ssh/shoonya_linode deploy/linode/admin-tunnel.sh
+SHOONYA_HOST=<server-ip> SHOONYA_USER=<deploy-user> SHOONYA_KEY=<ssh-key> deploy/linode/admin-tunnel.sh
 # then open http://localhost:8001/admin/ and sign in with a superuser; Ctrl-C closes the tunnel
 ```
 
 The script finds the `web` container's address on the server and forwards `localhost:8001` to it over SSH
 (`ssh -L`), so the admin never touches the internet. Without the script:
-`ssh -N -L 8001:<web container ip>:8000 shoonya@HOST`, where the address comes from
+`ssh -N -L 8001:<web container ip>:8000 <deploy-user>@<server-ip>`, where the address comes from
 `docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' shoonya-web-1`.
 For shell-level admin tasks use `deploy/linode/compose.sh exec web python manage.py shell`.
 
@@ -300,18 +303,35 @@ For shell-level admin tasks use `deploy/linode/compose.sh exec web python manage
 
 The authorization, tenancy, password-reset, throttling and export tests live in `backend/shoonya_backend/tests/`.
 They create users and wipe rate-limit keys, so they run **only** on the throwaway stack in `docker-compose-test.yml`
-(its own Postgres in tmpfs and Redis, no published ports, dummy credentials). **Never** run them with
-`docker-compose-linode.yml`, `compose.sh` or on the server: they would hit the live Postgres and Redis.
+(its own Postgres in tmpfs and Redis, no published ports, dummy credentials; it runs with `PROD_SECURITY=true` and
+`NUM_PROXIES=1` like the live server). **Never** run them with `docker-compose-linode.yml`, `compose.sh` or on the
+server: they would hit the live Postgres and Redis.
 
 ```
 docker compose -f docker-compose-test.yml run --rm web python manage.py test shoonya_backend --noinput
 docker compose -f docker-compose-test.yml down
 ```
 
-Run them before every deploy. What they guard: a sweep over every URL that fails if a route outside the short public
-list answers an anonymous request (catches the "decorator on a ViewSet method is ignored" mistake), a tenancy matrix
-(cross-organisation and same-organisation non-member access for every role), the role-escalation attempts from the
-security reviews, and the calls the annotation, review and super-check screens make.
+Run them before every deploy. What they guard:
+
+- `test_authorization`: an anonymous sweep over every URL; it fails if a route outside the short public list answers
+  an anonymous request (catches the "decorator on a ViewSet method is ignored" mistake).
+- `test_wave3_route_sweep`: the authenticated sweep. It walks every route, and for every route with an object id calls
+  it, as an annotator, a workspace manager, the owner and the Admin role of one organisation, with the id of an object
+  of another organisation written as `5`, `+5`, ` 5`, full-width digits, `05`, `5/`, `5.0` and `-5` (and, for projects,
+  tasks, annotations and predictions, as a colleague who is not a member). Every answer must be 401/403/404/405 with none
+  of the other organisation's data in the body, and the stored data must be unchanged. The build also fails when a
+  **new route** appears that the sweep cannot classify: a ViewSet that does not use `ScopedViewSetMixin`, one with ids but
+  no fixture in the test, or a plain view that is not listed (with a reason) in `NOT_ID_SCOPED`.
+- `test_wave3_mass_assignment`: every writable relationship and identity field named in the third review (annotation
+  task / author / type / parent, task project and people, project organisation / workspace / datasets, workspace
+  organisation, dataset organisation / users / items, people added to projects, workspaces and datasets).
+- `test_wave3_scope`: odd id forms on the routes the reviewer used, activity of other users, workspace-manager scope,
+  datasets and the `schedule_*` jobs, bookmarks, within-project checks, audio files, e-mail change limit.
+- `test_wave3_proxy`: login limits behind the proxy with `X-Forwarded-For` (a forged first entry does not reset the
+  budget, two clients behind one proxy address do not share one).
+- the wave 2 tests: tenancy matrix, role escalation, platform routes and the calls the annotation, review and
+  super-check screens make.
 
 ## Who may do what (permission model)
 
@@ -321,19 +341,35 @@ All rules live in `backend/shoonya_backend/scope.py`; views use it instead of re
   and cannot be created through the API.
 - **Organisation owner and the Admin role** act on everything in their own organisation only. Nobody can assign a role
   above their own; only a superuser can create an Admin; nobody edits someone ranked above them.
-- **Workspace managers** act on the workspaces they manage (and projects they are members of).
+- **Workspace managers** act on the workspaces they manage (and projects they are members of). They cannot read
+  reports, member lists or analytics of another workspace of the same organisation, and see activity only of people
+  who work in their workspaces.
 - **Annotators, reviewers and super checkers** see the projects they were added to and write only their own annotations
-  (and skip a task). They cannot edit or delete tasks, create projects or write predictions.
-- Objects of another organisation, or a project you are not part of, do not exist for you: those requests answer 404.
-- Tasks, annotations and predictions are scoped through their project (`get_queryset`), every `/projects/<id>/...`
-  route checks membership first (`ProjectViewSet.initial`), `/organizations/<id>/...` and `/workspaces/<id>/...` check
-  the organisation. New views are private by default (`DEFAULT_PERMISSION_CLASSES = IsAuthenticated`) and should use
-  `visible_*` / `require_*` from `scope.py`.
+  (and skip a task). They cannot edit or delete tasks, create projects or write predictions. They see the activity of
+  nobody but themselves.
+- **Every ViewSet uses `ScopedViewSetMixin`** (`scope.py`). Its URL id must be plain digits (`lookup_value_regex =
+  "[0-9]+"`, and the id is re-checked in `initial()`), and before any action runs the id is looked up in the objects
+  the caller may see (`scoped_objects()`: visible projects, tasks of those projects, the caller's own organisation,
+  workspaces and datasets of that organisation, people of that organisation). An id outside that set, or not written as
+  plain digits (`+5`, ` 5`, `５`, `5.0`), answers 404 whatever the action. `get_queryset()` is the same set. A ViewSet
+  that forgets `scoped_objects()` fails with an error, and the route sweep fails the build for one that does not use the
+  mixin at all. Exceptions with a reason: the invite code of the public sign-up call, the public login routes, and the
+  public task counter `/organizations/public/<id>/cumulative_tasks_count/` (any organisation id; for another
+  organisation only workspaces that opted in to public analytics are counted).
+- What the id check does **not** do: which *role* may use an action inside the organisation is still decided by the
+  decorators and checks of each action (owner-only actions answer 403 to a manager, and so on); body fields that name
+  other objects (`user_id`, `dataset_id`, `workspace_id`, `organization_id`, `ids`, ...) are checked one by one in the
+  views and serializers (people and datasets must belong to the object's own organisation), not by a general rule; the
+  Celery tasks that the web process queues trust the ids they were handed.
+- Writable fields: relationship and identity fields are read-only on update (`TaskUpdateSerializer`,
+  `AnnotationUpdateSerializer`, `PredictionUpdateSerializer`, `ProjectUpdateSerializer`, `WorkspaceUpdateSerializer`),
+  and on create the people, datasets and data items named must belong to the organisation of the object being created.
+- Tasks, annotations and predictions are scoped through their project; annotators patch only annotations they wrote.
 - Anonymous routes are only login, reset password and accepting an invite. The language list and the task counter
-  (`/organizations/public/<id>/cumulative_tasks_count/`) need a login; for another organisation the counter only counts
-  workspaces that opted in to public analytics.
+  (`/organizations/public/<id>/cumulative_tasks_count/`) need a login.
 - Celery control (`/tasks/get_celery_tasks`, `stopping_celery_tasks`, `resume_celery_task`, `delete_celery_task`) is
-  superuser only. Reports and bulk downloads always run as the logged-in user.
+  superuser only. Reports and bulk downloads always run as the logged-in user. Task audio (`/task/get_audio_file/`) is
+  off while no object storage is configured, and then only serves the audio of a task the caller can see.
 - Web requests run with a 60 s PostgreSQL `statement_timeout` (`DB_STATEMENT_TIMEOUT_MS`); Celery workers have none.
 - Users created through the Django admin or an import have `is_approved=False` (migration 0034) and cannot log in
   until an owner approves them (or you tick the box); superusers are exempt.
@@ -401,8 +437,8 @@ terminal, with a Gmail **App Password** (Google account, Security, 2-Step Verifi
 account password:
 
 ```
-ssh -t -i ~/.ssh/shoonya_linode shoonya@172.232.101.109 'nano /opt/shoonya/smtp.env'      # set SMTP_PASSWORD=<app password>, save
-ssh -i ~/.ssh/shoonya_linode shoonya@172.232.101.109 '/opt/shoonya/backend/deploy/linode/compose.sh up -d'
+ssh -t -i <ssh-key> <deploy-user>@<server-ip> 'nano /opt/shoonya/smtp.env'      # set SMTP_PASSWORD=<app password>, save
+ssh -i <ssh-key> <deploy-user>@<server-ip> '/opt/shoonya/backend/deploy/linode/compose.sh up -d'
 ```
 
 The second command recreates only the Django and Celery containers (they re-read the file). Keep the file at mode 600
