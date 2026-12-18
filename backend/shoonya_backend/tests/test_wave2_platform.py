@@ -85,24 +85,47 @@ class FunctionsEndpointsTests(TenantTestCase):
         self.assertIn(download.status_code, (401, 403))
 
     def test_reports_for_another_organisations_workspace_are_refused(self):
-        for user in (self.manager, self.owner, self.admin_a):
-            response = self.client_for(user).post(
+        """Complete bodies (the old test omitted `user_id` and was refused for that reason alone), with the
+        jobs mocked: nothing may be queued for a workspace of another organisation."""
+        with mock.patch("functions.views.schedule_mail_for_project_reports.delay") as report, mock.patch(
+            "functions.views.schedule_mail_to_download_all_projects.delay"
+        ) as download, mock.patch("functions.views.Lock") as lock:
+            lock.return_value.lockStatus.return_value = 0
+            for user in (self.manager, self.owner, self.admin_a):
+                response = self.client_for(user).post(
+                    "/functions/schedule_project_reports_email",
+                    {
+                        "workspace_id": self.ws_b.id,
+                        "annotation_statistics": True,
+                        "project_type": "SentenceSplitting",
+                        "language": "Bengali",
+                        "user_id": user.id,
+                    },
+                    format="json",
+                )
+                self.assertIn(response.status_code, (403, 404), user.email)
+                response = self.client_for(user).post(
+                    f"/functions/download_all_projects?workspace_id={self.ws_b.id}",
+                    {"user_id": user.id},
+                    format="json",
+                )
+                self.assertIn(response.status_code, (403, 404), user.email)
+            self.assertFalse(report.called)
+            self.assertFalse(download.called)
+            # positive control: the same complete body for the owner's own workspace is queued
+            response = self.client_for(self.owner).post(
                 "/functions/schedule_project_reports_email",
                 {
-                    "workspace_id": self.ws_b.id,
+                    "workspace_id": self.ws_a.id,
                     "annotation_statistics": True,
                     "project_type": "SentenceSplitting",
                     "language": "Bengali",
+                    "user_id": self.owner.id,
                 },
                 format="json",
             )
-            self.assertIn(response.status_code, (403, 404), user.email)
-            response = self.client_for(user).post(
-                f"/functions/download_all_projects?workspace_id={self.ws_b.id}",
-                {},
-                format="json",
-            )
-            self.assertIn(response.status_code, (403, 404), user.email)
+            self.assertEqual(response.status_code, 200, response.content)
+            self.assertTrue(report.called)
 
 
 class StatementTimeoutTests(TenantTestCase):
