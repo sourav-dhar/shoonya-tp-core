@@ -47,9 +47,15 @@ Internet --80/443--> Caddy (TLS, compression, security headers)
   per hour (`EMAIL_CHANGE_THROTTLE_MINUTE`, `EMAIL_CHANGE_THROTTLE_HOUR`), invitations (`invite_users`, `re_invite`,
   `request_user`; each call may name up to 200 addresses) 6 per minute and 40 per hour (`INVITE_THROTTLE_MINUTE`,
   `INVITE_THROTTLE_HOUR`). Over the limit the API answers
-  `429` with a `Retry-After` header. Override with `LOGIN_THROTTLE_MINUTE`, `LOGIN_THROTTLE_HOUR`,
+  `429` with a `Retry-After` header. Every other route is limited per logged-in account to 600 requests per minute
+  (`USER_THROTTLE_RATE`; a route that has its own throttles keeps those instead). A page of a list holds at most 200 rows
+  (`records`), and the bulk id lists and ranges are bounded (100,000 ids, a range of 1,000,000). Override with `LOGIN_THROTTLE_MINUTE`, `LOGIN_THROTTLE_HOUR`,
   `RESET_THROTTLE_MINUTE`, `RESET_THROTTLE_HOUR`, `SIGNUP_THROTTLE_MINUTE` in `.env.prod` (for example `30/min`
   when many annotators sign in from one office network).
+- Scheduled report mails (payment reports) re-check the recipient every time they run (active, owner/Admin of the
+  organisation or manager of the workspace) and delete the schedule otherwise; demoting or deactivating a person deletes
+  their schedules at once. CSV and TSV exports (dataset and project downloads, reports) write a text cell that starts
+  with `=`, `+`, `-` or `@` with a leading apostrophe so a spreadsheet does not run it as a formula.
 - Login and reset give no hints: unknown email and wrong password return the same message, and "forgot password"
   answers the same for every address (the mail only goes to real, active, approved accounts). Reset links are bound
   to the account, single use and valid for two hours. Accounts that are not approved (`is_approved`, set when an
@@ -68,9 +74,25 @@ Internet --80/443--> Caddy (TLS, compression, security headers)
 - Content-Security-Policy: the app host enforces `object-src 'none'; base-uri 'self'; frame-ancestors 'self';
   form-action 'self'` and sends the full policy as `Content-Security-Policy-Report-Only` (self-hosted scripts, Google
   Fonts, the API host and the third-party hosts listed below). The landing, sign-in, sign-up and forgot-password pages
-  produce no violations, but the annotation screens could not be exercised against real project data. Known gaps: the vendored Label Studio bundle uses `eval` / `new Function` (about 33 places), so enforcing will probably need `'unsafe-eval'` in `script-src`; `https://sosnm1.shakticloud.ai:9024` (task audio) is not in `connect-src`; there is no `report-uri`, so violations are visible only in the browser console. Open the
-  logged-in pages in a browser with the console open for a while, and when it stays clean change the header name in
-  `deploy/linode/Caddyfile` from `Content-Security-Policy-Report-Only` to `Content-Security-Policy`.
+  produce no violations; the annotation screens could not be exercised against real project data, so the
+  full policy is **not enforced yet** and the script-injection defence does not rest on it. What protects the
+  annotation screens today is server side: the label config of a project cannot be written through the API (see
+  "Label configs" below). What is still open and is a frontend task: the Conversation config generators paste
+  task values into `value="..."` unescaped, `JsonTable` renders dataset metadata as raw HTML, `image_url` is opened
+  without checking its scheme, and the batch-number parser in `AnnotationProject.jsx` uses `new Function`. A
+  headless-browser run of the shipped Label Studio 1.4.0 bundle with the report-only policy enforced
+  (`script-src 'self'`, no `'unsafe-inline'`, no `'unsafe-eval'`) blocked every payload tried and showed no eval
+  violations, so `'unsafe-eval'` is not expected to be needed; the OCR screens were not exercised in a browser. Enforcing
+  the policy (change the header name in `deploy/linode/Caddyfile` from `Content-Security-Policy-Report-Only` to
+  `Content-Security-Policy`) is a separate step after those frontend fixes are deployed. `https://sosnm1.shakticloud.ai:9024`
+  (task audio) is not in `connect-src`, and there is no `report-uri`, so violations are visible only in the browser console.
+- Label configs: `Project.label_config` is read-only in the API (create and update ignore a value from the request)
+  and the server sets it from the project type when the project is created (`projects/serializers.py`,
+  `projects/registry_helper.py`). The templates of the registry are checked when the server starts, and a stored value
+  is checked again before it is served; `HyperText`, `Style` (other than the one shipped font-size rule), `script`,
+  `iframe` and similar tags, event-handler attributes, `javascript:` and `url(` values and inline markup are refused
+  (`projects/label_config_policy.py`, `test_wave5_label_config`). A stored value that fails the check is replaced by
+  the template of its project type in what is served; rows already in the database are not rewritten.
 
 Server layout:
 
@@ -340,6 +362,10 @@ Run them before every deploy. What they guard:
   to the third organisation's rows or a new link to them, a 500 answer, or a route the sweep never reached.
 - `test_wave3_route_sweep` also lists every route that is not a ViewSet (all of `functions/*` one by one, no prefix
   exemption) and asserts the literal `[0-9]+` id pattern.
+- `test_wave5_downstream`, `test_wave5_members`, `test_wave5_member_privacy`, `test_wave5_label_config`,
+  `test_wave5_layers`, `test_wave5_availability`, `test_wave5_minor`: regression tests for the fifth review (finished
+  work and annotation delete, the `remove_*` ids, slim member records, the label config policy, one test per layer of the
+  unassign routes, scheduled report recipients, the throttle, page size and id range, and the Minor items).
 - `test_wave4_unassign`, `test_wave4_lookups`, `test_wave4_id_kinds`, `test_wave4_email_change`, `test_wave4_minor`:
   regression tests for the fourth review (unassign routes, the lookup whitelist, find-and-replace, update_email, and
   the smaller items: annotation reads, tokens that die with the password, bulk-delete limits, upload cap, invite
@@ -362,18 +388,27 @@ All rules live in `backend/shoonya_backend/scope.py`; views use it instead of re
   and cannot be created through the API.
 - **Organisation owner and the Admin role** act on everything in their own organisation only. Nobody can assign a role
   above their own; only a superuser can create an Admin; nobody edits someone ranked above them.
-- **Workspace managers** act on the workspaces they manage (and projects they are members of). They cannot read
+- **Workspace managers** act on the workspaces they manage (and see the projects they are members of). They cannot read
   reports, member lists or analytics of another workspace of the same organisation, and see activity only of people
-  who work in their workspaces.
+  who work in their workspaces. Removing a person from a workspace (`removemembers`) freezes them in the projects of
+  that workspace only, `export_project_tasks` and `change_task_language_field_to_project_target_language` need the
+  right to edit that project, a manager can start a project only from datasets shared with them, and the export results
+  of a project (`get_async_task_results`) are for the people who run it (`test_wave5_minor`).
 - **Annotators, reviewers and super checkers** see the projects they were added to. What the tests pin down for them:
   they write only their own annotations (an annotator patches only annotations they wrote); the only task update they
   can make is skipping a task, they cannot delete tasks, create projects or write predictions
   (`test_wave2_tenancy`); `GET /annotation/<id>/` returns their own annotation, and another person's only to the
   reviewers, super checkers and managers of that project (`test_wave4_minor`); the unassign routes act only on their
-  own work in that project and never delete a co-worker's annotation (`test_wave4_unassign`); analytics and recent
+  own work in that project, never on a co-worker's annotation (`test_wave4_unassign`), and a person gives back only
+  work they have not submitted (`unlabeled`, `draft`, `skipped`; `unreviewed` / `unvalidated` for reviewers and super
+  checkers) that nobody has built on and that is not past their stage: finished work is reset only by a project editor
+  (workspace manager of the project, owner, Admin), and an annotation that has a review under it cannot be deleted
+  through `DELETE /annotation/<id>/` by anybody (`test_wave5_downstream`); analytics and recent
   tasks of another user are refused (`test_wave3_scope`). Search and filter keys are limited to the fields of the data
   (`test_wave4_lookups`), so a search cannot be used to probe other tables. Reading what other members of the *same
-  project* do (task lists, the project's members) is allowed: they work on the same tasks.
+  project* do (task lists) is allowed: they work on the same tasks. Of the other members of a project they get only the
+  id, user name and first and last name (no e-mail, phone, pending e-mail, role or active flag); the people who run
+  the project get the full record (`test_wave5_member_privacy`).
 - **Every ViewSet uses `ScopedViewSetMixin`** (`scope.py`). Its URL id must be plain digits (`lookup_value_regex =
   "[0-9]+"`, and the id is re-checked in `initial()`), and before any action runs the id is looked up in the objects
   the caller may see (`scoped_objects()`: visible projects, tasks of those projects, the caller's own organisation,
@@ -385,9 +420,14 @@ All rules live in `backend/shoonya_backend/scope.py`; views use it instead of re
   organisation only workspaces that opted in to public analytics are counted).
 - What the id check does **not** do: which *role* may use an action inside the organisation is still decided by the
   decorators and checks of each action (owner-only actions answer 403 to a manager, and so on); body fields that name
-  other objects (`user_id`, `dataset_id`, `workspace_id`, `organization_id`, `ids`, ...) are checked one by one in the
-  views and serializers (people and datasets must belong to the object's own organisation), not by a general rule; the
-  Celery tasks that the web process queues trust the ids they were handed.
+  other objects (`user_id`, `dataset_id`, `workspace_id`, `organization_id`, `ids`, ...) are checked in each view and
+  serializer, not by one general rule (people and datasets must belong to the object's own organisation).
+  `remove_annotator`, `remove_reviewer`, `remove_superchecker` and `remove_frozen_user` resolve the ids through the
+  caller's organisation and the project's members of that role, and change nothing when one id does not resolve
+  (`test_wave5_members`). `test_wave4_body_sweep` is the safety net: it names ids of a third organisation, written as
+  integers, text, floats, dicts and mixed lists, in the body and query of every route and fails on any change to that
+  organisation, on its frozen users, notifications and reviewer / super check links, on a job queued with its ids and
+  on any 500 answer. The Celery tasks that the web process queues trust the ids they were handed.
 - Writable fields: relationship and identity fields are read-only on update (`TaskUpdateSerializer`,
   `AnnotationUpdateSerializer`, `PredictionUpdateSerializer`, `ProjectUpdateSerializer`, `WorkspaceUpdateSerializer`),
   and on create the people, datasets and data items named must belong to the organisation of the object being created.
@@ -398,6 +438,13 @@ All rules live in `backend/shoonya_backend/scope.py`; views use it instead of re
   superuser only. Reports and bulk downloads always run as the logged-in user. Task audio (`/task/get_audio_file/`) is
   off while no object storage is configured, and then only serves the audio of a task the caller can see.
 - Web requests run with a 60 s PostgreSQL `statement_timeout` (`DB_STATEMENT_TIMEOUT_MS`); Celery workers have none.
+- Task pulling takes a database lock per project and stage (`ProjectTaskRequestLock`, unique per project and stage, 5 s);
+  a request releases only its own lock.
+- Frontend changes the backend now expects (not done in this repository's wave): store the `access` / `refresh` tokens
+  returned by `PATCH /users/account/<id>/update_my_password/` and show "password changed" instead of landing on the
+  sign-in page; hide the e-mail and role columns of the project member tables for people who do not run the project
+  (they now get only id, user name and first and last name); escape task values in the Conversation config generators,
+  replace `JsonTable`, check `image_url`, and replace `new Function` before the CSP is enforced.
 - Users created through the Django admin or an import have `is_approved=False` (migration 0034) and cannot log in
   until an owner approves them (or you tick the box); superusers are exempt.
 
