@@ -1557,7 +1557,9 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
             else:
                 projects = projects.order_by(F("published_at").desc(nulls_last=True))
 
-            projects_json = ProjectSerializerOptimized(projects, many=True)
+            projects_json = ProjectSerializerOptimized(
+                projects, many=True, context={"request": request}
+            )
             return Response(projects_json.data, status=status.HTTP_200_OK)
         except Exception:
             return Response(
@@ -2372,7 +2374,9 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
         ret_status = 0
         try:
             project = Project.objects.get(pk=pk)
-            serializer = ProjectUsersSerializer(project, many=False)
+            serializer = ProjectUsersSerializer(
+                project, many=False, context={"request": request}
+            )
             ret_dict = serializer.data
             ret_status = status.HTTP_200_OK
         except Project.DoesNotExist:

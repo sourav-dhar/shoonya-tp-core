@@ -457,7 +457,9 @@ class WorkspaceCustomViewSet(WorkspaceScopeMixin, viewsets.ViewSet):
             projects = Project.objects.filter(workspace_id=workspace)
         if only_active == True:
             projects = projects.filter(is_archived=False)
-        serializer = ProjectSerializer(projects, many=True)
+        serializer = ProjectSerializer(
+            projects, many=True, context={"request": request}
+        )
         return Response(serializer.data, status=status.HTTP_200_OK)
 
     @action(

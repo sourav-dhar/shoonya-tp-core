@@ -2534,8 +2534,9 @@ class AnnotationViewSet(
         try:
             with transaction.atomic():
                 instance.delete()
-                task.task_status = previous_status
-                task.save()
+                # an UPDATE of the one column: ``task`` still holds the deleted annotation as
+                # ``correct_annotation`` and saving the whole row would write that stale id back
+                Task.objects.filter(pk=task.pk).update(task_status=previous_status)
         except ProtectedError:
             return Response(
                 {
