@@ -90,7 +90,7 @@ services:
     restart: unless-stopped
     mem_limit: 256m
     pids_limit: 100
-    command: ["redis-server", "--appendonly", "yes", "--save", "", "--maxmemory-policy", "noeviction"]
+    command: ["redis-server", "--appendonly", "yes", "--save", "", "--maxmemory", "200mb", "--maxmemory-policy", "noeviction"]
     volumes:
       - redisdata:/data
     healthcheck:
@@ -120,6 +120,10 @@ services:
     <<: *django
     mem_limit: 1536m
     pids_limit: 256
+    environment:
+      <<: *django-environment
+      # Cap any single SQL statement of a web request at 60 s (Celery workers are not capped).
+      DB_STATEMENT_TIMEOUT_MS: "60000"
     command: >
       gunicorn shoonya_backend.wsgi
       --bind 0.0.0.0:8000

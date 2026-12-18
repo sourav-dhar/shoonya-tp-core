@@ -457,7 +457,19 @@ class DataExport(object):
             download_resources=download_resources,
         )
         with get_temp_dir() as tmp_dir:
-            converter.convert(input_json, tmp_dir, output_format, is_dir=False)
+            try:
+                converter.convert(input_json, tmp_dir, output_format, is_dir=False)
+            finally:
+                # The intermediate JSON files are no longer needed once converted; deleting them keeps
+                # the (RAM backed) export directory from filling up.
+                for leftover in (
+                    input_json,
+                    os.path.join(EXPORT_DIR, name + "-info.json"),
+                ):
+                    try:
+                        os.remove(leftover)
+                    except OSError:
+                        pass
             files = get_all_files_from_dir(tmp_dir)
             # if only one file is exported - no need to create archive
             if len(os.listdir(tmp_dir)) == 1:

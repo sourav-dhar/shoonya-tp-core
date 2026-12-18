@@ -172,6 +172,15 @@ DATABASES = {
     }
 }
 
+# Abort any single SQL statement that runs longer than this many milliseconds. Set for the web
+# process only (not Celery, whose reports legitimately run long) so a crafted request cannot tie
+# up a database connection indefinitely.
+if os.getenv("DB_STATEMENT_TIMEOUT_MS"):
+    DATABASES["default"]["OPTIONS"] = {
+        "options": "-c statement_timeout=%d"
+        % int(os.environ["DB_STATEMENT_TIMEOUT_MS"])
+    }
+
 
 # Password validation
 # https://docs.djangoproject.com/en/4.0/ref/settings/#auth-password-validators
@@ -231,6 +240,7 @@ REST_FRAMEWORK = {
     # via invite, the language list and the public task counter). See shoonya_backend/access.py.
     "DEFAULT_PERMISSION_CLASSES": ("rest_framework.permissions.IsAuthenticated",),
     "DEFAULT_PAGINATION_CLASS": "shoonya_backend.pagination.CustomPagination",
+    "EXCEPTION_HANDLER": "shoonya_backend.exceptions.api_exception_handler",
 }
 
 if PROD_SECURITY:

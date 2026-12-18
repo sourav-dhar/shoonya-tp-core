@@ -58,8 +58,29 @@ class UsersPendingSerializer(serializers.ModelSerializer):
         return instance
 
 
+class SelfProfileUpdateSerializer(serializers.ModelSerializer):
+    """What a user may change about their own profile. Never role, is_active or organization."""
+
+    class Meta:
+        model = User
+        fields = [
+            "username",
+            "first_name",
+            "last_name",
+            "languages",
+            "availability_status",
+            "phone",
+            "enable_mail",
+            "participation_type",
+        ]
+
+
 class UserUpdateSerializer(serializers.ModelSerializer):
-    organization = OrganizationSerializer()
+    """Fields an organisation owner may change on someone else (views check who and for whom).
+    The organisation is read only: nobody moves users between organisations through the API.
+    """
+
+    organization = OrganizationSerializer(read_only=True)
 
     class Meta:
         model = User
@@ -77,7 +98,7 @@ class UserUpdateSerializer(serializers.ModelSerializer):
             "role",
             "is_active",
         ]
-        read_only_fields = ["email"]
+        read_only_fields = ["email", "organization"]
 
 
 class UserProfileSerializer(serializers.ModelSerializer):

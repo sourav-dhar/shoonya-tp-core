@@ -30,6 +30,16 @@ from django.core.paginator import Paginator
 from drf_yasg.utils import swagger_auto_schema
 from shoonya_backend.pagination import CustomPagination
 from projects.decorators import is_org_owner
+from shoonya_backend.scope import (
+    can_edit_project,
+    require_project_edit,
+    require_superuser,
+    visible_annotations,
+    visible_predictions,
+    visible_projects,
+    visible_tasks,
+)
+from rest_framework.exceptions import MethodNotAllowed, PermissionDenied
 from projects.utils import get_ocr_project_types
 from tasks.models import *
 from tasks.serializers import (
@@ -88,6 +98,32 @@ class TaskViewSet(viewsets.ModelViewSet, mixins.ListModelMixin):
     serializer_class = TaskSerializer
     permission_classes = [IsAuthenticated]
 
+    def get_queryset(self):
+        # Only tasks of projects the caller may see exist for them (404 otherwise).
+        return visible_tasks(self.request.user)
+
+    def create(self, request, *args, **kwargs):
+        """Tasks are created by project editors only, inside a project they may edit."""
+        from projects.models import Project
+
+        project = Project.objects.filter(pk=request.data.get("project_id")).first()
+        if project is None:
+            return Response(
+                {"message": "Project does not exist!"}, status=status.HTTP_404_NOT_FOUND
+            )
+        require_project_edit(request.user, project)
+        return super().create(request, *args, **kwargs)
+
+    def update(self, request, *args, **kwargs):
+        if not kwargs.get("partial"):
+            raise MethodNotAllowed("PUT")
+        return super().update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        task = self.get_object()
+        require_project_edit(request.user, task.project_id)
+        return super().destroy(request, *args, **kwargs)
+
     @swagger_auto_schema(
         method="post",
         request_body=openapi.Schema(
@@ -109,11 +145,17 @@ class TaskViewSet(viewsets.ModelViewSet, mixins.ListModelMixin):
         Assigns users with the given user IDs to the particular task.
         """
         task = self.get_object()
+        require_project_edit(request.user, task.project_id)
         user_ids = request.data.get("user_ids")
         annotators = []
         for u_id in user_ids:
             try:
-                annotators.append(User.objects.get(id=u_id))
+                # only people of the same organisation can be assigned
+                annotators.append(
+                    User.objects.get(
+                        id=u_id, organization_id=task.project_id.organization_id_id
+                    )
+                )
             except User.DoesNotExist:
                 return Response(
                     {"message": "User not found"}, status=status.HTTP_404_NOT_FOUND
@@ -190,7 +232,7 @@ class TaskViewSet(viewsets.ModelViewSet, mixins.ListModelMixin):
 
         if "project_id" in dict(request.query_params):
             proj_id = request.query_params["project_id"]
-            proj_objs = Project.objects.filter(id=proj_id)
+            proj_objs = visible_projects(request.user).filter(id=proj_id)
             if len(proj_objs) == 0:
                 return Response(
                     {"message": " this project not  exist"},
@@ -1049,6 +1091,14 @@ class TaskViewSet(viewsets.ModelViewSet, mixins.ListModelMixin):
             )
 
     def partial_update(self, request, pk=None):
+        task = self.get_object()
+        if not can_edit_project(request.user, task.project_id):
+            # Project members (annotators, reviewers, super checkers) may only skip a task:
+            # that is the one task update the annotation screens make.
+            if set(request.data.keys()) != {"task_status"} or (
+                request.data.get("task_status") != SKIPPED
+            ):
+                raise PermissionDenied("You may only skip a task.")
         task_response = super().partial_update(request)
         task_id = task_response.data["id"]
         task = Task.objects.get(pk=task_id)
@@ -1405,7 +1455,7 @@ class TaskViewSet(viewsets.ModelViewSet, mixins.ListModelMixin):
     )
     def find_and_replace_words_in_annotation(self, request, pk=None):
         try:
-            project = Project.objects.get(pk=pk)
+            project = visible_projects(request.user).get(pk=pk)
             task_status = request.data.get("task_status")
             project_tasks = Task.objects.filter(project_id=project).filter(
                 task_status=task_status
@@ -1476,8 +1526,8 @@ class TaskViewSet(viewsets.ModelViewSet, mixins.ListModelMixin):
             )
         if taskid:
             try:
-                task = Task.objects.filter(id=taskid)[0]
-            except ObjectDoesNotExist as e:
+                task = visible_tasks(request.user).filter(id=taskid)[0]
+            except (ObjectDoesNotExist, IndexError) as e:
                 return Response(
                     {"message": f"Task with id {taskid} does not exist: {e}"},
                     status=status.HTTP_400_BAD_REQUEST,
@@ -1568,7 +1618,22 @@ class AnnotationViewSet(
     serializer_class = AnnotationSerializer
     permission_classes = [IsAuthenticated]
 
+    def get_queryset(self):
+        # Only annotations of projects the caller may see exist for them (404 otherwise).
+        return visible_annotations(self.request.user)
+
+    def update(self, request, *args, **kwargs):
+        # PUT would skip the per-role checks in partial_update; the frontend only uses PATCH.
+        if not kwargs.get("partial"):
+            raise MethodNotAllowed("PUT")
+        return super().update(request, *args, **kwargs)
+
     def create(self, request):
+        task = visible_tasks(request.user).filter(pk=request.data.get("task")).first()
+        if task is None:
+            return Response(
+                {"message": "Task does not exist"}, status=status.HTTP_404_NOT_FOUND
+            )
         # TODO: Correction annotation to be filled by validator
         if "mode" in dict(request.data):
             if request.data["mode"] == "review":
@@ -1697,7 +1762,7 @@ class AnnotationViewSet(
 
     def partial_update(self, request, pk=None):
         try:
-            annotation_obj = Annotation.objects.get(id=pk)
+            annotation_obj = self.get_queryset().get(id=pk)
             task = annotation_obj.task
         except:
             final_result = {"message": "annotation object does not exist!"}
@@ -1756,7 +1821,8 @@ class AnnotationViewSet(
         is_acoustic_project_type = (
             True
             if annotation_obj.task.project_id.project_type
-            == "AcousticNormalisedTranscriptionEditing" or annotation_obj.task.project_id.project_type
+            == "AcousticNormalisedTranscriptionEditing"
+            or annotation_obj.task.project_id.project_type
             == "VerbatimTranscriptionCharacterTagging"
             else False
         )
@@ -2353,6 +2419,11 @@ class AnnotationViewSet(
 
     def destroy(self, request, pk=None):
         instance = self.get_object()
+        # Only the author, or an editor of the project, may delete an annotation.
+        if instance.completed_by_id != request.user.id and not can_edit_project(
+            request.user, instance.task.project_id
+        ):
+            raise PermissionDenied("You may only delete your own annotations.")
         annotation_id = instance.id
         annotation = Annotation.objects.get(pk=annotation_id)
         task = annotation.task
@@ -2514,7 +2585,24 @@ class PredictionViewSet(
     serializer_class = PredictionSerializer
     permission_classes = [IsAuthenticated]
 
+    def get_queryset(self):
+        return visible_predictions(self.request.user)
+
+    def update(self, request, *args, **kwargs):
+        if not kwargs.get("partial"):
+            raise MethodNotAllowed("PUT")
+        prediction = self.get_object()
+        require_project_edit(request.user, prediction.task.project_id)
+        return super().update(request, *args, **kwargs)
+
     def create(self, request):
+        # Predictions are machine output written by project editors; annotators never create them.
+        task = visible_tasks(request.user).filter(pk=request.data.get("task")).first()
+        if task is None:
+            return Response(
+                {"message": "Task does not exist"}, status=status.HTTP_404_NOT_FOUND
+            )
+        require_project_edit(request.user, task.project_id)
         prediction_response = super().create(request)
         return prediction_response
 
@@ -2700,6 +2788,7 @@ class SentenceOperationViewSet(viewsets.ViewSet):
 )
 @api_view(["GET"])
 def get_celery_tasks(request):
+    require_superuser(request.user)
     filters = request.GET
     filtered_tasks = query_flower(filters)
     for i in filtered_tasks:
@@ -2733,6 +2822,7 @@ def get_celery_tasks(request):
 
 @api_view(["GET"])
 def stopping_celery_tasks(req):
+    require_superuser(req.user)
     task_id = req.GET.get("task_id")
 
     if task_id is None:
@@ -2755,6 +2845,7 @@ def stopping_celery_tasks(req):
 
 @api_view(["GET"])
 def resume_celery_task(req):
+    require_superuser(req.user)
     task_id = req.GET.get("task_id")
 
     if task_id is None:
@@ -2774,6 +2865,7 @@ def resume_celery_task(req):
 
 @api_view(["GET"])
 def delete_celery_task(req):
+    require_superuser(req.user)
     task_id = req.GET.get("task_id")
 
     if task_id is None:
@@ -2784,6 +2876,9 @@ def delete_celery_task(req):
     if task is None:
         return JsonResponse({"message": "Task not found"}, status=404)
 
-    task.forget()
+    try:
+        task.forget()
+    except Exception:
+        return JsonResponse({"message": "Could not delete the task"}, status=400)
 
     return JsonResponse({"message": "Task deleted successfully"}, status=200)

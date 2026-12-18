@@ -1,7 +1,14 @@
 from cProfile import label
 from rest_framework import viewsets
 from rest_framework.response import Response
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.exceptions import NotFound
+from shoonya_backend.scope import (
+    MANAGER_ROLES,
+    require_org_manager,
+    same_organization,
+    visible_users,
+)
 from rest_framework.decorators import action
 from rest_framework import status
 from tasks.models import (
@@ -316,8 +323,31 @@ class OrganizationViewSet(viewsets.ModelViewSet):
     serializer_class = OrganizationSerializer
     permission_classes = (IsAuthenticated,)
 
-    @is_organization_owner
+    def get_queryset(self):
+        # Your own organisation only (a superuser sees all). Listing every organisation, with its
+        # creator's email, used to be open to every logged-in user.
+        user = self.request.user
+        if user.is_superuser:
+            return Organization.objects.all()
+        return Organization.objects.filter(pk=user.organization_id)
+
+    def initial(self, request, *args, **kwargs):
+        """Every /organizations/<id>/... route (reports, analytics, user lists) is limited to the
+        caller's own organisation."""
+        super().initial(request, *args, **kwargs)
+        pk = self.kwargs.get("pk")
+        if pk is not None and not same_organization(
+            request.user, int(pk) if str(pk).isascii() and str(pk).isdigit() else -1
+        ):
+            raise NotFound("Not found.")
+
     def create(self, request, pk=None, *args, **kwargs):
+        # Organisations are created by the platform operator, not through the API by owners.
+        if not request.user.is_superuser:
+            return Response(
+                {"message": "You do not have enough permissions to access this view!"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         return super().create(request, *args, **kwargs)
 
     @is_particular_organization_owner
@@ -344,7 +374,9 @@ class OrganizationViewSet(viewsets.ModelViewSet):
             return Response(
                 {"message": "Organization not found"}, status=status.HTTP_404_NOT_FOUND
             )
-        users = User.objects.filter(organization=organization)
+        # Owners, Admins and workspace managers need the member list; annotators do not.
+        require_org_manager(request.user, organization.pk)
+        users = visible_users(request.user).filter(organization=organization)
         serializer = UserFetchSerializer(users, many=True)
         return Response(serializer.data)
 
@@ -2687,7 +2719,6 @@ class OrganizationPublicViewSet(viewsets.GenericViewSet):
     email and update or delete the organisation. Only cumulative_tasks_count remains, anonymous GET.
     """
 
-    permission_classes = (AllowAny,)
     queryset = Organization.objects.all()
 
     @action(
@@ -2740,7 +2771,9 @@ class OrganizationPublicViewSet(viewsets.GenericViewSet):
             proj_objs = Project.objects.filter(
                 organization_id=pk, project_type=project_type
             )
-            if not request.user.is_authenticated:
+            # Members see their own organisation's full numbers; for any other organisation only the
+            # workspaces that opted in to public analytics are counted.
+            if not same_organization(request.user, organization.pk):
                 proj_objs = proj_objs.filter(workspace_id__public_analytics=True)
 
             languages = list(set([proj.tgt_language for proj in proj_objs]))

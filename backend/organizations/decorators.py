@@ -28,12 +28,11 @@ def is_particular_organization_owner(f):
     @wraps(f)
     def wrapper(self, request, pk=None, *args, **kwargs):
         if request.user.role == User.ORGANIZATION_OWNER or request.user.is_superuser:
-            if "organization" in request.data:
-                organization = Organization.objects.filter(
-                    pk=request.data["organization"]
-                ).first()
-            else:
-                organization = Organization.objects.filter(pk=pk).first()
+            # The organisation is the one in the URL. A body field must never override it.
+            organization = Organization.objects.filter(pk=pk).first()
+            if organization and "organization" in request.data:
+                if str(request.data["organization"]) != str(organization.pk):
+                    return Response(PERMISSION_ERROR, status=403)
 
             if not organization:
                 return Response(NO_ORGANIZATION_FOUND, status=404)

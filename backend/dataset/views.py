@@ -1200,6 +1200,15 @@ class DatasetItemsViewSet(viewsets.ModelViewSet):
         DatasetInstancePermission,
     )
 
+    def get_queryset(self):
+        # Items of datasets of the caller's own organisation only.
+        user = self.request.user
+        if user.is_superuser:
+            return DatasetBase.objects.all()
+        return DatasetBase.objects.filter(
+            instance_id__organisation_id=user.organization_id
+        )
+
     @is_organization_owner
     def list(self, request):
         dataset_instances = DatasetInstance.objects.filter(

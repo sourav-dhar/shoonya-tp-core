@@ -1,7 +1,8 @@
 from rest_framework import viewsets, status
 from rest_framework.response import Response
-from rest_framework.decorators import action, permission_classes
+from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
+from shoonya_backend.scope import WorkspaceOrgGuardMixin
 from projects.serializers import ProjectSerializer
 from drf_yasg.utils import swagger_auto_schema
 from drf_yasg import openapi
@@ -122,7 +123,7 @@ def get_annotated_tasks_project_analytics(proj_id, status_list, start_date, end_
     return annotated_labeled_tasks
 
 
-class WorkspaceViewSet(viewsets.ModelViewSet):
+class WorkspaceViewSet(WorkspaceOrgGuardMixin, viewsets.ModelViewSet):
     queryset = Workspace.objects.all()
     serializer_class = WorkspaceSerializer
     permission_classes = (IsAuthenticated,)
@@ -200,7 +201,7 @@ class WorkspaceViewSet(viewsets.ModelViewSet):
         )
 
 
-class WorkspaceCustomViewSet(viewsets.ViewSet):
+class WorkspaceCustomViewSet(WorkspaceOrgGuardMixin, viewsets.ViewSet):
     permission_classes = (IsAuthenticated,)
 
     @swagger_auto_schema(responses={200: UserProfileSerializer})
@@ -3256,7 +3257,7 @@ class WorkspaceCustomViewSet(viewsets.ViewSet):
         )
 
 
-class WorkspaceusersViewSet(viewsets.ViewSet):
+class WorkspaceusersViewSet(WorkspaceOrgGuardMixin, viewsets.ViewSet):
     permission_classes = (IsAuthenticated,)
 
     @swagger_auto_schema(

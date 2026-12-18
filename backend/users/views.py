@@ -19,7 +19,15 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import connections
 import threading
 from shoonya_backend.access import ActionAccessMixin
+from shoonya_backend.scope import (
+    max_assignable_role,
+    require_org_owner,
+    same_organization,
+    visible_users,
+)
 from shoonya_backend.throttling import (
+    PasswordChangeHourThrottle,
+    PasswordChangeMinuteThrottle,
     LoginHourThrottle,
     LoginMinuteThrottle,
     PasswordResetHourThrottle,
@@ -34,6 +42,7 @@ from .serializers import (
     UserSignUpSerializer,
     UsersPendingSerializer,
     UserUpdateSerializer,
+    SelfProfileUpdateSerializer,
     LanguageSerializer,
     ChangePasswordSerializer,
     ChangePasswordWithoutOldPassword,
@@ -98,18 +107,21 @@ def _clean_role(value, max_role):
 
 def _caller_may_manage(request, org):
     """Superusers manage any organisation; everyone else only their own."""
-    return request.user.is_superuser or request.user.organization_id == org.id
+    return same_organization(request.user, org.id)
 
 
 def _max_assignable_role(user):
-    """Nobody can hand out a role above their own; only superusers can create admins."""
-    if user.is_superuser:
-        return User.ADMIN
-    return min(user.role, User.ORGANIZATION_OWNER)
+    return max_assignable_role(user)
 
 
-FORBIDDEN_ROLE = {"message": "You cannot assign that role."}
 FORBIDDEN_ORG = {"message": "You do not belong to this organization!"}
+FORBIDDEN_ROLE = {"message": "You cannot assign that role."}
+
+
+def _is_ascii_id(value):
+    """Positive integer written with plain ASCII digits (str.isdigit also accepts things like '2')."""
+    text = str(value)
+    return text.isascii() and text.isdigit() and len(text) < 19
 
 
 class InviteViewSet(ActionAccessMixin, viewsets.ViewSet):
@@ -149,11 +161,20 @@ class InviteViewSet(ActionAccessMixin, viewsets.ViewSet):
         valid_user_emails = []
         invalid_emails = []
         existing_emails_set = set(Invite.objects.values_list("user__email", flat=True))
+        own_invites = set(
+            Invite.objects.filter(user__organization_id=org.id).values_list(
+                "user__email", flat=True
+            )
+        )
         for email in distinct_emails:
             # Checking if the email is in valid format.
             if re.fullmatch(regex, email):
                 if email in existing_emails_set:
-                    already_existing_emails.append(email)
+                    if email in own_invites:
+                        already_existing_emails.append(email)
+                    else:
+                        # Belongs to another organisation: look like any other unusable address.
+                        invalid_emails.append(email)
                     continue
                 try:
                     user = User(
@@ -228,7 +249,11 @@ class InviteViewSet(ActionAccessMixin, viewsets.ViewSet):
         """
         all_emails = request.data.get("emails")
         distinct_emails = list(set(all_emails))
-        existing_emails_set = set(Invite.objects.values_list("user__email", flat=True))
+        # Only invites of the caller's own organisation exist for them.
+        invites = Invite.objects.all()
+        if not request.user.is_superuser:
+            invites = invites.filter(user__organization_id=request.user.organization_id)
+        existing_emails_set = set(invites.values_list("user__email", flat=True))
         # absent_users- for those who have never been invited
         # present_users- for those who have been invited earlier
         (
@@ -381,14 +406,14 @@ class InviteViewSet(ActionAccessMixin, viewsets.ViewSet):
         """
         try:
             user_id = request.query_params.get("userId", None)
-            user = User.objects.get(id=user_id)
+            user = visible_users(request.user).get(id=user_id)
 
             if user.is_approved == True:
                 return Response(
                     {"message": "User is already approved"},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-        except User.DoesNotExist:
+        except (User.DoesNotExist, ValueError):
             return Response(
                 {"message": "User not found"}, status=status.HTTP_404_NOT_FOUND
             )
@@ -405,7 +430,7 @@ class InviteViewSet(ActionAccessMixin, viewsets.ViewSet):
         """
         try:
             user_id = request.query_params.get("userId", None)
-            user = User.objects.get(id=user_id)
+            user = visible_users(request.user).get(id=user_id)
             organisation_id = user.organization_id
 
             try:
@@ -432,7 +457,7 @@ class InviteViewSet(ActionAccessMixin, viewsets.ViewSet):
                     {"message": f"Error in sending invite: {str(e)}"},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-        except User.DoesNotExist:
+        except (User.DoesNotExist, ValueError):
             return Response(
                 {"message": "User not found"}, status=status.HTTP_404_NOT_FOUND
             )
@@ -475,12 +500,20 @@ class InviteViewSet(ActionAccessMixin, viewsets.ViewSet):
         valid_user_emails = []
         invalid_emails = []
         existing_emails_set = set(Invite.objects.values_list("user__email", flat=True))
+        own_invites = set(
+            Invite.objects.filter(user__organization_id=org.id).values_list(
+                "user__email", flat=True
+            )
+        )
 
         for email in distinct_emails:
             # Checking if the email is in valid format.
             if re.fullmatch(regex, email):
                 if email in existing_emails_set:
-                    already_existing_emails.append(email)
+                    if email in own_invites:
+                        already_existing_emails.append(email)
+                    else:
+                        invalid_emails.append(email)
                     continue
                 try:
                     user = User(
@@ -670,7 +703,7 @@ class AuthViewSet(ActionAccessMixin, viewsets.ViewSet):
             return Response(RESET_REQUESTED, status=status.HTTP_200_OK)
 
         uid = request.data.get("uid")
-        user = User.objects.filter(pk=int(uid)).first() if str(uid).isdigit() else None
+        user = User.objects.filter(pk=int(uid)).first() if _is_ascii_id(uid) else None
         # The token must have been issued for this very account and not be used or expired yet.
         if (
             user is None
@@ -698,19 +731,20 @@ class AuthViewSet(ActionAccessMixin, viewsets.ViewSet):
 class UserViewSet(viewsets.ViewSet):
     permission_classes = (IsAuthenticated,)
 
-    @swagger_auto_schema(request_body=UserUpdateSerializer)
+    @swagger_auto_schema(request_body=SelfProfileUpdateSerializer)
     @action(detail=False, methods=["patch"], url_path="update", url_name="edit_profile")
     def edit_profile(self, request):
         """
-        Updating user profile.
+        Updating user profile (never the role, active flag or organisation).
         """
         user = request.user
-        serialized = UserUpdateSerializer(user, request.data, partial=True)
+        serialized = SelfProfileUpdateSerializer(user, request.data, partial=True)
         if serialized.is_valid():
             serialized.save()
             return Response(
                 {"message": "User profile edited"}, status=status.HTTP_200_OK
             )
+        return Response(serialized.errors, status=status.HTTP_400_BAD_REQUEST)
 
     @swagger_auto_schema(responses={200: UserProfileSerializer})
     @action(detail=False, methods=["get"], url_path="me/fetch")
@@ -733,7 +767,7 @@ class UserViewSet(viewsets.ViewSet):
             return Response(
                 {"message": "User not found"}, status=status.HTTP_404_NOT_FOUND
             )
-        if user.organization_id is not request.user.organization_id:
+        if not same_organization(request.user, user.organization_id):
             return Response(
                 {"message": "Not Authorized"}, status=status.HTTP_403_FORBIDDEN
             )
@@ -922,8 +956,11 @@ class UserViewSet(viewsets.ViewSet):
     @swagger_auto_schema(responses={200: UserProfileSerializer, 403: "Not Authorized"})
     @action(detail=False, methods=["get"], url_path="user_details")
     def user_details(self, request):
-        if request.user.role in [User.ADMIN, User.ORGANIZATION_OWNER]:
-            user_details = User.objects.all()
+        if request.user.is_superuser or request.user.role in [
+            User.ADMIN,
+            User.ORGANIZATION_OWNER,
+        ]:
+            user_details = visible_users(request.user)
             serializer = UserProfileSerializer(user_details, many=True)
             return Response(serializer.data, status=status.HTTP_200_OK)
         else:
@@ -936,6 +973,10 @@ class UserViewSet(viewsets.ViewSet):
     )
     @action(detail=True, methods=["post"], url_path="edit_user_profile_image")
     def user_profile_image_update(self, request, pk=None):
+        if str(pk) != str(request.user.id) and not request.user.is_superuser:
+            return Response(
+                {"message": "Not Authorized"}, status=status.HTTP_403_FORBIDDEN
+            )
         try:
             user = User.objects.filter(id=pk)
             if len(user) == 0:
@@ -976,15 +1017,41 @@ class UserViewSet(viewsets.ViewSet):
     @swagger_auto_schema(request_body=UserUpdateSerializer)
     @action(detail=True, methods=["patch"], url_path="edit_user_details")
     def user_details_update(self, request, pk=None):
-        if request.user.role not in [User.ADMIN, User.ORGANIZATION_OWNER]:
+        caller = request.user
+        if not (
+            caller.is_superuser or caller.role in [User.ADMIN, User.ORGANIZATION_OWNER]
+        ):
             return Response(
                 {"message": "Not Authorized"}, status=status.HTTP_403_FORBIDDEN
             )
-        user = User.objects.get(id=pk)
+        # Only users of the caller's own organisation exist for them (superusers see everyone).
+        user = visible_users(caller).filter(pk=pk).first() if _is_ascii_id(pk) else None
+        if user is None:
+            return Response(
+                {"message": "User not found"}, status=status.HTTP_404_NOT_FOUND
+            )
+        # Nobody edits a superuser or someone ranked above themselves, and nobody hands out a role above
+        # their own: only a superuser can create Admins. is_superuser is never derived from a role.
+        cap = max_assignable_role(caller)
+        if not caller.is_superuser and (user.is_superuser or user.role > cap):
+            return Response(
+                {"message": "Not Authorized"}, status=status.HTTP_403_FORBIDDEN
+            )
+        try:
+            requested_role = int(request.data.get("role", user.role))
+        except (TypeError, ValueError):
+            return Response(
+                {"message": "Invalid role"}, status=status.HTTP_400_BAD_REQUEST
+            )
+        if requested_role not in dict(User.ROLE_CHOICES) or requested_role > cap:
+            return Response(
+                {"message": "You cannot assign that role."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         serializer = UserUpdateSerializer(user, request.data, partial=True)
 
         existing_is_active = user.is_active
-        is_active_payload = request.data.get("is_active", None)
+        is_active_payload = request.data.get("is_active", existing_is_active)
 
         if existing_is_active == is_active_payload:
             pass
@@ -1033,8 +1100,8 @@ class UserViewSet(viewsets.ViewSet):
                         request=request, pk=workspace.pk
                     )
 
-        if request.data["role"] != user.role:
-            new_role = int(request.data["role"])
+        if requested_role != user.role:
+            new_role = requested_role
             old_role = int(user.role)
 
             if get_role_name(old_role) == "Workspace Manager" and get_role_name(
@@ -1050,14 +1117,6 @@ class UserViewSet(viewsets.ViewSet):
                     if user not in workspace.members.all():
                         workspace.members.add(user)
                         workspace.save()
-
-            elif get_role_name(new_role) == "Admin":
-                user.is_superuser = True
-                user.save()
-
-            elif get_role_name(old_role) == "Admin":
-                user.is_superuser = False
-                user.save()
 
         if serializer.is_valid():
             serializer.save()
@@ -1075,18 +1134,18 @@ class UserViewSet(viewsets.ViewSet):
         methods=["patch"],
         url_path="update_my_password",
         url_name="update_my_password",
+        throttle_classes=[PasswordChangeMinuteThrottle, PasswordChangeHourThrottle],
     )
     def update_password(self, request, pk=None, *args, **kwargs):
         """
-        Update user password
+        Update the logged-in user's own password (the old password is required).
         """
-
-        try:
-            user = User.objects.get(pk=pk)
-        except User.DoesNotExist:
+        if str(pk) != str(request.user.id):
             return Response(
-                {"message": "User not found"}, status=status.HTTP_404_NOT_FOUND
+                {"message": "You can only change your own password."},
+                status=status.HTTP_403_FORBIDDEN,
             )
+        user = request.user
 
         serializer = ChangePasswordSerializer(user, request.data)
         serializer.is_valid(raise_exception=True)
@@ -1832,10 +1891,9 @@ class AnalyticsViewSet(viewsets.ViewSet):
         return Response(result, status=status.HTTP_200_OK)
 
 
-class LanguageViewSet(ActionAccessMixin, viewsets.ViewSet):
+class LanguageViewSet(viewsets.ViewSet):
+    # Only logged-in pages (profile, progress) list languages; the sign-up page does not.
     permission_classes = (IsAuthenticated,)
-    # The sign-up page lists languages before anyone is logged in.
-    public_actions = ("fetch_language",)
 
     @swagger_auto_schema(responses={200: LanguageSerializer})
     @action(detail=False, methods=["get"], url_path="fetch")

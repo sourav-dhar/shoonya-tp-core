@@ -73,7 +73,10 @@ from .tasks import (
     filter_data_items,
 )
 
+from shoonya_backend.scope import require_project_view, same_organization
+from workspaces.models import Workspace
 from .decorators import (
+    PERMISSION_ERROR,
     is_organization_owner_or_workspace_manager,
     is_project_editor,
     project_is_archived,
@@ -285,7 +288,7 @@ def get_review_reports(proj_id, userid, start_date, end_date):
             except:
                 pass
     elif (
-        proj_type == "OCRTranscriptionEditing" 
+        proj_type == "OCRTranscriptionEditing"
         or proj_type == "OCRSegmentCategorizationEditing"
     ):
         for anno in total_rev_annos_accepted:
@@ -861,8 +864,8 @@ def convert_prediction_json_to_annotation_result(pk, proj_type):
     result = []
     if (
         proj_type == "AudioTranscriptionEditing"
-        or proj_type == "AcousticNormalisedTranscriptionEditing" or 
-        proj_type == "VerbatimTranscriptionCharacterTagging"
+        or proj_type == "AcousticNormalisedTranscriptionEditing"
+        or proj_type == "VerbatimTranscriptionCharacterTagging"
     ):
         data_item = SpeechConversation.objects.get(pk=pk)
         prediction_json = (
@@ -888,7 +891,10 @@ def convert_prediction_json_to_annotation_result(pk, proj_type):
                 "from_name": "transcribed_json",
                 "original_length": audio_duration,
             }
-            if proj_type == "AcousticNormalisedTranscriptionEditing" or proj_type == "VerbatimTranscriptionCharacterTagging":
+            if (
+                proj_type == "AcousticNormalisedTranscriptionEditing"
+                or proj_type == "VerbatimTranscriptionCharacterTagging"
+            ):
                 text_dict["from_name"] = "verbatim_transcribed_json"
             id = f"shoonya_{idx}s{generate_random_string(13 - len(str(idx)))}"
             label_dict["id"] = id
@@ -1193,6 +1199,17 @@ class ProjectViewSet(viewsets.ModelViewSet):
     serializer_class = ProjectSerializer
     permission_classes = (IsAuthenticated,)
 
+    def initial(self, request, *args, **kwargs):
+        """Every /projects/<id>/... route (about 60 actions) is first checked against project membership:
+        a project of another organisation, or one the caller is not part of, does not exist for them.
+        The per-action role decorators then decide what a member may do."""
+        super().initial(request, *args, **kwargs)
+        pk = self.kwargs.get("pk")
+        if pk is not None and str(pk).isascii() and str(pk).isdigit():
+            project = Project.objects.filter(pk=int(pk)).first()
+            if project is not None:
+                require_project_view(request.user, project)
+
     def retrieve(self, request, pk, *args, **kwargs):
         """
         Retrieves a project given its ID
@@ -1266,7 +1283,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
             # projects = self.queryset.filter(annotators=request.user)
             if request.user.is_superuser:
                 projects = self.queryset
-            elif request.user.role == User.ORGANIZATION_OWNER:
+            elif request.user.role in (User.ORGANIZATION_OWNER, User.ADMIN):
                 projects = self.queryset.filter(
                     organization_id=request.user.organization
                 )
@@ -2117,6 +2134,33 @@ class ProjectViewSet(viewsets.ModelViewSet):
 
         Authenticated only for organization owner or workspace manager
         """
+        # Only owners and workspace managers create projects, in their own organisation and, for a
+        # manager, in a workspace they manage.
+        user = request.user
+        if not (
+            user.is_superuser
+            or user.role
+            in (User.ORGANIZATION_OWNER, User.ADMIN, User.WORKSPACE_MANAGER)
+        ):
+            return Response(PERMISSION_ERROR, status=status.HTTP_403_FORBIDDEN)
+        if not same_organization(user, request.data.get("organization_id")):
+            return Response(PERMISSION_ERROR, status=status.HTTP_403_FORBIDDEN)
+        workspace = Workspace.objects.filter(
+            pk=request.data.get("workspace_id")
+        ).first()
+        if workspace is None or str(workspace.organization_id) != str(
+            request.data.get("organization_id")
+        ):
+            return Response(
+                {"message": "Workspace not found in this organisation"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        if (
+            user.role == User.WORKSPACE_MANAGER
+            and not user.is_superuser
+            and not workspace.managers.filter(pk=user.pk).exists()
+        ):
+            return Response(PERMISSION_ERROR, status=status.HTTP_403_FORBIDDEN)
         # Read project details from api request
         project_type = request.data.get("project_type")
         project_mode = request.data.get("project_mode")
@@ -2160,7 +2204,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
             if proj.project_type in [
                 "AcousticNormalisedTranscriptionEditing",
                 "StandardizedTranscriptionEditing",
-                "VerbatimTranscriptionCharacterTagging"
+                "VerbatimTranscriptionCharacterTagging",
             ]:
                 if proj.metadata_json == None:
                     proj.metadata_json = {}

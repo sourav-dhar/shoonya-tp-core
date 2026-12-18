@@ -42,4 +42,5 @@ class JsonExportTests(SimpleTestCase):
             data = json.loads(stream.read())
             self.assertEqual(data[0]["data"]["text"], "namaste")
             self.assertTrue(filename.endswith(".json"))
-            self.assertEqual(len(os.listdir(target)), 2)  # result file and info file
+            # the intermediate result and info files are cleaned up after conversion
+            self.assertEqual(os.listdir(target), [])

@@ -37,8 +37,7 @@ Internet --80/443--> Caddy (TLS, compression, security headers)
 - **Every API route requires a login by default** (`DEFAULT_PERMISSION_CLASSES = IsAuthenticated`). The only
   anonymous routes are the ones the frontend needs before login: `POST /users/auth/jwt/create` (login),
   `POST /users/auth/reset_password` (forgot and reset password), `PATCH /users/invite/<code>/accept/` (sign-up from an
-  invite), `GET /users/languages/fetch/` and `GET /organizations/public/<id>/cumulative_tasks_count/`. A new view is
-  therefore private unless it opts out in `shoonya_backend/access.py` style. Never rely on a `@permission_classes`
+  invite). A new view is therefore private unless it opts out in `shoonya_backend/access.py` style. Never rely on a `@permission_classes`
   decorator on a ViewSet method: DRF ignores it. `python manage.py test shoonya_backend` (see "Tests") fails if any
   other route answers an anonymous request.
 - Rate limits (per client IP, counted in Redis so all workers share them): login 10 per minute and 100 per hour,
@@ -62,7 +61,7 @@ Internet --80/443--> Caddy (TLS, compression, security headers)
 - Content-Security-Policy: the app host enforces `object-src 'none'; base-uri 'self'; frame-ancestors 'self';
   form-action 'self'` and sends the full policy as `Content-Security-Policy-Report-Only` (self-hosted scripts, Google
   Fonts, the API host and the third-party hosts listed below). The landing, sign-in, sign-up and forgot-password pages
-  produce no violations, but the annotation screens could not be exercised against real project data. Open the
+  produce no violations, but the annotation screens could not be exercised against real project data. Known gaps: the vendored Label Studio bundle uses `eval` / `new Function` (about 33 places), so enforcing will probably need `'unsafe-eval'` in `script-src`; `https://sosnm1.shakticloud.ai:9024` (task audio) is not in `connect-src`; there is no `report-uri`, so violations are visible only in the browser console. Open the
   logged-in pages in a browser with the console open for a while, and when it stays clean change the header name in
   `deploy/linode/Caddyfile` from `Content-Security-Policy-Report-Only` to `Content-Security-Policy`.
 
@@ -299,35 +298,64 @@ For shell-level admin tasks use `deploy/linode/compose.sh exec web python manage
 
 ## Tests
 
-The authorization, password-reset, throttling and export tests live in `backend/shoonya_backend/tests/`. They need
-Postgres (ArrayField), so run them against a throwaway database, never the live one. With Docker, build the image,
-start a scratch Postgres and Redis and run:
+The authorization, tenancy, password-reset, throttling and export tests live in `backend/shoonya_backend/tests/`.
+They create users and wipe rate-limit keys, so they run **only** on the throwaway stack in `docker-compose-test.yml`
+(its own Postgres in tmpfs and Redis, no published ports, dummy credentials). **Never** run them with
+`docker-compose-linode.yml`, `compose.sh` or on the server: they would hit the live Postgres and Redis.
 
 ```
-docker compose run --rm web python manage.py test shoonya_backend --noinput
+docker compose -f docker-compose-test.yml run --rm web python manage.py test shoonya_backend --noinput
+docker compose -f docker-compose-test.yml down
 ```
 
-(A minimal compose file for this is a `postgres:11` with `tmpfs` data, a `redis` and the `backend/Dockerfile` image
-with `backend/` bind-mounted; set `ENV=prod`, `SECRET_KEY`, `DB_*`, `REDIS_HOST` and `NLTK_DATA`.) Run them before
-every deploy. The sweep test walks every URL of the project and fails if a route outside the public list answers an
-anonymous request, which is what catches the "decorator on a ViewSet method is ignored" mistake.
+Run them before every deploy. What they guard: a sweep over every URL that fails if a route outside the short public
+list answers an anonymous request (catches the "decorator on a ViewSet method is ignored" mistake), a tenancy matrix
+(cross-organisation and same-organisation non-member access for every role), the role-escalation attempts from the
+security reviews, and the calls the annotation, review and super-check screens make.
 
-## Third-party calls that leave the server (owner decision pending)
+## Who may do what (permission model)
 
-Nothing below was changed. Annotator text can reach servers run by AI4Bharat, so decide whether that is acceptable
-for your data before real annotators work with sensitive text.
+All rules live in `backend/shoonya_backend/scope.py`; views use it instead of re-implementing checks.
 
-| Call | Made by | What it sends |
+- A **superuser** (Django `is_superuser`) is the platform operator and sees everything. It is never derived from a role
+  and cannot be created through the API.
+- **Organisation owner and the Admin role** act on everything in their own organisation only. Nobody can assign a role
+  above their own; only a superuser can create an Admin; nobody edits someone ranked above them.
+- **Workspace managers** act on the workspaces they manage (and projects they are members of).
+- **Annotators, reviewers and super checkers** see the projects they were added to and write only their own annotations
+  (and skip a task). They cannot edit or delete tasks, create projects or write predictions.
+- Objects of another organisation, or a project you are not part of, do not exist for you: those requests answer 404.
+- Tasks, annotations and predictions are scoped through their project (`get_queryset`), every `/projects/<id>/...`
+  route checks membership first (`ProjectViewSet.initial`), `/organizations/<id>/...` and `/workspaces/<id>/...` check
+  the organisation. New views are private by default (`DEFAULT_PERMISSION_CLASSES = IsAuthenticated`) and should use
+  `visible_*` / `require_*` from `scope.py`.
+- Anonymous routes are only login, reset password and accepting an invite. The language list and the task counter
+  (`/organizations/public/<id>/cumulative_tasks_count/`) need a login; for another organisation the counter only counts
+  workspaces that opted in to public analytics.
+- Celery control (`/tasks/get_celery_tasks`, `stopping_celery_tasks`, `resume_celery_task`, `delete_celery_task`) is
+  superuser only. Reports and bulk downloads always run as the logged-in user.
+- Web requests run with a 60 s PostgreSQL `statement_timeout` (`DB_STATEMENT_TIMEOUT_MS`); Celery workers have none.
+- Users created through the Django admin or an import have `is_approved=False` (migration 0034) and cannot log in
+  until an owner approves them (or you tick the box); superusers are exempt.
+
+## What still leaves the server (owner decision: middle path)
+
+Decision: keep the transliteration suggestion lookups to AI4Bharat, switch off the calls that send usage logs or
+typed text to AI4Bharat's own backend. This is done in the frontend (`privacyGuard.js`, PR `privacy/no-ai4bharat-logging`
+in the frontend repository); the details are in that repository's `FORK_NOTES.md`.
+
+| Call | Status | What it sends |
 |---|---|---|
-| `POST https://backend.shoonya.ai4bharat.org/logs/transliteration_selection/` | the bundled `@ai4bharat/indic-transliterate` library, in the browser, whenever a user picks a transliteration suggestion | a JSON log of the typing session: the language, the typed (romanised) word, the suggestions and the selected one, steps and a random session id (the call is hard-coded in the library, not our API) |
-| `GET/POST https://xlit-api.ai4bharat.org/tl/` and `/languages` | the same library, when no `customApiURL` is given | the word being transliterated and the language. The app passes `customApiURL=<our API>/tasks/xlit-api/generic/transliteration/` in most places, but our backend has no such route, so it needs checking which screens still fall back to the AI4Bharat host |
-| `https://glossary-api.ai4bharat.org/glossary-explorer/...` | the glossary screens (`src/redux/actions/api/Glossary/*`) | glossary phrases, domains, suggested edits, votes and the sentences searched for (I did not verify whether an auth header is attached; check `src/redux/actions/api/Glossary/*`) |
-| Google Fonts (`fonts.googleapis.com`, `fonts.gstatic.com`) | the vendored Label Studio build and the transliteration library | the visitor's IP address and browser, no annotation data |
-| Task media on `*.e2enetworks.net` and `sosnm1.shakticloud.ai` | the browser, when a project's audio files are hosted there | nothing from our data; it downloads the task's audio |
+| `POST https://backend.shoonya.ai4bharat.org/logs/transliteration_selection/` (made by the bundled `@ai4bharat/indic-transliterate` library) | **blocked in the frontend** | would have sent the whole text of the input box, the language and the selection steps |
+| Glossary writes `.../glossary-explorer/.../glossary/create` and `.../suggest` on `glossary-api.ai4bharat.org` | **blocked in the frontend** | text typed by the annotator |
+| `GET https://xlit-api.ai4bharat.org/tl/<lang>/<word>` and `/languages` (library default API) | **kept** | the Latin text of the word being typed, and the language. Components that set `customApiURL` to our own API get no suggestions, because the backend has no such route; repoint `customApiURL` to `https://xlit-api.ai4bharat.org/tl/` to use AI4Bharat's service |
+| Glossary reads on `glossary-api.ai4bharat.org`: domain list, votes, `sentence/phrases/search` | kept | the domain request nothing; votes the item hash and +1/-1; the sentence search the task's **source text** and target language when the glossary panel is opened on a translation task (dataset text, not text typed by the annotator; the requests no longer carry our access token) |
+| Google Fonts (`fonts.googleapis.com`, `fonts.gstatic.com`) | kept | the visitor's IP address and browser, no annotation data |
+| Task media on `*.e2enetworks.net` and `sosnm1.shakticloud.ai` | kept | nothing from our data; the browser downloads the project's audio |
 
-Options if you decide against the first three: rebuild the frontend with those calls removed or pointed at your own
-services (the frontend repo is the place to change it), or block the hosts at the network level (the CSP in Report-Only
-mode would then list them; once enforced it limits `connect-src` to exactly these hosts).
+**After the frontend PR is merged and deployed**, tighten the CSP in `deploy/linode/Caddyfile`: remove
+`https://backend.shoonya.ai4bharat.org` from `connect-src` (and `https://glossary-api.ai4bharat.org` if you also remove
+the read-only glossary calls), reload Caddy, and run the Playwright check in the frontend repository once more.
 
 ## Patching routine
 
@@ -363,9 +391,28 @@ mode would then list them; once enforced it limits `connect-src` to exactly thes
 - Compose says a variable is missing: you ran `docker compose` directly; use `deploy/linode/compose.sh`.
 - Disk usage: `docker system df` (read-only) and `du -sh /var/backups/shoonya`.
 
+## Turning on email (SMTP)
+
+`/opt/shoonya/smtp.env` is already filled in except for the password: Gmail host `smtp.gmail.com`, port 587, STARTTLS
+on, SSL off, the username and from-address set to the sending account, and `SMTP_PASSWORD=` empty. Until a password is
+added the stack runs normally; trying to send a mail is refused by the SMTP server and the error is logged (the
+password-reset request still answers its usual message, and nothing crashes). Add the password from your own
+terminal, with a Gmail **App Password** (Google account, Security, 2-Step Verification, App passwords), not the
+account password:
+
+```
+ssh -t -i ~/.ssh/shoonya_linode shoonya@172.232.101.109 'nano /opt/shoonya/smtp.env'      # set SMTP_PASSWORD=<app password>, save
+ssh -i ~/.ssh/shoonya_linode shoonya@172.232.101.109 '/opt/shoonya/backend/deploy/linode/compose.sh up -d'
+```
+
+The second command recreates only the Django and Celery containers (they re-read the file). Keep the file at mode 600
+(`ls -l /opt/shoonya/smtp.env`). Variable names read by `settings.py`: `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_USE_TLS`,
+`EMAIL_USE_SSL`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `DEFAULT_FROM_EMAIL`. Gmail rejects a From address other than the
+sending account.
+
 ## Owner follow-ups
 
-- Fill `/opt/shoonya/smtp.env`; until then reset links and invite codes are only written to the `web` log.
+- Add the Gmail app password to `/opt/shoonya/smtp.env` (see "Turning on email"); until then mail is refused and logged, not delivered.
 - Decide on the third-party calls above (transliteration logs, xlit API, glossary API).
 - Set `REACT_APP_JOIN_EMAIL` at the next frontend build.
 - Enforce the Content-Security-Policy after a trial period (see Architecture).

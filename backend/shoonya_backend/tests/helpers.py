@@ -70,3 +70,86 @@ class SecurityTestCase(TestCase):
             token = RefreshToken.for_user(user).access_token
             client.credentials(HTTP_AUTHORIZATION="JWT " + str(token))
         return client
+
+
+class TenantTestCase(SecurityTestCase):
+    """Two organisations with a project each, and every role in organisation A.
+
+    Organisation A: workspace wsA (manager is its manager), project pA with annotator, reviewer and
+    super checker as members, task tA assigned to all three. Same-organisation users who are NOT
+    members: outsider (annotator), outsider_reviewer, other_manager (manager of another workspace).
+    Organisation B: owner, annotator, workspace, project pB, task tB and an annotation on it.
+    """
+
+    def setUp(self):
+        super().setUp()
+        from projects.models import Project
+        from tasks.models import Annotation, Task
+        from workspaces.models import Workspace
+
+        self.admin_a = self.make_user("admin@a.test", User.ADMIN)
+        self.outsider = self.make_user("outsider@a.test", User.ANNOTATOR)
+        self.outsider_reviewer = self.make_user("outrev@a.test", User.REVIEWER)
+        self.other_manager = self.make_user("manager2@a.test", User.WORKSPACE_MANAGER)
+        self.annotator_b = self.make_user(
+            "annotator@b.test", User.ANNOTATOR, org=self.other_org
+        )
+        self.reviewer_b = self.make_user(
+            "reviewer@b.test", User.REVIEWER, org=self.other_org
+        )
+        self.manager_b = self.make_user(
+            "manager@b.test", User.WORKSPACE_MANAGER, org=self.other_org
+        )
+
+        self.ws_a = Workspace.objects.create(
+            organization=self.org, workspace_name="A ws", created_by=self.owner
+        )
+        self.ws_a.managers.add(self.manager)
+        self.ws_a.members.add(self.annotator, self.reviewer, self.checker)
+        self.ws_a2 = Workspace.objects.create(
+            organization=self.org, workspace_name="A ws 2", created_by=self.owner
+        )
+        self.ws_a2.managers.add(self.other_manager)
+        self.ws_b = Workspace.objects.create(
+            organization=self.other_org,
+            workspace_name="B ws",
+            created_by=self.other_owner,
+        )
+        self.ws_b.managers.add(self.manager_b)
+
+        self.project_a = Project.objects.create(
+            title="Project A",
+            organization_id=self.org,
+            workspace_id=self.ws_a,
+            created_by=self.owner,
+            is_published=True,
+        )
+        self.project_a.annotators.add(self.annotator, self.reviewer, self.checker)
+        self.project_a.annotation_reviewers.add(self.reviewer, self.checker)
+        self.project_a.review_supercheckers.add(self.checker)
+        self.project_b = Project.objects.create(
+            title="Project B",
+            organization_id=self.other_org,
+            workspace_id=self.ws_b,
+            created_by=self.other_owner,
+            is_published=True,
+        )
+        self.project_b.annotators.add(self.annotator_b)
+
+        self.task_a = Task.objects.create(
+            project_id=self.project_a, data={"text": "org A text"}
+        )
+        self.task_a.annotation_users.add(self.annotator)
+        self.task_a.review_user = self.reviewer
+        self.task_a.super_check_user = self.checker
+        self.task_a.save()
+        self.task_b = Task.objects.create(
+            project_id=self.project_b, data={"text": "org B secret"}
+        )
+        self.task_b.annotation_users.add(self.annotator_b)
+        self.annotation_b = Annotation.objects.create(
+            task=self.task_b, result=[], completed_by=self.annotator_b
+        )
+        self.annotation_a = Annotation.objects.create(
+            task=self.task_a, result=[], completed_by=self.annotator
+        )
