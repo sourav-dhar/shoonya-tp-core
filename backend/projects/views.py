@@ -79,6 +79,7 @@ from .tasks import (
     export_project_new_record,
     filter_data_items,
     check_filter_string,
+    valid_sampling_seed,
 )
 
 from shoonya_backend.scope import (
@@ -2303,6 +2304,16 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
                 )
             sampling_mode = request.data.get("sampling_mode")
             sampling_parameters = request.data.get("sampling_parameters_json")
+            if isinstance(sampling_parameters, dict) and (
+                sampling_parameters.get("sampling_seed") is not None
+                and not valid_sampling_seed(sampling_parameters["sampling_seed"])
+            ):
+                return Response(
+                    {
+                        "message": "Invalid sampling_seed: use an integer from 0 to 2**63-1 or a text of at most 64 characters."
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
             variable_parameters = request.data.get("variable_parameters")
             acoustic_enabled_stage = request.data.get("acoustic_enabled_stage")
 

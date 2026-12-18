@@ -16,9 +16,8 @@ class SamplingSeedTests(TenantTestCase):
         self.ds = DatasetInstance.objects.create(
             instance_name="pool", organisation_id=self.org, dataset_type="SentenceText"
         )
-        SentenceText.objects.bulk_create(
-            [SentenceText(instance_id=self.ds, language="English", text="line %d" % i) for i in range(200)]
-        )
+        for i in range(200):  # (multi-table inheritance: no bulk_create)
+            SentenceText.objects.create(instance_id=self.ds, language="English", text="line %d" % i)
         self.counter = 0
 
     def make_project(self, params=None, mode="r"):
@@ -103,8 +102,9 @@ class SamplingSeedTests(TenantTestCase):
     def test_a_fraction_is_reproducible_too(self):
         a = self.make_project({"fraction": 0.1, "sampling_seed": 7})
         b = self.make_project({"fraction": 0.1, "sampling_seed": 7})
-        self.assertEqual(len(self.run_creation(a)), 20)
-        self.assertEqual(self.run_creation(a), self.run_creation(b))
+        ids_a = self.run_creation(a)
+        self.assertEqual(len(ids_a), 20)
+        self.assertEqual(ids_a, self.run_creation(b))
 
 
 class SamplingSeedRouteTests(TenantTestCase):
