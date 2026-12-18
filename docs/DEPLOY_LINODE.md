@@ -74,7 +74,8 @@ Server layout:
 | `/opt/shoonya/.env.prod` | hostnames and secrets, mode 600 |
 | `/opt/shoonya/smtp.env` | SMTP settings, mode 600 (optional, template-first) |
 | `/opt/shoonya/admin-credentials.txt` | first admin login, mode 600 |
-| `/var/backups/shoonya` | nightly database dumps |
+| `/var/backups/shoonya` | nightly database dumps (plaintext, 14 days) |
+| `/etc/shoonya/backup.conf`, `/etc/shoonya/backup-recipient.txt`, `/opt/shoonya/gcs-backup-key.json` | off-box backup settings, age public key, upload key (mode 600), see "Off-box backups (Google Cloud Storage)" |
 
 Helper: `deploy/linode/compose.sh <docker compose args>` runs compose with the right project directory and
 `--env-file`. Use it for everything below (on the server: `/opt/shoonya/backend/deploy/linode/compose.sh`).
@@ -255,169 +256,184 @@ deploy/linode/compose.sh up -d
 The dump contains `DROP ... IF EXISTS` statements, so it replaces the existing tables in place. For a fresh server,
 bring the stack up first (empty database), then run the restore command.
 
-**Off-box copies are a follow-up.** Backups currently live on the same disk as the database, so they do not protect
-against losing the server. Next step: sync `/var/backups/shoonya` to a GCS or other object-storage bucket (for
-example `rclone sync` from a second systemd unit), with credentials kept on the server only.
+**Off-box copies:** every nightly dump is also encrypted and uploaded to Google Cloud Storage, see "Off-box backups
+(Google Cloud Storage)" below. The local copies in `/var/backups/shoonya` are plaintext (directory mode 700, root only)
+and are kept for 14 days.
 
-## Rotate secrets
+## Off-box backups (Google Cloud Storage)
 
-- **`SECRET_KEY`**: edit `.env.prod`, then `deploy/linode/compose.sh up -d`. This invalidates every issued login
-  token and session, so all users sign in again.
-- **`SECRET_KEY_RESET_PASSWORD`**: same; only outstanding reset links stop working.
-- **`DB_PASSWORD`**: the database keeps the password it was created with, so change both. Generate the new value
-  on the server and keep it off the command line (this form reads it from a variable and sends the SQL on stdin):
-  ```
-  NEW=$(openssl rand -hex 24)
-  printf "ALTER USER \"%s\" PASSWORD '%s';\n" "$(grep ^DB_USER= /opt/shoonya/.env.prod | cut -d= -f2)" "$NEW" |
-    deploy/linode/compose.sh exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
-  sed -i "s/^DB_PASSWORD=.*/DB_PASSWORD=$NEW/" /opt/shoonya/.env.prod && unset NEW
-  deploy/linode/compose.sh up -d
-  ```
-  Take a backup first.
-- **SMTP credentials**: edit `smtp.env`, then `deploy/linode/compose.sh up -d`.
-- **Admin password**: change it in the app, or rerun the `create_admin.py` step after editing the credentials
-  file *and* resetting the user with `manage.py changepassword`.
-- **SSH key**: add the new key to `/home/shoonya/.ssh/authorized_keys`, verify a new session, then remove the old one.
+Every night, after the local dump succeeds, `backup.sh` calls `backup-offsite.sh`, which encrypts the dump on the
+server with [age](https://age-encryption.org) and uploads only the encrypted file to a private Google Cloud Storage
+bucket. The server holds only the **public** age key, so it cannot decrypt what it uploaded, and the upload account
+cannot delete or overwrite objects, so a compromised server cannot erase the history.
 
-Never paste secrets into commands that other users can see in `ps`, into the repository, or into chat.
+| Piece | Value |
+|---|---|
+| Object name | `gs://<bucket>/db/YYYY/MM/shoonya-<UTC stamp>.sql.gz.age` |
+| Bucket | `<bucket>` in project `<project-id>`, region `asia-south1` (Mumbai), class STANDARD, uniform bucket-level access, public access prevention **enforced**, default 7-day soft delete, lifecycle rule "delete objects older than 30 days" |
+| Upload account | service account `shoonya-backup-writer@<project-id>.iam.gserviceaccount.com` with `roles/storage.objectCreator` and `roles/storage.objectViewer` **on the bucket only** (no project roles). It can create, list and read objects. It has no `storage.objects.delete`, so it also cannot overwrite an existing name |
+| Encryption | `age -R /etc/shoonya/backup-recipient.txt` (X25519 public key, safe to keep on the server). The matching **private key is not on the server**; it lives only with the owner |
+| Server files | `/opt/shoonya/gcs-backup-key.json` (service-account key, root, mode 600), `/etc/shoonya/backup-recipient.txt` (public key, mode 644), `/etc/shoonya/backup.conf` (`GCS_BUCKET=...`, not secret; template `deploy/linode/backup.conf.example`), `/var/lib/shoonya-backup/` (alert spacing state) |
+| Tools | `age` and `rclone` from the Ubuntu 24.04 apt archive (`apt install age rclone`; age 1.1.x and rclone 1.60.x). The remote is built from environment variables (`backup-common.sh`), so there is no `rclone.conf` and the key file is the only credential. age 1.1.x cannot use the newer post-quantum recipients, so the key pair is a classic X25519 one (`age-keygen -pq=false`) |
+| Scripts and units | `backup.sh`, `backup-offsite.sh`, `backup-common.sh`, `backup-alert.sh`, `backup_alert.py`, `backup-failed.sh`, `backup-freshness.sh`, `shoonya-backup.{service,timer}`, `shoonya-backup-failed.service`, `shoonya-backup-freshness.{service,timer}` |
 
-## Django admin access (SSH tunnel)
+**After a full rsync of the backend tree (see "Deploy and update"), the scripts above must be in the tree you sync**
+(`rsync --delete` removes server files that are missing from the source). Check afterwards with
+`ls -l /opt/shoonya/backend/deploy/linode/backup-*.sh` and `systemctl list-timers 'shoonya-*'`.
 
-The admin is not on the public hostnames. From your own machine:
+### What is in the backup, and what is not
 
-```
-SHOONYA_HOST=<server ip> SHOONYA_KEY=~/.ssh/shoonya_linode deploy/linode/admin-tunnel.sh
-# then open http://localhost:8001/admin/ and sign in with a superuser; Ctrl-C closes the tunnel
-```
+- **Included:** the Postgres database (everything users and annotators created: accounts, organisations, projects,
+  tasks, annotations, the Celery beat schedule). The Django stack has no uploads or media volume; JSON exports go to a
+  tmpfs and can be regenerated; Redis holds only queues and rate-limit counters; the Caddy volume holds TLS
+  certificates that Let's Encrypt re-issues; `djangostatic` is rebuilt by `collectstatic`. There is therefore no second
+  data archive to take.
+- **Not included, on purpose: secrets.** Save these separately, offline (password manager), because a restore onto a
+  new server needs them and they are in no backup:
+  - `/opt/shoonya/.env.prod` (`SECRET_KEY` keeps existing login tokens valid, `SECRET_KEY_RESET_PASSWORD`,
+    `DB_PASSWORD`, host names);
+  - `/opt/shoonya/smtp.env` (SMTP credentials);
+  - `/opt/shoonya/admin-credentials.txt`;
+  - the deploy SSH key;
+  - **the age private key** (the only way to read the backups, see below). If it is lost, every backup is unreadable.
+  The service-account key is replaceable (see "Rotate the service-account key") and need not be saved.
 
-The script finds the `web` container's address on the server and forwards `localhost:8001` to it over SSH
-(`ssh -L`), so the admin never touches the internet. Without the script:
-`ssh -N -L 8001:<web container ip>:8000 shoonya@HOST`, where the address comes from
-`docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' shoonya-web-1`.
-For shell-level admin tasks use `deploy/linode/compose.sh exec web python manage.py shell`.
+### One-time setup
 
-## Tests
-
-The authorization, tenancy, password-reset, throttling and export tests live in `backend/shoonya_backend/tests/`.
-They create users and wipe rate-limit keys, so they run **only** on the throwaway stack in `docker-compose-test.yml`
-(its own Postgres in tmpfs and Redis, no published ports, dummy credentials). **Never** run them with
-`docker-compose-linode.yml`, `compose.sh` or on the server: they would hit the live Postgres and Redis.
+Google Cloud (run as the project owner; `gcloud` logged in; the billing account must be open):
 
 ```
-docker compose -f docker-compose-test.yml run --rm web python manage.py test shoonya_backend --noinput
-docker compose -f docker-compose-test.yml down
+gcloud projects create <project-id> --name="Shoonya TP Backups"
+gcloud billing projects link <project-id> --billing-account=<billing-account-id>
+gcloud services enable storage.googleapis.com iam.googleapis.com --project=<project-id>
+gcloud storage buckets create gs://<bucket> --project=<project-id> --location=asia-south1 \
+  --default-storage-class=STANDARD --uniform-bucket-level-access --public-access-prevention
+echo '{"rule":[{"action":{"type":"Delete"},"condition":{"age":30}}]}' > lifecycle.json
+gcloud storage buckets update gs://<bucket> --project=<project-id> --lifecycle-file=lifecycle.json
+gcloud iam service-accounts create shoonya-backup-writer --project=<project-id>
+for r in roles/storage.objectCreator roles/storage.objectViewer; do
+  gcloud storage buckets add-iam-policy-binding gs://<bucket> --project=<project-id> \
+    --member=serviceAccount:shoonya-backup-writer@<project-id>.iam.gserviceaccount.com --role=$r
+done
 ```
 
-Run them before every deploy. What they guard: a sweep over every URL that fails if a route outside the short public
-list answers an anonymous request (catches the "decorator on a ViewSet method is ignored" mistake), a tenancy matrix
-(cross-organisation and same-organisation non-member access for every role), the role-escalation attempts from the
-security reviews, and the calls the annotation, review and super-check screens make.
-
-## Who may do what (permission model)
-
-All rules live in `backend/shoonya_backend/scope.py`; views use it instead of re-implementing checks.
-
-- A **superuser** (Django `is_superuser`) is the platform operator and sees everything. It is never derived from a role
-  and cannot be created through the API.
-- **Organisation owner and the Admin role** act on everything in their own organisation only. Nobody can assign a role
-  above their own; only a superuser can create an Admin; nobody edits someone ranked above them.
-- **Workspace managers** act on the workspaces they manage (and projects they are members of).
-- **Annotators, reviewers and super checkers** see the projects they were added to and write only their own annotations
-  (and skip a task). They cannot edit or delete tasks, create projects or write predictions.
-- Objects of another organisation, or a project you are not part of, do not exist for you: those requests answer 404.
-- Tasks, annotations and predictions are scoped through their project (`get_queryset`), every `/projects/<id>/...`
-  route checks membership first (`ProjectViewSet.initial`), `/organizations/<id>/...` and `/workspaces/<id>/...` check
-  the organisation. New views are private by default (`DEFAULT_PERMISSION_CLASSES = IsAuthenticated`) and should use
-  `visible_*` / `require_*` from `scope.py`.
-- Anonymous routes are only login, reset password and accepting an invite. The language list and the task counter
-  (`/organizations/public/<id>/cumulative_tasks_count/`) need a login; for another organisation the counter only counts
-  workspaces that opted in to public analytics.
-- Celery control (`/tasks/get_celery_tasks`, `stopping_celery_tasks`, `resume_celery_task`, `delete_celery_task`) is
-  superuser only. Reports and bulk downloads always run as the logged-in user.
-- Web requests run with a 60 s PostgreSQL `statement_timeout` (`DB_STATEMENT_TIMEOUT_MS`); Celery workers have none.
-- Users created through the Django admin or an import have `is_approved=False` (migration 0034) and cannot log in
-  until an owner approves them (or you tick the box); superusers are exempt.
-
-## What still leaves the server (owner decision: middle path)
-
-Decision: keep the transliteration suggestion lookups to AI4Bharat, switch off the calls that send usage logs or
-typed text to AI4Bharat's own backend. This is done in the frontend (`privacyGuard.js`, PR `privacy/no-ai4bharat-logging`
-in the frontend repository); the details are in that repository's `FORK_NOTES.md`.
-
-| Call | Status | What it sends |
-|---|---|---|
-| `POST https://backend.shoonya.ai4bharat.org/logs/transliteration_selection/` (made by the bundled `@ai4bharat/indic-transliterate` library) | **blocked in the frontend** | would have sent the whole text of the input box, the language and the selection steps |
-| Glossary writes `.../glossary-explorer/.../glossary/create` and `.../suggest` on `glossary-api.ai4bharat.org` | **blocked in the frontend** | text typed by the annotator |
-| `GET https://xlit-api.ai4bharat.org/tl/<lang>/<word>` and `/languages` (library default API) | **kept** | the Latin text of the word being typed, and the language. Components that set `customApiURL` to our own API get no suggestions, because the backend has no such route; repoint `customApiURL` to `https://xlit-api.ai4bharat.org/tl/` to use AI4Bharat's service |
-| Glossary reads on `glossary-api.ai4bharat.org`: domain list, votes, `sentence/phrases/search` | kept | the domain request nothing; votes the item hash and +1/-1; the sentence search the task's **source text** and target language when the glossary panel is opened on a translation task (dataset text, not text typed by the annotator; the requests no longer carry our access token) |
-| Google Fonts (`fonts.googleapis.com`, `fonts.gstatic.com`) | kept | the visitor's IP address and browser, no annotation data |
-| Task media on `*.e2enetworks.net` and `sosnm1.shakticloud.ai` | kept | nothing from our data; the browser downloads the project's audio |
-
-**After the frontend PR is merged and deployed**, tighten the CSP in `deploy/linode/Caddyfile`: remove
-`https://backend.shoonya.ai4bharat.org` from `connect-src` (and `https://glossary-api.ai4bharat.org` if you also remove
-the read-only glossary calls), reload Caddy, and run the Playwright check in the frontend repository once more.
-
-## Patching routine
-
-- **Server OS**: `unattended-upgrades` installs security updates nightly with no automatic reboot. Once a month run
-  `sudo apt-get update && sudo apt-get upgrade`, then `[ -f /var/run/reboot-required ] && sudo reboot` (all containers
-  come back by themselves; check with `compose.sh ps`).
-- **Docker images**: Docker and the base images are not covered by unattended-upgrades. Monthly, pull the newer
-  base images and rebuild: `compose.sh pull db redis caddy && compose.sh build --pull web && compose.sh up -d`. The
-  application image is Python 3.7 (end of life), Django 3.2 (security support ends April 2024 for 3.2.x
-  releases published by Django itself; 3.2.25 was the last) and Postgres 11 (end of life), pinned by upstream
-  Shoonya; plan an upgrade of Python, Django and Postgres together. Until then, `backend/deploy/requirements-security.txt`
-  holds the patched Django, requests and Pillow that `label-studio` pins down.
-- **Python packages**: bump what you can in `requirements-security.txt` (label-studio pins the rest), rebuild, run the
-  tests, deploy.
-- **Backups**: take one before every upgrade (`sudo deploy/linode/backup.sh`).
-
-## Monitoring and failures
-
-- If the nightly backup fails, `shoonya-backup-failed.service` writes `/var/backups/shoonya/BACKUP_FAILED` and a
-  journal line (`journalctl -t shoonya-backup -p err`); the next good backup removes the marker. Install the extra unit
-  with the other two: `sudo install -m 644 deploy/linode/shoonya-backup-failed.service /etc/systemd/system/`.
-- Docker does not restart a container that is merely `unhealthy`; `restart: unless-stopped` only covers crashes
-  and reboots. Check `compose.sh ps` after deploys.
-- Follow-up for the owner: an external uptime check on `https://<app-host>/` and `https://<api-host>/users/languages/fetch/`
-  (any free monitor) with an email alert, and a monthly run of `restore-test.sh`.
-
-## Troubleshooting
-
-- Certificate not issued: `compose.sh logs caddy`. Check that both names resolve to the server IP
-  (`dig +short <host>`), that ports 80/443 are open in the cloud firewall and `ufw`, and mind Let's Encrypt rate limits.
-  `caddy_data` persists certificates across restarts; do not delete that volume.
-- `web` unhealthy: `compose.sh logs web`; the usual cause is a missing or wrong value in `.env.prod`.
-- Compose says a variable is missing: you ran `docker compose` directly; use `deploy/linode/compose.sh`.
-- Disk usage: `docker system df` (read-only) and `du -sh /var/backups/shoonya`.
-
-## Turning on email (SMTP)
-
-`/opt/shoonya/smtp.env` is already filled in except for the password: Gmail host `smtp.gmail.com`, port 587, STARTTLS
-on, SSL off, the username and from-address set to the sending account, and `SMTP_PASSWORD=` empty. Until a password is
-added the stack runs normally; trying to send a mail is refused by the SMTP server and the error is logged (the
-password-reset request still answers its usual message, and nothing crashes). Add the password from your own
-terminal, with a Gmail **App Password** (Google account, Security, 2-Step Verification, App passwords), not the
-account password:
+Keys (on your own machine; the private key never goes to the server):
 
 ```
-ssh -t -i ~/.ssh/shoonya_linode shoonya@172.232.101.109 'nano /opt/shoonya/smtp.env'      # set SMTP_PASSWORD=<app password>, save
-ssh -i ~/.ssh/shoonya_linode shoonya@172.232.101.109 '/opt/shoonya/backend/deploy/linode/compose.sh up -d'
+age-keygen -pq=false -o <private-key-file>          # keep this file offline; chmod 600
+age-keygen -y <private-key-file> > backup-recipient.txt   # the public key
+gcloud iam service-accounts keys create sa-key.json --iam-account=shoonya-backup-writer@<project-id>.iam.gserviceaccount.com --project=<project-id>
 ```
 
-The second command recreates only the Django and Celery containers (they re-read the file). Keep the file at mode 600
-(`ls -l /opt/shoonya/smtp.env`). Variable names read by `settings.py`: `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_USE_TLS`,
-`EMAIL_USE_SSL`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `DEFAULT_FROM_EMAIL`. Gmail rejects a From address other than the
-sending account.
+Server (as the deploy user; the key is copied with `scp`, installed as root, then shredded and deleted locally):
 
-## Owner follow-ups
+```
+sudo apt-get install -y age rclone
+sudo install -d -m 755 /etc/shoonya
+sudo install -m 644 backup-recipient.txt /etc/shoonya/backup-recipient.txt
+sudo install -m 600 -o root -g root sa-key.json /opt/shoonya/gcs-backup-key.json
+printf 'GCS_BUCKET=<bucket>\n' | sudo tee /etc/shoonya/backup.conf
+sudo install -d -m 700 /var/lib/shoonya-backup
+cd /opt/shoonya/backend/deploy/linode
+sudo install -m 644 shoonya-backup.service shoonya-backup-failed.service shoonya-backup-freshness.service shoonya-backup-freshness.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now shoonya-backup.timer shoonya-backup-freshness.timer
+sudo systemctl start shoonya-backup.service          # run once now
+journalctl -u shoonya-backup.service -n 5 --no-pager -o cat   # expect: backup ok ... offsite ok ... size and md5 verified
+```
 
-- Add the Gmail app password to `/opt/shoonya/smtp.env` (see "Turning on email"); until then mail is refused and logged, not delivered.
-- Decide on the third-party calls above (transliteration logs, xlit API, glossary API).
-- Set `REACT_APP_JOIN_EMAIL` at the next frontend build.
-- Enforce the Content-Security-Policy after a trial period (see Architecture).
-- Move to a real domain, add off-box encrypted backups, an external uptime monitor and a monthly restore test.
-- Restrict SSH (port 22) to your own addresses in the Linode cloud firewall; the server cannot do that for you.
-- Plan the Python / Django / Postgres upgrade, and add token refresh to the frontend so access tokens can be short.
-- The deploy user has passwordless sudo and Docker access, which is root-equivalent, so the backup script that root runs
-  from `/opt/shoonya/backend/deploy/linode/` adds no exposure beyond that. Keep the SSH key private.
+Never put the service-account key, the age private key or `.env.prod` in git, a chat or a ticket.
+
+### Alerts
+
+All alerts are mails sent through the web container's Django `send_mail` (the application's own SMTP settings, so
+`smtp.env` must be filled in). The recipient is read at run time from `ADMIN_EMAIL=` in
+`/opt/shoonya/admin-credentials.txt`; it is not stored in the repository and is never printed.
+
+| Subject | When |
+|---|---|
+| `Shoonya backup FAILED` | the nightly run failed anywhere (dump, encryption, upload, or the size and MD5 verification); sent by `shoonya-backup-failed.service` (`OnFailure=`), which also writes `/var/backups/shoonya/BACKUP_FAILED` |
+| `Shoonya backup STALE: newest off-box backup is <n>h old` / `...no backup in the bucket` | `shoonya-backup-freshness.timer` (four times a day: 05:15, 11:15, 17:15, 23:15 UTC) lists `gs://<bucket>/db/` with the read role and finds the newest object older than 26 hours or none; repeated at most every 12 hours |
+| `Shoonya backup freshness check could NOT run` | the check cannot list the bucket (bad key, bucket missing, network) |
+
+If the mail itself cannot be sent (SMTP not configured, web container down), the journal still gets an error line:
+`journalctl -t shoonya-backup -p err`, and `shoonya-backup.service` or `shoonya-backup-freshness.service` shows as
+failed in `systemctl --failed`. The freshness check runs on the same server as the backup, so it cannot report that
+the whole server is down; keep the external uptime monitor from "Owner follow-ups".
+
+Rehearse the alerts without touching the real backup:
+
+```
+# backup failure (bogus bucket, run as a transient unit so the OnFailure= mail fires)
+sudo systemd-run --wait --collect --unit=shoonya-backup-rehearsal \
+  --property=OnFailure=shoonya-backup-failed.service \
+  --setenv=GCS_BUCKET=<a-bucket-name-that-does-not-exist> /opt/shoonya/backend/deploy/linode/backup.sh
+sudo rm -f /var/backups/shoonya/BACKUP_FAILED        # the rehearsal leaves the marker; a good run also clears it
+# stale backup (limit forced below zero; separate state dir so nothing real is suppressed)
+sudo MAX_AGE_HOURS=-1 STATE_DIR=/tmp/fresh-test /opt/shoonya/backend/deploy/linode/backup-freshness.sh; sudo rm -rf /tmp/fresh-test
+```
+
+### Restore
+
+You need the private key file and a Google login with access to the bucket (the project owner). Do this on your own
+machine; the server cannot decrypt.
+
+```
+gcloud storage ls -r gs://<bucket>/db/                                   # pick an object
+gcloud storage cp gs://<bucket>/db/YYYY/MM/shoonya-<stamp>.sql.gz.age .
+age -d -i <private-key-file> -o shoonya.sql.gz shoonya-<stamp>.sql.gz.age
+gunzip -t shoonya.sql.gz                                                  # on macOS use gunzip -c, not zcat
+```
+
+Drill into a throwaway Postgres 11 (same major version as production) and check it:
+
+```
+docker run -d --rm --name restore-drill -e POSTGRES_PASSWORD=drill -e POSTGRES_DB=drill postgres:11
+gunzip -c shoonya.sql.gz | docker exec -i restore-drill psql -U postgres -d drill -v ON_ERROR_STOP=1 -q >/dev/null
+docker exec restore-drill psql -U postgres -d drill -At -c \
+  'select (select count(*) from "user"), (select count(*) from organizations_organization), (select count(*) from django_migrations)'
+docker rm -f restore-drill; shred -u shoonya.sql.gz 2>/dev/null || rm -P shoonya.sql.gz
+```
+
+Real recovery onto the server: copy `shoonya.sql.gz` to the server with `scp`, put it in `/var/backups/shoonya/`, and
+follow "Real restore" under "Backup and restore" (stop the app services, load the dump, `up -d`); delete the copy
+afterwards. On a new server first restore `.env.prod`, `smtp.env` and the other saved secrets, then bring the stack up.
+
+### Rotate the service-account key
+
+```
+gcloud iam service-accounts keys create sa-key.json --iam-account=shoonya-backup-writer@<project-id>.iam.gserviceaccount.com --project=<project-id>
+scp sa-key.json <deploy-user>@<server>:/home/<deploy-user>/.gcs-key.tmp      # then on the server:
+sudo install -m 600 -o root -g root ~/.gcs-key.tmp /opt/shoonya/gcs-backup-key.json && shred -u ~/.gcs-key.tmp
+sudo systemctl start shoonya-backup-freshness.service                           # proves the new key works
+rm -P sa-key.json     # locally
+gcloud iam service-accounts keys list --iam-account=shoonya-backup-writer@<project-id>.iam.gserviceaccount.com --project=<project-id> --managed-by=user
+gcloud iam service-accounts keys delete <old-key-id> --iam-account=shoonya-backup-writer@<project-id>.iam.gserviceaccount.com --project=<project-id>
+```
+
+### Rotate the age key
+
+New backups use whatever public key is in `/etc/shoonya/backup-recipient.txt`; old objects keep needing the old
+private key. So:
+
+1. `age-keygen -pq=false -o <new-private-key-file>` and `age-keygen -y <new-private-key-file>` on your machine; store
+   the new private key offline.
+2. Replace `/etc/shoonya/backup-recipient.txt` on the server with the new public key and run
+   `sudo systemctl start shoonya-backup.service`. Then restore that newest object with the **new** private key
+   (the drill above) before relying on it.
+3. **Keep the old private key until the last object encrypted to it has expired** (30 days, plus the 7-day soft-delete
+   window if you may need to undelete). Then it can be destroyed.
+
+If the server is ever compromised, rotate the service-account key (above). The server never held the age private key,
+and an attacker holding the upload key can only add objects and read ciphertext, not delete or decrypt anything.
+
+### Cost
+
+The database is tiny (about 22 KB per compressed dump, 23 KB encrypted). Thirty daily objects are under 1 MB, which is
+effectively zero at the STANDARD price in `asia-south1` (about 0.02 USD per GB-month): well below 0.01 USD per
+month today. Even a 1 GB compressed database (30 GB retained) would cost about 0.7 USD per month. Operations are a
+handful of requests per day (free-tier level). Reading the objects back for a restore costs a few cents per GB of
+egress. A billing budget on the project (about 5 USD; the billing account is in INR, so 450 INR) emails the billing
+account's admins at 50% and 100% of the amount, so a runaway cost would be noticed early. It was created with
+`gcloud billing budgets create --billing-account=<billing-account-id> --filter-projects=projects/<project-id> --budget-amount=450INR --threshold-rule=percent=0.5 --threshold-rule=percent=1.0 --billing-project=<project-id>`
+(this needs `billingbudgets.googleapis.com` enabled on the project).
