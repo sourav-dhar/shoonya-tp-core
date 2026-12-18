@@ -29,7 +29,7 @@ from rest_framework.decorators import action, api_view
 from rest_framework.permissions import IsAuthenticated
 from django.core.paginator import Paginator
 from drf_yasg.utils import swagger_auto_schema
-from shoonya_backend.pagination import CustomPagination
+from shoonya_backend.pagination import CustomPagination, clamp_records
 from projects.decorators import is_org_owner
 from shoonya_backend.scope import (
     ScopedViewSetMixin,
@@ -253,7 +253,8 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
             page_number = request.query_params["page"]
         records = 10
         if "records" in dict(request.query_params):
-            records = request.query_params["records"]
+            # at most 200 rows a page, whatever is asked (and a number that is not one is the default page)
+            records = clamp_records(request.query_params["records"])
 
         if "project_id" in dict(request.query_params):
             proj_id = request.query_params["project_id"]
