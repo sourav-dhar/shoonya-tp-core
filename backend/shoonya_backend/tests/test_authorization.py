@@ -10,16 +10,15 @@ from users.models import User
 from .helpers import PASSWORD, SecurityTestCase
 
 # Routes the frontend calls before anyone is logged in. They are checked individually below.
+# Only login, reset password and accepting an invite are anonymous.
 PUBLIC_PATHS = {
     "/users/auth/jwt/create",
     "/users/auth/reset_password",
-    "/users/languages/fetch/",
 }
 PUBLIC_PATH_PATTERNS = (
     re.compile(r"^/users/auth/[^/]+/login/$"),
     re.compile(r"^/users/auth/[^/]+/reset_password/$"),
     re.compile(r"^/users/invite/[^/]+/accept/$"),
-    re.compile(r"^/organizations/public/[^/]+/cumulative_tasks_count/$"),
 )
 
 
@@ -91,20 +90,19 @@ class AnonymousSweepTests(SecurityTestCase):
 class PublicRouteTests(SecurityTestCase):
     """The frontend's pre-login calls keep working anonymously."""
 
-    def test_languages_listed_anonymously_even_with_a_stale_token(self):
-        client = self.client_for(None)
-        self.assertEqual(client.get("/users/languages/fetch/").status_code, 200)
-        client.credentials(HTTP_AUTHORIZATION="JWT not.a.token")
-        self.assertEqual(client.get("/users/languages/fetch/").status_code, 200)
-
-    def test_cumulative_tasks_count_is_public(self):
-        response = self.client_for(None).get(
-            f"/organizations/public/{self.org.id}/cumulative_tasks_count/"
-        )
-        self.assertEqual(response.status_code, 200, response.content[:200])
+    def test_languages_and_task_counts_now_need_a_login(self):
+        anonymous = self.client_for(None)
+        for url in (
+            "/users/languages/fetch/",
+            f"/organizations/public/{self.org.id}/cumulative_tasks_count/",
+        ):
+            self.assertEqual(anonymous.get(url).status_code, 401, url)
+            self.assertEqual(
+                self.client_for(self.annotator).get(url).status_code, 200, url
+            )
 
     def test_cumulative_tasks_count_unknown_org_is_404_not_a_crash(self):
-        response = self.client_for(None).get(
+        response = self.client_for(self.annotator).get(
             "/organizations/public/999999/cumulative_tasks_count/"
         )
         self.assertEqual(response.status_code, 404)
@@ -197,9 +195,10 @@ class OrganizationPublicRouteTests(SecurityTestCase):
     def test_nothing_leaks_the_creator_email(self):
         self.org.created_by = self.owner
         self.org.save()
-        response = self.client_for(None).get(
+        response = self.client_for(self.annotator).get(
             f"/organizations/public/{self.org.id}/cumulative_tasks_count/"
         )
+        self.assertEqual(response.status_code, 200)
         self.assertNotIn(self.owner.email, response.content.decode())
 
 

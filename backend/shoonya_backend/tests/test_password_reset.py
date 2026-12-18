@@ -176,3 +176,15 @@ class PasswordResetTokenTests(SecurityTestCase):
                 "/users/auth/reset_password", {"email": email}, format="json"
             )
         self.assertEqual(len(mail.outbox), 0)
+
+
+class ResetUidParsingTests(SecurityTestCase):
+    def test_unicode_digit_uid_is_a_plain_400_not_a_crash(self):
+        client = self.client_for(None)
+        for uid in ("²", "٣", "1²", "9" * 40):
+            response = client.post(
+                "/users/auth/reset_password",
+                {"uid": uid, "token": "x.y.z", "new_password": "Whatever-Pass-123"},
+                format="json",
+            )
+            self.assertEqual(response.status_code, 400, repr(uid))
