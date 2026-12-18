@@ -12,7 +12,8 @@ Example
   SHOONYA_TOKEN=... create_language_projects.py --project-type QuestionAnswerEditing \
       --dataset-id 3 --languages Kokborok Chakma Mog --workspace-id 1 --organisation-id 1 --user-id 1 \
       --base-url http://localhost:8001
-  # --tripura expands to every Tripura language configured in this fork; --dry-run prints the payloads.
+  # --tripura expands to every Tripura language configured in this fork; --dialects to the seven Bengali dialects
+  # (for written-Bengali to dialect datasets); --dry-run prints the payloads.
 
 The JWT access token is read from $SHOONYA_TOKEN (never a CLI argument).
 """
@@ -26,6 +27,11 @@ import urllib.request
 TRIPURA_LANGUAGES = [
     "Kokborok", "Bengali", "Chakma", "Mog", "Mizo", "Garo", "Bishnupriya", "Halam", "Reang",
     "Jamatia", "Noatia", "Darlong", "Kuki", "Orang", "Uchai", "Manipuri", "Hindi",
+]
+
+# Bengali dialects (all written in Bengali script), for written-Bengali to dialect datasets.
+BENGALI_DIALECTS = [
+    "Khas Bangla", "Sylheti", "Noakhali", "Chittagonian", "Cumilla", "Mymensingh", "Dhakaiya",
 ]
 
 # Readable names for the default title, e.g. "Kokborok question-answer review".
@@ -68,6 +74,7 @@ def main():
     group = p.add_mutually_exclusive_group(required=True)
     group.add_argument("--languages", nargs="+")
     group.add_argument("--tripura", action="store_true", help="Use the default list of Tripura languages")
+    group.add_argument("--dialects", action="store_true", help="Use the seven Bengali dialects")
     p.add_argument("--workspace-id", type=int, required=True)
     p.add_argument("--organisation-id", type=int, required=True)
     p.add_argument("--user-id", type=int, required=True)
@@ -79,7 +86,7 @@ def main():
     p.add_argument("--dry-run", action="store_true")
     args = p.parse_args()
 
-    languages = TRIPURA_LANGUAGES if args.tripura else args.languages
+    languages = TRIPURA_LANGUAGES if args.tripura else BENGALI_DIALECTS if args.dialects else args.languages
     token = os.environ.get("SHOONYA_TOKEN")
     if not token and not args.dry_run:
         sys.exit("Set SHOONYA_TOKEN (a JWT access token).")
