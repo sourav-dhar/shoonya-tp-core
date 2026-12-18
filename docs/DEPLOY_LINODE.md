@@ -287,15 +287,27 @@ file key `dataset`).
   `force_duplicate=true`. A file is recorded only after a successful import, so a failed upload does not block the
   corrected file (or the same file again). Different files, and the same file in another instance, are fine. The
   history is `GET /data/instances/<id>/upload_history/` (file name, SHA-256, rows, date; no user data), owner or
-  superuser only.
+  superuser only. When the instance's items are deleted until none are left (`delete_data_items`), its upload log is
+  cleared too, so the same file is accepted again; if the items were removed another way (database, admin), the log
+  stays and the repeat needs `force_duplicate=true` (a form field of the same request; there is no button for it in the
+  UI, use `curl` or the API).
 - **Reading a failed upload.** The import is one transaction: a failed upload saves nothing. Open the dataset's task
   history (logs, task `dataset.tasks.upload_data_to_data_instance`); the result is `DatasetUploadError` followed by a
   report with one line per problem, `row N, column C: message`. Row 1 is the first data row below the header (the
   header is not counted). At most 200 problems are listed (the report says when there may be more) and every message
-  is cut to 200 characters. A missing required column, an empty file and an unreadable file are reported on their own.
+  is cut to 200 characters (characters outside the Basic Multilingual Plane, for example Chakma or emoji, show as `?`
+  in these messages). Row numbers count the rows of the file, also with `deduplicate=true`. Excel's "CSV UTF-8" (with a
+  byte order mark) is accepted. A missing required column, an empty file and an unreadable file are reported on their own.
   Fix the file, then upload it again.
 - **`deduplicate=true` only removes identical rows inside the uploaded file.** It does not compare with rows already in
   the instance. Deduplicate offline and send `deduplicate=false`.
+- **Deploy order.** Restart the web container and the Celery workers **together** when you deploy this: the upload now
+  passes extra task arguments, and a worker still running the old code rejects them with a `TypeError` (nothing is
+  imported, nothing is damaged; upload again after the restart).
+- **Random sampling seed.** A project made with random sampling stores `sampling_seed` in its sampling parameters (the
+  project id unless the request gave one). The same seed on the same data gives the same sample. A seed written as
+  digits only (`5`, `"5"` or `"05"`, at most 18 digits) is the number; any other text is its own seed (`"5x"` differs
+  from `5`).
 - **Recommended procedure.** (1) Dry run the exact files on a local stack (`docker-compose-local.yml`) and fix every
   reported row. (2) Take a backup first (see "Backup and restore"). (3) Upload into an **empty** instance, one part at a
   time, and compare the row counts with `upload_history`. (4) Never "fix" a half-loaded instance by uploading again:

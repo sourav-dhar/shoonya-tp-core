@@ -1,5 +1,6 @@
 import json
 import random
+import re
 from copy import deepcopy
 from collections import OrderedDict
 from urllib.parse import parse_qsl
@@ -387,6 +388,8 @@ def create_parameters_for_task_creation(
         sampling_seed = (sampling_parameters or {}).get("sampling_seed")
         if sampling_seed is None:
             sampling_seed = project_id
+        elif isinstance(sampling_seed, str) and re.fullmatch(r"[0-9]{1,18}", sampling_seed):
+            sampling_seed = int(sampling_seed)  # the text "5" and the integer 5 are one seed
         sampled_items = random.Random(sampling_seed).sample(
             filtered_items, k=sampling_count
         )

@@ -166,7 +166,12 @@ def get_dataset_upload_status(dataset_instance_pk):
 
         # Convert task result
         if "exc_message" in task_result:
-            task_result = ast.literal_eval(task_result)["exc_message"]
+            # The result is JSON: ``literal_eval`` turned the surrogate pairs that JSON uses for characters above
+            # U+FFFF (Chakma, emoji) into lone surrogates, and the response could not be encoded (HTTP 500)
+            try:
+                task_result = json.loads(task_result)["exc_message"]
+            except (ValueError, KeyError, TypeError):
+                pass
 
         # Remove quotes from the status if it is present in the string
         if '"' in task_status:
@@ -424,7 +429,7 @@ class DatasetInstanceViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
                 # xls and xlsx files cannot be decoded as a string
                 dataset_string = b64encode(raw_bytes).decode()
             else:
-                dataset_string = raw_bytes.decode()
+                dataset_string = raw_bytes.decode("utf-8-sig")  # Excel adds a BOM
         except Exception as e:
             return Response(
                 {
@@ -1522,6 +1527,9 @@ class DatasetItemsViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
             for related_annotation in related_annotations:
                 related_annotation.delete()
             data_items.delete()
+            # An emptied instance can take its files again: forget what was imported into it
+            if not dataset_model.objects.filter(instance_id=dataset_instance).exists():
+                DatasetUploadLog.objects.filter(instance=dataset_instance).delete()
 
             return Response(
                 {

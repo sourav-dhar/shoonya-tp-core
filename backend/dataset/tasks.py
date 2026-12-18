@@ -41,7 +41,12 @@ class _ImportFailed(Exception):
 
 
 def _clip(text, limit=MAX_CELL_ECHO):
-    text = " ".join(str(text).split())
+    # Characters above U+FFFF and lone surrogates become "?": JSON stores the first as surrogate pairs, and a
+    # message that cannot be encoded as UTF-8 must never reach the task history or the instance pages.
+    text = "".join(
+        "?" if (ord(c) > 0xFFFF or 0xD800 <= ord(c) <= 0xDFFF) else c for c in str(text)
+    )
+    text = " ".join(text.split())
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
@@ -110,11 +115,26 @@ def build_failure_report(errors, limit_reached):
     return "\n".join([head] + lines)
 
 
-def _find_bad_rows(resource, imported_data, headers):
+def _without_identical_rows(data, row_numbers):
+    """``data`` without repeated rows (the first of each stays) and the file row number of every row kept."""
+    kept = Dataset(headers=data.headers)
+    kept_numbers = []
+    seen = set()
+    for number, row in zip(row_numbers, data):
+        key = repr(tuple(row))
+        if key in seen:
+            continue
+        seen.add(key)
+        kept.append(tuple(row))
+        kept_numbers.append(number)
+    return kept, kept_numbers
+
+
+def _find_bad_rows(resource, imported_data, headers, row_numbers):
     """Dry-run every row on its own (nothing is saved); stops after MAX_REPORTED_ROWS problems."""
     errors = []
     limit_reached = False
-    for number, row in enumerate(imported_data.dict, 1):
+    for number, row in zip(row_numbers, imported_data.dict):
         row_dataset = Dataset()
         row_dataset.headers = headers
         row_dataset.append(tuple(row[h] for h in headers))
@@ -176,17 +196,21 @@ def upload_data_to_data_instance(
         if content_type in ["xls", "xlsx"]:
             imported_data = Dataset().load(b64decode(dataset_string), format=content_type)
         else:
-            imported_data = Dataset().load(dataset_string, format=content_type)
+            imported_data = Dataset().load(dataset_string.lstrip("\ufeff"), format=content_type)
     except Exception as e:
-        message = "The file could not be read as %s: %s" % (content_type, _clip(e))
+        message = "The file could not be read as %s: %s" % (
+            content_type,
+            _clip("%s: %s" % (type(e).__name__, e)),
+        )
         raise DatasetUploadError(
             build_failure_report([{"row": 0, "column": "(file)", "message": message}], False),
             [{"row": 0, "column": "(file)", "message": message}],
         )
 
-    # If deduplicate is True then remove duplicate rows from the imported data
+    # Row numbers in the report are the rows of the file, also after identical rows were removed
+    row_numbers = list(range(1, len(imported_data) + 1))
     if deduplicate:
-        imported_data.remove_duplicates()
+        imported_data, row_numbers = _without_identical_rows(imported_data, row_numbers)
 
     if len(imported_data) == 0:
         message = "The file has no data rows."
@@ -249,7 +273,9 @@ def upload_data_to_data_instance(
         return f"All {len(imported_data)} rows uploaded together."
 
     # Nothing was saved. Find the rows with a problem
-    errors, limit_reached = _find_bad_rows(resource, imported_data, data_headers)
+    errors, limit_reached = _find_bad_rows(
+        resource, imported_data, data_headers, row_numbers
+    )
     if not errors:
         errors = [
             {

@@ -162,5 +162,5 @@ class NumericTextSeedTests(SamplingSeedTests):
         ids = self.run_creation(a)
         self.assertEqual(ids, self.run_creation(b))
         self.assertEqual(b.sampling_parameters_json["sampling_seed"], 5)
-        c = self.make_project({"count": 20, "sampling_seed": "05"})  # not a plain number: its own text seed
+        c = self.make_project({"count": 20, "sampling_seed": "5x"})  # not a number: its own text seed
         self.assertNotEqual(ids, self.run_creation(c))
