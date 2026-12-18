@@ -103,10 +103,15 @@ class UnassignScopeTests(TenantTestCase):
             task=task, result=[], completed_by=self.checker, annotation_type=SUPER_CHECKER_ANNOTATION,
             parent_annotation=r, annotation_status="validated",
         )
-        # the annotator cannot reset the reviewer's or super checker's work through the other routes
-        self.post(self.annotator, "unassign_review_tasks", [task.id])
-        self.post(self.annotator, "unassign_supercheck_tasks", [task.id])
-        self.assertTrue(Annotation.objects.filter(pk__in=[r.pk, s.pk]).count() == 2)
+        # the annotator cannot reset the reviewer's or super checker's work through any route: the
+        # other two routes act on the caller's own (annotator-type) work only, and the annotator route
+        # refuses the caller's own labeled annotation because the others' work is built on it
+        before = task_state(task)
+        for route in ROUTES:
+            self.post(self.annotator, route, [task.id])
+        self.post(self.annotator, "unassign_tasks", [], query="?annotation_status=['labeled']")
+        self.assertEqual(Annotation.objects.filter(pk__in=[a.pk, r.pk, s.pk]).count(), 3)
+        self.assertEqual(before, task_state(task))
         task.refresh_from_db()
         self.assertEqual(task.review_user_id, self.reviewer.id)
         self.assertEqual(task.super_check_user_id, self.checker.id)
@@ -154,9 +159,10 @@ class UnassignScopeTests(TenantTestCase):
         self.assertEqual(self.task_a.annotation_users.count(), 0)
 
     def test_annotator_unassigns_by_status_as_the_frontend_does(self):
-        Annotation.objects.filter(pk=self.annotation_a.pk).update(annotation_status=LABELED)
+        # the frontend offers de-allocation for status "unlabeled" only (TaskTable.jsx)
+        Annotation.objects.filter(pk=self.annotation_a.pk).update(annotation_status="unlabeled")
         r = self.client_for(self.annotator).post(
-            f"/projects/{self.project_a.id}/unassign_tasks/?annotation_status=['labeled']", {}, format="json"
+            f"/projects/{self.project_a.id}/unassign_tasks/?annotation_status=['unlabeled']", {}, format="json"
         )
         self.assertEqual(r.status_code, 200)
         self.assertFalse(Annotation.objects.filter(pk=self.annotation_a.pk).exists())
@@ -178,10 +184,11 @@ class UnassignScopeTests(TenantTestCase):
         self.assertFalse(Annotation.objects.filter(pk=self.annotation_a.pk).exists())
 
     def test_reviewer_unassigns_own_review_by_ids(self):
-        Task.objects.filter(pk=self.task_a.pk).update(task_status=REVIEWED)
+        Task.objects.filter(pk=self.task_a.pk).update(task_status=ANNOTATED)
+        Annotation.objects.filter(pk=self.annotation_a.pk).update(annotation_status=LABELED)
         rev = Annotation.objects.create(
             task=self.task_a, result=[], completed_by=self.reviewer, annotation_type=REVIEWER_ANNOTATION,
-            parent_annotation=self.annotation_a, annotation_status="accepted",
+            parent_annotation=self.annotation_a, annotation_status="unreviewed",
         )
         r = self.post(self.reviewer, "unassign_review_tasks", [self.task_a.id])
         self.assertEqual(r.status_code, 200)
@@ -192,10 +199,10 @@ class UnassignScopeTests(TenantTestCase):
         self.assertIsNone(self.task_a.review_user_id)
 
     def test_checker_unassigns_own_supercheck_by_ids(self):
-        Task.objects.filter(pk=self.task_a.pk).update(task_status="super_checked")
+        Task.objects.filter(pk=self.task_a.pk).update(task_status=REVIEWED)
         sc = Annotation.objects.create(
             task=self.task_a, result=[], completed_by=self.checker, annotation_type=SUPER_CHECKER_ANNOTATION,
-            parent_annotation=self.annotation_a, annotation_status="validated",
+            parent_annotation=self.annotation_a, annotation_status="unvalidated",
         )
         r = self.post(self.checker, "unassign_supercheck_tasks", [self.task_a.id])
         self.assertEqual(r.status_code, 200)

@@ -65,6 +65,7 @@ class PasswordResetTokenTests(SecurityTestCase):
             "user_id": user.pk,
             "exp": datetime.utcnow() + timedelta(hours=1),
             "pwd": user._password_fingerprint(),
+            "purpose": "password_reset",
         }
         payload.update(claims)
         return jwt.encode(payload, RESET_SECRET, algorithm="HS256")

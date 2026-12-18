@@ -2,6 +2,7 @@ import base64
 import os
 from datetime import timezone
 import ast
+from utils.safe_eval import request_literal
 
 import requests
 from django.http import JsonResponse
@@ -75,7 +76,8 @@ from rapidfuzz.distance import Levenshtein
 import sacrebleu
 
 from utils.date_time_conversions import utc_to_ist
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
+from django.db.models import ProtectedError
 
 # Create your views here.
 
@@ -289,7 +291,7 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
 
             if "annotation_status" in dict(request.query_params):
                 ann_status = request.query_params["annotation_status"]
-                ann_status = ast.literal_eval(ann_status)
+                ann_status = request_literal(ann_status, "annotation_status")
 
                 if view == "managerial_view":
                     if not ("req_user" in dict(request.query_params)):
@@ -474,7 +476,7 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
 
             if "review_status" in dict(request.query_params):
                 rew_status = request.query_params["review_status"]
-                rew_status = ast.literal_eval(rew_status)
+                rew_status = request_literal(rew_status, "review_status")
 
                 if view == "managerial_view":
                     if not ("req_user" in dict(request.query_params)):
@@ -718,7 +720,7 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
 
             if "supercheck_status" in dict(request.query_params):
                 supercheck_status = request.query_params["supercheck_status"]
-                supercheck_status = ast.literal_eval(supercheck_status)
+                supercheck_status = request_literal(supercheck_status, "supercheck_status")
 
                 if view == "managerial_view":
                     if not ("req_user" in dict(request.query_params)):
@@ -901,7 +903,7 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
             tas_status = ["incomplete"]
             if "task_status" in dict(request.query_params):
                 tas_status = request.query_params["task_status"]
-                tas_status = ast.literal_eval(tas_status)
+                tas_status = request_literal(tas_status, "task_status")
 
             if (
                 user.role == User.ORGANIZATION_OWNER
@@ -2503,13 +2505,46 @@ class AnnotationViewSet(
             request.user, instance.task.project_id
         ):
             raise PermissionDenied("You may only delete your own annotations.")
-        annotation_id = instance.id
-        annotation = Annotation.objects.get(pk=annotation_id)
-        task = annotation.task
-        task.task_status = INCOMPLETE
-        task.save()
-
-        annotation_response = super().destroy(request)
+        task = instance.task
+        editor = can_edit_project(request.user, task.project_id)
+        # Work other people built on (a review of an annotation, a super check of a review) is never
+        # deleted from here: it would either fail halfway or silently drop their work. A project editor
+        # uses the unassign routes, which remove the whole chain deliberately.
+        if Annotation.objects.filter(parent_annotation=instance).exists():
+            return Response(
+                {
+                    "message": "This annotation has been reviewed or built upon and cannot be deleted."
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+        if not editor and task.task_status in (
+            REVIEWED,
+            SUPER_CHECKED,
+            EXPORTED,
+            FREEZED,
+        ):
+            return Response(
+                {"message": "The task is past this stage; ask a project manager."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        # the task goes back to the stage the deleted work belonged to, and only if the delete succeeded
+        previous_status = {
+            REVIEWER_ANNOTATION: ANNOTATED,
+            SUPER_CHECKER_ANNOTATION: REVIEWED,
+        }.get(instance.annotation_type, INCOMPLETE)
+        try:
+            with transaction.atomic():
+                instance.delete()
+                # an UPDATE of the one column: ``task`` still holds the deleted annotation as
+                # ``correct_annotation`` and saving the whole row would write that stale id back
+                Task.objects.filter(pk=task.pk).update(task_status=previous_status)
+        except ProtectedError:
+            return Response(
+                {
+                    "message": "This annotation has been reviewed or built upon and cannot be deleted."
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
 
         return Response({"message": "Annotation Deleted"}, status=status.HTTP_200_OK)
 

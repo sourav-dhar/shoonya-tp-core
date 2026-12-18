@@ -3,8 +3,86 @@ from rest_framework import serializers
 from .models import *
 from users.serializers import UserProfileSerializer
 
+#: What a person who does not run the project gets to see of the other members (review 5, I4): no phone,
+#: e-mail, pending e-mail, role, activity flag or organisation.
+SLIM_MEMBER_FIELDS = ("id", "username", "first_name", "last_name")
+MEMBER_LIST_FIELDS = (
+    "annotators",
+    "annotation_reviewers",
+    "review_supercheckers",
+    "frozen_users",
+)
+MEMBER_FIELDS = ("created_by",)
 
-class ProjectSerializer(serializers.ModelSerializer):
+
+class SlimMembersForNonEditorsMixin:
+    """Serializers of a project that nest its people: for anybody who is not allowed to edit THAT project
+    (workspace manager of it, owner/Admin of the organisation, superuser) every nested person is cut down
+    to ``SLIM_MEMBER_FIELDS``. Without a request in the context (internal use, ids only) the slim form is
+    used as well; a view that returns the data to a manager passes ``context={"request": request}``."""
+
+    def _is_editor(self, instance):
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        if user is None or not getattr(user, "is_authenticated", False):
+            return False
+        root = self.root
+        cache = getattr(root, "_editable_project_ids", None)
+        if cache is None:
+            from shoonya_backend.scope import editable_projects
+
+            cache = set(editable_projects(user).values_list("pk", flat=True))
+            root._editable_project_ids = cache
+        return instance.pk in cache
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if self._is_editor(instance):
+            return data
+
+        def slim(person):
+            if not isinstance(person, dict):
+                return person
+            return {k: person.get(k) for k in SLIM_MEMBER_FIELDS}
+
+        for field in MEMBER_LIST_FIELDS:
+            if isinstance(data.get(field), list):
+                data[field] = [slim(p) for p in data[field]]
+        for field in MEMBER_FIELDS:
+            if field in data:
+                data[field] = slim(data[field])
+        return data
+
+
+class SafeLabelConfigMixin:
+    """The label config reaches every annotator's browser: a stored value that breaks the policy (see
+    ``label_config_policy``; it can only be a leftover from before wave 5) is replaced by the template of the
+    project type in what is served."""
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        config = data.get("label_config")
+        if config:
+            from .label_config_policy import is_acceptable
+
+            if not is_acceptable(config):
+                data["label_config"] = registry_label_config(instance.project_type)
+        return data
+
+
+def registry_label_config(project_type):
+    """The annotation screen of a project type, as shipped with the server (empty for types without one)."""
+    from .registry_helper import ProjectRegistry
+
+    registry = ProjectRegistry.get_instance()
+    return registry.project_types.get(project_type, {}).get(
+        "label_studio_jsx_payload", ""
+    )
+
+
+class ProjectSerializer(
+    SafeLabelConfigMixin, SlimMembersForNonEditorsMixin, serializers.ModelSerializer
+):
     annotators = UserProfileSerializer(read_only=True, many=True)
     annotation_reviewers = UserProfileSerializer(read_only=True, many=True)
     review_supercheckers = UserProfileSerializer(read_only=True, many=True)
@@ -48,7 +126,14 @@ class ProjectSerializer(serializers.ModelSerializer):
             "k_value",
             "metadata_json",
         ]
+        # never taken from a request: derived from the project type (see create())
+        extra_kwargs = {"label_config": {"read_only": True}}
 
+    def create(self, validated_data):
+        validated_data["label_config"] = registry_label_config(
+            validated_data.get("project_type")
+        )
+        return super().create(validated_data)
 
     def validate(self, attrs):
         """A new project is created inside one organisation: its workspace and the datasets it draws
@@ -73,11 +158,20 @@ class ProjectSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(
                     {"workspace_id": "This workspace belongs to another organisation."}
                 )
+            request = self.context.get("request")
             for dataset in attrs.get("dataset_id") or []:
                 if org is not None and dataset.organisation_id_id != org.pk:
                     raise serializers.ValidationError(
                         {"dataset_id": "This dataset belongs to another organisation."}
                     )
+                # inside the organisation a manager may use only the datasets shared with them
+                if request is not None and getattr(request, "user", None) is not None:
+                    from shoonya_backend.scope import visible_datasets
+
+                    if not visible_datasets(request.user).filter(pk=dataset.pk).exists():
+                        raise serializers.ValidationError(
+                            {"dataset_id": "This dataset is not available to you."}
+                        )
         return attrs
 
 
@@ -97,7 +191,7 @@ class ProjectUpdateSerializer(ProjectSerializer):
         ]
 
 
-class ProjectUsersSerializer(serializers.ModelSerializer):
+class ProjectUsersSerializer(SlimMembersForNonEditorsMixin, serializers.ModelSerializer):
     annotators = UserProfileSerializer(required=True, many=True)
     annotation_reviewers = UserProfileSerializer(required=True, many=True)
     review_supercheckers = UserProfileSerializer(required=True, many=True)
@@ -115,7 +209,9 @@ class ProjectUsersSerializer(serializers.ModelSerializer):
         ]
 
 
-class ProjectSerializerOptimized(serializers.ModelSerializer):
+class ProjectSerializerOptimized(
+    SafeLabelConfigMixin, SlimMembersForNonEditorsMixin, serializers.ModelSerializer
+):
     created_by = UserProfileSerializer(read_only=True)
 
     class Meta:

@@ -43,6 +43,7 @@ from workspaces.views import (
 from drf_yasg import openapi
 from drf_yasg.utils import swagger_auto_schema
 import csv
+from utils.csv_safe import escape_cell
 from django.http import StreamingHttpResponse
 from tasks.views import SentenceOperationViewSet
 from users.utils import get_role_name
@@ -951,7 +952,9 @@ class OrganizationViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
                     yield writer.writerow(headers)
                     print(list(items[0].keys()))
                     for item in items:
-                        yield writer.writerow(item)
+                        yield writer.writerow(
+                            {k: escape_cell(v) for k, v in item.items()}
+                        )
 
                 response = StreamingHttpResponse(
                     iter_items(final_result, Echo()),

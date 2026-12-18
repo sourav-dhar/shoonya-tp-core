@@ -23,9 +23,25 @@ def delete_excess_Notification(user):
 
 
 # @shared_task(queue: "default")
+def clean_user_ids(users_ids):
+    """Sorted, de-duplicated integer ids. Ids written as text (``"7"``) are the same person as ``7``;
+    anything that is not a plain positive integer is dropped (a mixed list used to make ``sort`` fail)."""
+    clean = set()
+    for u_id in users_ids if isinstance(users_ids, (list, tuple, set)) else []:
+        if isinstance(u_id, bool):
+            continue
+        if isinstance(u_id, int):
+            if u_id > 0:
+                clean.add(u_id)
+        elif isinstance(u_id, str) and u_id.isascii() and u_id.isdigit():
+            clean.add(int(u_id))
+    return sorted(clean)
+
+
 def create_notification_handler(
     title, notification_type, users_ids, project_id=None, task_id=None
 ):
+    users_ids = clean_user_ids(users_ids)
     if not notification_aggregated(title, notification_type, users_ids):
         notitification_url = (
             f"/projects/{project_id}/task/{task_id}"
@@ -58,7 +74,7 @@ def create_notification_handler(
 
 
 def notification_aggregated(title, notification_type, users_ids):
-    users_ids.sort()
+    users_ids = clean_user_ids(users_ids)
     existing_notif = Notification.objects.filter(
         notification_type=notification_type, title=title
     )

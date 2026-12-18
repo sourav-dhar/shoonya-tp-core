@@ -339,7 +339,7 @@ def get_status_from_query_params(request, status_type):
         status_value = request.query_params[status_key]
         try:
             parsed = ast.literal_eval(status_value)
-        except (ValueError, SyntaxError):
+        except (ValueError, SyntaxError, MemoryError, RecursionError, TypeError):
             parsed = None
         if not isinstance(parsed, (list, tuple)) or not all(
             isinstance(item, str) for item in parsed
@@ -381,6 +381,58 @@ def assigned_task_ids(project_pk, user, user_type, task_ids):
         .values_list("id", flat=True)
         .distinct()
     )
+
+
+#: Statuses of work that has not been submitted: only these may be given back by the person who did
+#: them (the frontend offers de-allocation for ``unlabeled``, ``unreviewed`` and ``unvalidated`` only).
+SELF_UNASSIGN_STATUSES = frozenset(
+    ["unlabeled", "draft", "skipped", "unreviewed", "unvalidated"]
+)
+#: Task statuses past which a person may no longer withdraw their own work, per unassign route.
+SELF_UNASSIGN_BLOCKED_TASK_STATUS = {
+    "annotator": frozenset(["reviewed", "super_checked", "exported", "freezed"]),
+    "reviewer": frozenset(["super_checked", "exported", "freezed"]),
+    "superchecker": frozenset(["exported", "freezed"]),
+}
+
+
+def caller_edits_project(request, project):
+    """True for the people who may unassign other people's (and finished) work: workspace manager,
+    organisation owner/Admin, superuser."""
+    from shoonya_backend.scope import can_edit_project
+
+    return can_edit_project(request.user, project) or (
+        project.workspace_id_id is not None
+        and project.workspace_id.managers.filter(pk=request.user.pk).exists()
+    )
+
+
+def refuse_destroying_downstream_work(request, project, user_type, flag, status_value, ann):
+    """A response (403) when a person who is NOT a project editor would give back submitted work, work
+    that has child annotations (the reviewer's / super checker's work built on it) or a task that is
+    already past their stage; None when the request is a legitimate withdrawal of unsubmitted work.
+    Project editors are not limited (they may reset finished work, which also removes what depends on it)."""
+    if caller_edits_project(request, project):
+        return None
+    refusal = Response(
+        {
+            "message": "Only unsubmitted work (unlabeled, draft or skipped) that nobody has built on can be "
+            "unassigned by the person who did it; ask a project manager to reset finished work."
+        },
+        status=status.HTTP_403_FORBIDDEN,
+    )
+    if flag and any(s not in SELF_UNASSIGN_STATUSES for s in (status_value or [])):
+        return refusal
+    if ann.exclude(annotation_status__in=SELF_UNASSIGN_STATUSES).exists():
+        return refusal
+    if Annotation_model.objects.filter(parent_annotation__in=ann).exists():
+        return refusal
+    blocked = SELF_UNASSIGN_BLOCKED_TASK_STATUS[user_type]
+    if Task.objects.filter(
+        id__in=ann.values_list("task_id", flat=True), task_status__in=blocked
+    ).exists():
+        return refusal
+    return None
 
 
 def get_annotations_for_project(

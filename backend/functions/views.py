@@ -89,6 +89,8 @@ def _project_and_dataset_for_copy(request):
     if dataset is None:
         raise NotFound("Dataset not found")
     require_org_manager(request.user, dataset.organisation_id)
+    # inside the organisation a manager writes only into datasets shared with them
+    require_dataset_access(request.user, dataset.pk)
     return project, dataset
 
 
@@ -349,7 +351,7 @@ def schedule_sentence_text_translate_job(request):
     automate_missing_data_items = automate_missing_data_items.lower() == "true"
 
     # Convert string list to a list
-    languages = ast.literal_eval(languages)
+    languages = request_literal(languages, "languages")
 
     # Perform checks on the input and output dataset instances
     dataset_instance_check_status = check_translation_function_inputs(
@@ -493,7 +495,7 @@ def schedule_conversation_translation_job(request):
     api_type = request.data["api_type"]
 
     # Convert string list to a list
-    languages = ast.literal_eval(languages)
+    languages = request_literal(languages, "languages")
 
     # Set the batch size based on the api_type
     batch_size = TRANSLATOR_BATCH_SIZES.get(api_type, 75)

@@ -1,6 +1,8 @@
 import tablib
 from django.db.models.query import QuerySet
 
+from utils.csv_safe import escape_row
+
 
 class ResourceMixin:
     """
@@ -11,7 +13,7 @@ class ResourceMixin:
         self.before_export(queryset, *args, **kwargs)
         if queryset is None:
             queryset = self.get_queryset()
-        headers = self.get_export_headers()
+        headers = escape_row(self.get_export_headers())
         data = tablib.Dataset(headers=headers)
         # Return headers
         if export_type == "tsv":
@@ -30,7 +32,7 @@ class ResourceMixin:
             # This is a simple implementation to fix the tablib library which is missing returning the data as
             # generator
             data = tablib.Dataset()
-            data.append(self.export_resource(obj))
+            data.append(escape_row(self.export_resource(obj)))
             if export_type == "tsv":
                 yield data.tsv
             else:

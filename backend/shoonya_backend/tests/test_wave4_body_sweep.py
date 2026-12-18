@@ -83,6 +83,34 @@ def foreign_body(actor_id):
     }
 
 
+#: How the ids of organisation C are written in the body (review 5, I5): the integers of the first sweep, the same
+#: ids as text, as floats, wrapped in a dict (``{"id": 5}``), and lists that mix every kind with junk.
+SHAPES = ("int", "str", "float", "dict", "mixed")
+
+
+def shaped(value, shape):
+    if shape == "int":
+        return value
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value >= ORG_C:
+        return {
+            "str": str(value),
+            "float": float(value),
+            "dict": {"id": value},
+            "mixed": str(value),
+        }[shape]
+    if isinstance(value, list) and value and all(isinstance(v, int) and v >= ORG_C for v in value):
+        if shape == "mixed":
+            return [value[0], str(value[0]), float(value[0]), {"id": value[0]}, None, "x"]
+        return [shaped(v, shape) for v in value]
+    return value
+
+
+def shaped_body(body, shape):
+    return {k: shaped(v, shape) for k, v in body.items()}
+
+
 FOREIGN_QUERY = (
     f"?project_id={P_C}&user_id={U_C}&task_id={T_C}&workspace_id={WS_C}&dataset_id={DS_C}"
     f"&annotator_id={U_C}&reviewer_id={R_C}&superchecker_id={R_C}&userId={U_C}&organisation_id={ORG_C}"
@@ -168,6 +196,10 @@ class IndependentBodyIdSweep(TenantTestCase):
                 "pk", "email", "role", "is_active", "is_approved", "enable_mail", "username", "unverified_email")),
             list(Organization.objects.filter(pk=c.pk).values_list("title")),
             list(Notification.objects.filter(pk=N_C).values_list("seen_json")),
+            # wave 5 (review 5, I5): frozen users, notifications, reviewer / super check links
+            sorted(Notification.objects.filter(reciever_user_id__organization=c).values_list("pk", "title")),
+            sorted(Project.objects.filter(organization_id=c).values_list("pk", "review_supercheckers")),
+            sorted(Task.objects.filter(project_id__organization_id=c).values_list("pk", "super_check_user", "review_user")),
             # links between the organisations
             Task.objects.filter(project_id__organization_id=self.org, annotation_users__organization=c).count(),
             Task.objects.filter(project_id__organization_id=self.org, review_user__organization=c).count(),
@@ -185,6 +217,15 @@ class IndependentBodyIdSweep(TenantTestCase):
             Workspace.objects.filter(organization=c, managers__organization=self.org).count(),
             DatasetInstance.objects.filter(organisation_id=c, users__organization=self.org).count(),
             Task.objects.filter(project_id__organization_id=c, annotation_users__organization=self.org).count(),
+            Project.objects.filter(organization_id=self.org, frozen_users__organization=c).count(),
+            Project.objects.filter(organization_id=self.org, annotation_reviewers__organization=c).count(),
+            Project.objects.filter(organization_id=self.org, review_supercheckers__organization=c).count(),
+            Task.objects.filter(project_id__organization_id=self.org, super_check_user__organization=c).count(),
+            Workspace.objects.filter(organization=self.org, frozen_users__organization=c).count(),
+            Notification.objects.filter(reciever_user_id__organization=c, title__contains="Project A").count(),
+            Notification.objects.filter(reciever_user_id__organization=c).exclude(pk=N_C).count(),
+            Project.objects.filter(organization_id=c, frozen_users__organization=self.org).count(),
+            Project.objects.filter(organization_id=c, review_supercheckers__organization=self.org).count(),
         )
 
     def own_path_id(self, actor, cls_name, action):
@@ -252,20 +293,28 @@ class IndependentBodyIdSweep(TenantTestCase):
                     if url is None:
                         continue
                     reached.add(route)
-                    for variant, query in (("body", ""), ("body+query", FOREIGN_QUERY)):
+                    variants = [("body", "", "int"), ("body+query", FOREIGN_QUERY, "int")] + [
+                        ("body", "", shape) for shape in SHAPES[1:]
+                    ]
+                    for variant, query, shape in variants:
                         if method in ("get", "delete") and variant == "body":
                             continue
                         n += 1
                         queued.clear()
                         mail.outbox = []
-                        where = f"{method.upper()} {url}{'?..' if query else ''} as {label} [{cls_name}.{action}]"
+                        where = (
+                            f"{method.upper()} {url}{'?..' if query else ''} as {label} "
+                            f"[{cls_name}.{action}] ids={shape}"
+                        )
                         status, body, after = "EXC", "", base
                         try:
                             with transaction.atomic():
                                 if method == "get":
                                     resp = client.get(url + query)
                                 else:
-                                    resp = getattr(client, method)(url + query, foreign_body(actor.pk), format="json")
+                                    resp = getattr(client, method)(
+                                        url + query, shaped_body(foreign_body(actor.pk), shape), format="json"
+                                    )
                                 status = resp.status_code
                                 body = (b"".join(resp.streaming_content) if getattr(resp, "streaming", False) else resp.content).decode(errors="ignore")
                                 try:
@@ -291,7 +340,7 @@ class IndependentBodyIdSweep(TenantTestCase):
                         mails = [m.to for m in mail.outbox if any("@c.test" in t for t in m.to)]
                         if mails:
                             findings.append(f"MAIL {where} -> {status} to {mails}")
-        self.assertGreater(n, 1500, "the sweep did not run")
+        self.assertGreater(n, 4000, "the sweep did not run")
         # every route of ours that has a ViewSet action or a view must have been reached by at least one call
         missing = []
         for route, p in walk(get_resolver().url_patterns):

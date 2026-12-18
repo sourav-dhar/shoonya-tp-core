@@ -1,6 +1,7 @@
 import datetime
 from dateutil.relativedelta import relativedelta
 from celery import shared_task
+from utils.csv_safe import safe_to_csv
 import pandas as pd
 from django.conf import settings
 from django.core.mail import EmailMultiAlternatives
@@ -23,6 +24,7 @@ from .models import Organization
 from users.models import User
 from projects.models import Project, ANNOTATION_STAGE, REVIEW_STAGE
 from users.utils import get_role_name
+from users.report_recipients import drop_schedules, may_receive_org_report
 from projects.utils import (
     convert_seconds_to_hours,
     get_audio_project_types,
@@ -607,6 +609,10 @@ def send_user_reports_mail_org(
 
     user = User.objects.get(id=user_id)
     organization = Organization.objects.get(pk=org_id)
+    # the person may have been demoted, deactivated or moved since the report was requested or scheduled
+    if not may_receive_org_report(user, organization.pk):
+        drop_schedules(user, organization_id=organization.pk)
+        return
     if project_type == "AllAudioProjects":
         proj_objs = Project.objects.filter(
             organization_id=org_id,
@@ -726,7 +732,7 @@ def send_user_reports_mail_org(
     df = pd.DataFrame.from_dict(final_reports)
     df = df.fillna("NA")
 
-    content = df.to_csv(index=False)
+    content = safe_to_csv(df, index=False)
     content_type = "text/csv"
     filename = f"{organization.title}_payments_analytics.csv"
 
@@ -1453,7 +1459,7 @@ def send_project_analytics_mail_org(
 
     df = pd.DataFrame.from_dict(final_result)
 
-    content = df.to_csv(index=False)
+    content = safe_to_csv(df, index=False)
     content_type = "text/csv"
     filename = f"{organization.title}_project_analytics.csv"
     message = f"""
@@ -1660,7 +1666,7 @@ def send_user_analytics_mail_org(
 
     df = pd.DataFrame.from_dict(final_result)
 
-    content = df.to_csv(index=False)
+    content = safe_to_csv(df, index=False)
     content_type = "text/csv"
     filename = f"{organization.title}_user_analytics.csv"
 

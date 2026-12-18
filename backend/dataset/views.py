@@ -453,7 +453,9 @@ class DatasetInstanceViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
         projects = apps.get_model("projects", "Project").objects.filter(dataset_id=pk)
 
         # Serialize the projects and return them to the frontend
-        serializer = ProjectSerializer(projects, many=True)
+        serializer = ProjectSerializer(
+            projects, many=True, context={"request": request}
+        )
 
         # Add new fields to the serializer data to show project exprot status and date
         for project in serializer.data:
