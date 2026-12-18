@@ -1,0 +1,37 @@
+name: backend-tests
+
+# Runs the throwaway docker test stack (docker-compose-test.yml: its own Postgres in tmpfs and its own Redis, no
+# published ports, dummy credentials) on every pull request and on master. It is the documented gate of
+# docs/DEPLOY_LINODE.md "Tests". No secret is used.
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-tests:
+    name: backend-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the test image
+        run: docker compose -f docker-compose-test.yml build web
+
+      - name: Django test suite
+        run: docker compose -f docker-compose-test.yml run --rm web python manage.py test shoonya_backend --noinput
+
+      - name: Migrations match the models
+        run: docker compose -f docker-compose-test.yml run --rm web python manage.py makemigrations --check --dry-run
+
+      - name: Tear down the test stack
+        if: always()
+        run: docker compose -f docker-compose-test.yml down -v
