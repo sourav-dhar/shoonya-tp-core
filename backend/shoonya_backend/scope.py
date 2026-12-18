@@ -195,6 +195,26 @@ def bounded_id_filter(ids=None, start=None, end=None):
     return {"id__gte": first, "id__lte": last}
 
 
+def require_org_owner_to_change(user, instance, data, fields):
+    """403 when a caller who is not an organisation owner / Admin / superuser changes one of ``fields`` of
+    ``instance`` to a different value (review 4, Minor: a workspace manager could set ``public_analytics`` and
+    ``is_archived`` by PATCH although the archive routes are owner-only). A value equal to the stored one is
+    allowed, because the frontend sends the whole form back on every save."""
+    if is_org_wide(user):
+        return
+    from rest_framework.fields import BooleanField
+
+    for field in fields:
+        if field not in data:
+            continue
+        try:
+            wanted = BooleanField().to_internal_value(data.get(field))
+        except Exception:
+            wanted = object()  # not a valid boolean: not the stored value either
+        if wanted != getattr(instance, field):
+            raise PermissionDenied("Only an organisation owner can change %s." % field)
+
+
 def visible_organizations(user):
     from organizations.models import Organization
 

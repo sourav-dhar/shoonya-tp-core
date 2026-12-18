@@ -350,3 +350,52 @@ class InviteRobustnessTests(TenantTestCase):
         self.assertEqual(self.post(self.manager, "request_user", ["m1@x.test"]).status_code, 201)
         throttling.store.clear()
         self.assertEqual(self.post(self.owner, "generate", ["again@x.test"]).status_code, 201)
+
+
+class OwnerOnlySettingsTests(TenantTestCase):
+    """public_analytics (workspace) and is_archived (workspace, project): only owner / Admin change them by PATCH."""
+
+    def patch(self, user, url, body):
+        return self.client_for(user).patch(url, body, format="json")
+
+    def test_workspace_manager_cannot_change_public_analytics_or_is_archived(self):
+        url = f"/workspaces/{self.ws_a.pk}/"
+        current = self.ws_a.public_analytics
+        for body in ({"public_analytics": not current}, {"is_archived": True}):
+            self.assertEqual(self.patch(self.manager, url, body).status_code, 403, body)
+        self.ws_a.refresh_from_db()
+        self.assertEqual((self.ws_a.public_analytics, self.ws_a.is_archived), (current, False))
+
+    def test_the_frontends_unchanged_form_still_saves_for_a_manager(self):
+        url = f"/workspaces/{self.ws_a.pk}/"
+        body = {
+            "workspace_name": "A ws renamed",
+            "is_archived": False,
+            "public_analytics": self.ws_a.public_analytics,
+        }
+        response = self.patch(self.manager, url, body)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.ws_a.refresh_from_db()
+        self.assertEqual(self.ws_a.workspace_name, "A ws renamed")
+
+    def test_owner_can_change_them(self):
+        # (the Admin role may not edit workspaces at all: is_particular_workspace_manager, unchanged)
+        url = f"/workspaces/{self.ws_a.pk}/"
+        wanted = not self.ws_a.public_analytics
+        response = self.patch(self.owner, url, {"public_analytics": wanted})
+        self.assertEqual(response.status_code, 200, response.content)
+        self.ws_a.refresh_from_db()
+        self.assertEqual(self.ws_a.public_analytics, wanted)
+
+    def test_project_is_archived_by_patch_only_for_owner_or_admin(self):
+        url = f"/projects/{self.project_a.pk}/"
+        self.assertEqual(self.patch(self.manager, url, {"is_archived": True}).status_code, 403)
+        self.project_a.refresh_from_db()
+        self.assertFalse(self.project_a.is_archived)
+        # an unchanged value, and other fields, still save for the manager
+        response = self.patch(self.manager, url, {"is_archived": False, "title": "Project A edited"})
+        self.assertEqual(response.status_code, 200, response.content)
+        response = self.patch(self.owner, url, {"is_archived": True})
+        self.assertEqual(response.status_code, 200, response.content)
+        self.project_a.refresh_from_db()
+        self.assertTrue(self.project_a.is_archived)

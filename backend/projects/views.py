@@ -82,6 +82,7 @@ from shoonya_backend.scope import (
     dataset_ids_in_scope,
     parse_plain_id,
     require_dataset_access,
+    require_org_owner_to_change,
     require_project_view,
     same_organization,
     users_in_organization,
@@ -2278,8 +2279,9 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
         """
         Update project details
         """
-        # creating notifications
         project = Project.objects.get(pk=pk)
+        require_org_owner_to_change(request.user, project, request.data, ("is_archived",))
+        # creating notifications
         title = f"{project.title}:{project.id} Project has been updated"
         notification_type = "project_update"
         notification_ids = get_userids_from_project_id(
@@ -2295,6 +2297,9 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
     @is_project_editor
     @project_is_archived
     def partial_update(self, request, pk=None, *args, **kwargs):
+        require_org_owner_to_change(
+            request.user, Project.objects.get(pk=pk), request.data, ("is_archived",)
+        )
         return super().partial_update(request, pk, *args, **kwargs)
 
     @is_project_editor
