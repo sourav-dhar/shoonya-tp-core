@@ -32,6 +32,14 @@ jobs:
       - name: Migrations match the models
         run: docker compose -f docker-compose-test.yml run --rm web python manage.py makemigrations --check --dry-run
 
+      # The inherited tests outside the gate (users/tests.py, workspaces/tests.py): four of them fail on master and
+      # are listed in scripts/ci/known-failures.txt. The step is red on a new failure and on a listed test that
+      # now passes, so the list can neither hide a regression nor go stale.
+      - name: Inherited app tests, compared with the known failures
+        run: |
+          docker compose -f docker-compose-test.yml run --rm web python manage.py test users workspaces organizations tasks dataset projects functions loging notifications --noinput 2>&1 | tee app-tests.log || true
+          python3 scripts/ci/check_known_failures.py app-tests.log scripts/ci/known-failures.txt
+
       - name: Tear down the test stack
         if: always()
         run: docker compose -f docker-compose-test.yml down -v
