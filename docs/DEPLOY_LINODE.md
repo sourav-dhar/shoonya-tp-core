@@ -391,9 +391,28 @@ the read-only glossary calls), reload Caddy, and run the Playwright check in the
 - Compose says a variable is missing: you ran `docker compose` directly; use `deploy/linode/compose.sh`.
 - Disk usage: `docker system df` (read-only) and `du -sh /var/backups/shoonya`.
 
+## Turning on email (SMTP)
+
+`/opt/shoonya/smtp.env` is already filled in except for the password: Gmail host `smtp.gmail.com`, port 587, STARTTLS
+on, SSL off, the username and from-address set to the sending account, and `SMTP_PASSWORD=` empty. Until a password is
+added the stack runs normally; trying to send a mail is refused by the SMTP server and the error is logged (the
+password-reset request still answers its usual message, and nothing crashes). Add the password from your own
+terminal, with a Gmail **App Password** (Google account, Security, 2-Step Verification, App passwords), not the
+account password:
+
+```
+ssh -t -i ~/.ssh/shoonya_linode shoonya@172.232.101.109 'nano /opt/shoonya/smtp.env'      # set SMTP_PASSWORD=<app password>, save
+ssh -i ~/.ssh/shoonya_linode shoonya@172.232.101.109 '/opt/shoonya/backend/deploy/linode/compose.sh up -d'
+```
+
+The second command recreates only the Django and Celery containers (they re-read the file). Keep the file at mode 600
+(`ls -l /opt/shoonya/smtp.env`). Variable names read by `settings.py`: `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_USE_TLS`,
+`EMAIL_USE_SSL`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `DEFAULT_FROM_EMAIL`. Gmail rejects a From address other than the
+sending account.
+
 ## Owner follow-ups
 
-- Fill `/opt/shoonya/smtp.env`; until then reset links and invite codes are only written to the `web` log.
+- Add the Gmail app password to `/opt/shoonya/smtp.env` (see "Turning on email"); until then mail is refused and logged, not delivered.
 - Decide on the third-party calls above (transliteration logs, xlit API, glossary API).
 - Set `REACT_APP_JOIN_EMAIL` at the next frontend build.
 - Enforce the Content-Security-Policy after a trial period (see Architecture).
