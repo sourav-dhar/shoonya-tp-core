@@ -367,7 +367,9 @@ class Prediction(models.Model):
     #     db_table = 'prediction'
 
 
-EXPORT_DIR = "/usr"
+# Where JSON export files are written. The default keeps the upstream location; deployments whose app
+# user cannot write to /usr (the Linode stack) point EXPORT_DIR at a writable directory.
+EXPORT_DIR = os.getenv("EXPORT_DIR", "/usr")
 UPLOAD_DIR = "/usr"
 MEDIA_ROOT = "/usr"
 
@@ -377,6 +379,7 @@ class DataExport(object):
     @staticmethod
     def save_export_files(project, now, get_args, data, md5, name):
         """Generate two files: meta info and result file and store them locally for logging"""
+        os.makedirs(EXPORT_DIR, exist_ok=True)
         filename_results = os.path.join(EXPORT_DIR, name + ".json")
         filename_info = os.path.join(EXPORT_DIR, name + "-info.json")
         annotation_number = Annotation.objects.filter(task__project_id=project).count()

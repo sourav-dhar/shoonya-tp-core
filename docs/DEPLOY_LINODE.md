@@ -1,0 +1,376 @@
+# Deploying Shoonya TP on a single Linode server
+
+Runbook for the stack defined in `docker-compose-linode.yml`. It contains no secrets: every secret lives
+in files on the server (`/opt/shoonya/.env.prod`, `/opt/shoonya/smtp.env`, `/opt/shoonya/admin-credentials.txt`)
+and is generated there.
+
+## Architecture
+
+```
+Internet --80/443--> Caddy (TLS, compression, security headers)
+                       |-- app host --> static frontend build  (/opt/shoonya/frontend, SPA with HashRouter)
+                       `-- api host --> web (gunicorn, 3 workers, :8000, internal)
+                                          |-- db     Postgres 11   (named volume, internal)
+                                          `-- redis  Redis 7       (named volume, internal)
+                     celery           worker, queue "default"
+                     celery-low       worker, queue "functions" (low priority)
+                     celery-beat      scheduler (DatabaseScheduler, schedule lives in Postgres)
+                     migrate          one-shot: migrate + collectstatic on every `up`
+```
+
+- Only Caddy publishes ports (80 and 443). Postgres, Redis and gunicorn exist only on the compose network.
+  The Linode cloud firewall (TCP 22/80/443 and ICMP) and `ufw` (same ports, default deny) sit in front.
+  Note that Docker-published ports bypass `ufw`, so never add `ports:` to any service except Caddy.
+- Hostnames: free `sslip.io` names that resolve to the server IP. Caddy obtains real Let's Encrypt certificates
+  for them. The two hostnames are set in one place, `APP_HOST` and `API_HOST` in `/opt/shoonya/.env.prod`;
+  CORS, CSRF, `ALLOWED_HOSTS`, `FRONTEND_URL` and the Caddy site addresses are all derived from them.
+- Django runs with `ENV=prod` (so `DEBUG` is off) and `PROD_SECURITY=true` (secure cookies, HSTS, trust of the
+  proxy's `X-Forwarded-Proto`). Without `PROD_SECURITY` the settings behave exactly as in development.
+- Email is optional. With no `EMAIL_HOST` in `smtp.env`, outgoing mail (password resets, invites) is written to
+  the `web` log instead of being sent; nothing fails.
+- Containers log to stdout; Docker rotates the logs (10 MB x 5 per container).
+- The Django containers run as an unprivileged user (uid 10001, all capabilities dropped, `no-new-privileges`),
+  with a 512 MB tmpfs `/tmp` (JSON exports go to `EXPORT_DIR=/tmp/exports`) and memory and pids limits per service
+  (web 1.5 GB, celery 1 GB, celery-low 1.5 GB, beat 512 MB, db 1.5 GB). gunicorn runs 3 `gthread` workers with 4
+  threads each and recycles a worker after about 2000 requests. The nltk `punkt` tokenizer is baked into the image,
+  so starting a container needs no network.
+- **Every API route requires a login by default** (`DEFAULT_PERMISSION_CLASSES = IsAuthenticated`). The only
+  anonymous routes are the ones the frontend needs before login: `POST /users/auth/jwt/create` (login),
+  `POST /users/auth/reset_password` (forgot and reset password), `PATCH /users/invite/<code>/accept/` (sign-up from an
+  invite), `GET /users/languages/fetch/` and `GET /organizations/public/<id>/cumulative_tasks_count/`. A new view is
+  therefore private unless it opts out in `shoonya_backend/access.py` style. Never rely on a `@permission_classes`
+  decorator on a ViewSet method: DRF ignores it. `python manage.py test shoonya_backend` (see "Tests") fails if any
+  other route answers an anonymous request.
+- Rate limits (per client IP, counted in Redis so all workers share them): login 10 per minute and 100 per hour,
+  password reset 5 per minute and 20 per hour, invite sign-up 10 per minute. Over the limit the API answers
+  `429` with a `Retry-After` header. Override with `LOGIN_THROTTLE_MINUTE`, `LOGIN_THROTTLE_HOUR`,
+  `RESET_THROTTLE_MINUTE`, `RESET_THROTTLE_HOUR`, `SIGNUP_THROTTLE_MINUTE` in `.env.prod` (for example `30/min`
+  when many annotators sign in from one office network).
+- Login and reset give no hints: unknown email and wrong password return the same message, and "forgot password"
+  answers the same for every address (the mail only goes to real, active, approved accounts). Reset links are bound
+  to the account, single use and valid for two hours. Accounts that are not approved (`is_approved`, set when an
+  organisation owner approves a requested user) or are inactive cannot log in; superusers are exempt from the
+  approval flag.
+- Token lifetimes: access token 1 day, refresh token 7 days (`JWT_ACCESS_DAYS`, `JWT_REFRESH_DAYS`). The frontend
+  does not refresh expired access tokens (its refresh helper is used only by the Label Studio screens, and the
+  backend has no `/users/auth/jwt/refresh` route), so users sign in again after a day. A 1-hour access token
+  would log annotators out mid-task until the frontend learns to refresh.
+- The Django admin, `/session/`, `/swagger/` and `/redoc/` are not served on the public hostnames (Caddy answers
+  404). Caddy also rejects, before they reach Django, writes to `/organizations/public/*`, its detail route, and
+  `/users/invite/pending_users*` / `request_user*` without an `Authorization: JWT` header. These edge rules are
+  defence in depth; the application enforces the same through permissions.
+- Content-Security-Policy: the app host enforces `object-src 'none'; base-uri 'self'; frame-ancestors 'self';
+  form-action 'self'` and sends the full policy as `Content-Security-Policy-Report-Only` (self-hosted scripts, Google
+  Fonts, the API host and the third-party hosts listed below). The landing, sign-in, sign-up and forgot-password pages
+  produce no violations, but the annotation screens could not be exercised against real project data. Open the
+  logged-in pages in a browser with the console open for a while, and when it stays clean change the header name in
+  `deploy/linode/Caddyfile` from `Content-Security-Policy-Report-Only` to `Content-Security-Policy`.
+
+Server layout:
+
+| Path | What |
+|---|---|
+| `/opt/shoonya/backend` | this repository's working tree (rsync'd, no `.git`) |
+| `/opt/shoonya/frontend` | frontend `build/` output served by Caddy |
+| `/opt/shoonya/.env.prod` | hostnames and secrets, mode 600 |
+| `/opt/shoonya/smtp.env` | SMTP settings, mode 600 (optional, template-first) |
+| `/opt/shoonya/admin-credentials.txt` | first admin login, mode 600 |
+| `/var/backups/shoonya` | nightly database dumps |
+
+Helper: `deploy/linode/compose.sh <docker compose args>` runs compose with the right project directory and
+`--env-file`. Use it for everything below (on the server: `/opt/shoonya/backend/deploy/linode/compose.sh`).
+
+## First-time setup
+
+### 1. Server hardening (once, in this order)
+
+Run as root over SSH key, keep a second session open until each step is verified.
+
+1. Install Docker from the official apt repository (`docker-ce`, `docker-compose-plugin`); set the daemon's
+   default log options in `/etc/docker/daemon.json` (`json-file`, `max-size 10m`, `max-file 5`).
+2. Create the deploy user: `adduser --disabled-password shoonya`, copy root's `authorized_keys` to it,
+   `usermod -aG docker shoonya`, and give it passwordless sudo through `/etc/sudoers.d/90-shoonya`
+   (key-only login, so there is no password to type). Verify from a second connection:
+   `ssh shoonya@HOST 'sudo -n true && docker ps'`.
+3. Only then lock SSH down with `deploy/linode/sshd-hardening.conf`, installed as
+   `/etc/ssh/sshd_config.d/00-hardening.conf` (no root login, no passwords, no agent forwarding, no remote
+   forwarding; the `00-` prefix makes it win over cloud-init's drop-in). Local (`-L`) forwarding stays on only for the
+   admin tunnel below; set `AllowTcpForwarding no` if you prefer `docker exec` for admin work. `sshd -t && systemctl reload ssh`, then verify a *new* connection works as
+   `shoonya` and that root and password logins are refused. Check with `sudo sshd -T | grep -E 'permitroot|passwordauth'`.
+4. `ufw`: `default deny incoming`, `allow 22/tcp`, `allow 80/tcp`, `allow 443/tcp`, then `ufw enable`.
+5. `fail2ban` with an `sshd` jail (`backend = systemd`, 5 tries in 10 minutes, 1 hour ban).
+6. `unattended-upgrades` for security updates (`/etc/apt/apt.conf.d/20auto-upgrades`; no automatic reboot).
+7. A 2 GB swapfile (`/swapfile`, in `/etc/fstab`, `vm.swappiness=10`).
+8. Time sync: `timedatectl set-ntp true` (systemd-timesyncd is on by default on Ubuntu 24.04).
+
+### 2. Secrets and env files
+
+On the server, as `shoonya`, create `/opt/shoonya/.env.prod` from `.env.prod.example` (mode 600):
+
+```
+umask 077
+cp /opt/shoonya/backend/.env.prod.example /opt/shoonya/.env.prod
+# then fill SECRET_KEY, SECRET_KEY_RESET_PASSWORD and DB_PASSWORD with `openssl rand -hex ...`
+# (see the comments in the template; hex avoids characters Compose would interpolate)
+chmod 600 /opt/shoonya/.env.prod
+```
+
+Create `/opt/shoonya/smtp.env` (mode 600) from `smtp.env.example`; leave `EMAIL_HOST` empty until you have an SMTP
+account.
+
+### 3. Frontend build (on your laptop)
+
+In the frontend repository on `master` (`git pull` first):
+
+```
+GENERATE_SOURCEMAP=false CI=false PUBLIC_URL=/ REACT_APP_BASE_URL=https://api.<ip-with-dashes>.sslip.io npm run build
+rsync -az --delete -e "ssh -i ~/.ssh/shoonya_linode" build/ shoonya@HOST:/opt/shoonya/frontend/
+```
+
+`REACT_APP_BASE_URL` is baked into the bundle, so a hostname change needs a rebuild (see "Change the domain").
+Set `REACT_APP_JOIN_EMAIL` (a bare address, never `mailto:`) in the same command when you want the Join panel's
+contact link; unset, the panel says the address is not set up.
+
+### 4. Backend: copy and start
+
+```
+rsync -az --delete -e "ssh -i ~/.ssh/shoonya_linode" \
+  --include='.env*.example' --exclude='.env*' --exclude='.git/' --exclude='.github/' \
+  --exclude='postgres_data/' --exclude='node_modules/' --exclude='__pycache__/' --exclude='*.pyc' \
+  --exclude='logs/' --exclude='*.log' --exclude='*.sql' --exclude='smtp.env' --exclude='*credentials*' \
+  ./ shoonya@HOST:/opt/shoonya/backend/
+ssh shoonya@HOST
+cd /opt/shoonya/backend && deploy/linode/compose.sh up -d --build
+```
+
+The first image build is slow (it compiles Python 3.7 dependencies; several minutes on this server).
+`up` runs the one-shot `migrate` service first (migrations and `collectstatic`), then starts `web`, the three Celery
+services and Caddy. Caddy requests the certificates on first start; the DNS names must resolve to the server and
+ports 80 and 443 must be reachable.
+
+### 5. First data: organisation and admin
+
+Generate the admin password on the server into `/opt/shoonya/admin-credentials.txt` (mode 600, `KEY=value` lines
+`ADMIN_EMAIL` and `ADMIN_PASSWORD`), then:
+
+```
+cd /opt/shoonya/backend
+deploy/linode/compose.sh run --rm --no-deps --user "$(id -u):$(id -g)" \
+  -v /opt/shoonya/admin-credentials.txt:/run/admin-credentials:ro \
+  web python manage.py shell < deploy/linode/create_admin.py
+```
+
+`create_admin.py` is idempotent. It creates the organisation "Shoonya TP" and an admin user with role 5
+(Organization Owner, the same as the local setup), staff and superuser flags, approved, and attached to the
+organisation, which the frontend profile and project pages need. It prints no secrets. Read the credentials from the
+file when you log in, then consider changing the password in the app.
+
+### 6. Backups
+
+```
+sudo install -m 644 /opt/shoonya/backend/deploy/linode/shoonya-backup.service /etc/systemd/system/
+sudo install -m 644 /opt/shoonya/backend/deploy/linode/shoonya-backup.timer   /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now shoonya-backup.timer
+sudo systemctl start shoonya-backup.service      # run once now
+systemctl list-timers shoonya-backup.timer
+```
+
+See "Backup and restore" below.
+
+## Deploy and update
+
+Code change:
+
+```
+# laptop, backend repo, on the branch you want live
+rsync ... (the command from step 4)
+ssh shoonya@HOST 'cd /opt/shoonya/backend && deploy/linode/compose.sh up -d --build'
+```
+
+`up -d --build` rebuilds the image, re-runs `migrate`, and recreates only the containers whose image or
+configuration changed. Frontend change: rebuild and rsync `build/` as in step 3; Caddy serves the new files with no
+restart (`index.html` is sent with `no-cache`).
+
+Check the result:
+
+```
+deploy/linode/compose.sh ps                    # all services should be (healthy); migrate exits 0
+curl -sI https://<app-host>/ | head -1
+```
+
+Rollback: rsync the previous working tree (or check out the previous commit and rsync) and run `up -d --build`
+again. Migrations are forward-only; restore a backup if a migration must be undone.
+
+## Logs
+
+```
+deploy/linode/compose.sh logs --tail 100 web          # gunicorn access and error log
+deploy/linode/compose.sh logs --tail 100 celery celery-low celery-beat
+deploy/linode/compose.sh logs --tail 100 caddy        # TLS issuance, proxy errors
+journalctl -u shoonya-backup.service                  # nightly backup runs
+sudo journalctl -u ssh -u fail2ban                    # SSH and bans
+```
+
+Docker keeps at most 5 x 10 MB per container. If SMTP is not configured, mails appear in the `web` log.
+
+## Change the domain
+
+Everything derives from two values, so moving to a real domain is one edit plus a rebuild of the frontend:
+
+1. Point two DNS A records (for example `app.example.org` and `api.example.org`) at the server IP and wait for them to resolve.
+2. Edit `APP_HOST` and `API_HOST` in `/opt/shoonya/.env.prod`.
+3. `deploy/linode/compose.sh up -d` (recreates `web`, Celery and Caddy; Caddy fetches new certificates).
+4. Rebuild the frontend with the new `REACT_APP_BASE_URL=https://<api-host>` and rsync it (step 3).
+5. Check `curl -sI https://<app-host>/` and a login. Old tokens keep working (same `SECRET_KEY`).
+
+## Backup and restore
+
+Nightly at 02:30 UTC (08:00 IST, with up to 5 minutes of random delay) `shoonya-backup.timer` runs
+`deploy/linode/backup.sh`: a compressed plain-SQL `pg_dump` (`--clean --if-exists --no-owner`) written to
+`/var/backups/shoonya/shoonya-<UTC stamp>.sql.gz` (directory mode 700, files mode 600), integrity-checked with
+`gzip -t`, and dumps older than 14 days are deleted. A dump is written to a `.partial` file first, so a failed run
+never leaves a bad file behind.
+
+Run one by hand: `sudo systemctl start shoonya-backup.service` (or `sudo deploy/linode/backup.sh`).
+
+**Prove a dump restores (non-destructive):**
+
+```
+sudo /opt/shoonya/backend/deploy/linode/restore-test.sh [/var/backups/shoonya/shoonya-<stamp>.sql.gz]
+```
+
+It restores into a scratch database `restore_test_<stamp>`, counts tables, users, organisations and migrations,
+prints `RESTORE TEST PASSED`, and drops the scratch database. The live database is not touched. Do this after the
+first backup and now and then afterwards.
+
+**Real restore (disaster recovery or moving servers):**
+
+```
+cd /opt/shoonya/backend
+deploy/linode/compose.sh stop web celery celery-low celery-beat
+gunzip -c /var/backups/shoonya/shoonya-<stamp>.sql.gz | \
+  deploy/linode/compose.sh exec -T db sh -c 'psql -U "$POSTGRES_USER" -v ON_ERROR_STOP=1 -d "$POSTGRES_DB"'
+deploy/linode/compose.sh up -d
+```
+
+The dump contains `DROP ... IF EXISTS` statements, so it replaces the existing tables in place. For a fresh server,
+bring the stack up first (empty database), then run the restore command.
+
+**Off-box copies are a follow-up.** Backups currently live on the same disk as the database, so they do not protect
+against losing the server. Next step: sync `/var/backups/shoonya` to a GCS or other object-storage bucket (for
+example `rclone sync` from a second systemd unit), with credentials kept on the server only.
+
+## Rotate secrets
+
+- **`SECRET_KEY`**: edit `.env.prod`, then `deploy/linode/compose.sh up -d`. This invalidates every issued login
+  token and session, so all users sign in again.
+- **`SECRET_KEY_RESET_PASSWORD`**: same; only outstanding reset links stop working.
+- **`DB_PASSWORD`**: the database keeps the password it was created with, so change both. Generate the new value
+  on the server and keep it off the command line (this form reads it from a variable and sends the SQL on stdin):
+  ```
+  NEW=$(openssl rand -hex 24)
+  printf "ALTER USER \"%s\" PASSWORD '%s';\n" "$(grep ^DB_USER= /opt/shoonya/.env.prod | cut -d= -f2)" "$NEW" |
+    deploy/linode/compose.sh exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+  sed -i "s/^DB_PASSWORD=.*/DB_PASSWORD=$NEW/" /opt/shoonya/.env.prod && unset NEW
+  deploy/linode/compose.sh up -d
+  ```
+  Take a backup first.
+- **SMTP credentials**: edit `smtp.env`, then `deploy/linode/compose.sh up -d`.
+- **Admin password**: change it in the app, or rerun the `create_admin.py` step after editing the credentials
+  file *and* resetting the user with `manage.py changepassword`.
+- **SSH key**: add the new key to `/home/shoonya/.ssh/authorized_keys`, verify a new session, then remove the old one.
+
+Never paste secrets into commands that other users can see in `ps`, into the repository, or into chat.
+
+## Django admin access (SSH tunnel)
+
+The admin is not on the public hostnames. From your own machine:
+
+```
+SHOONYA_HOST=<server ip> SHOONYA_KEY=~/.ssh/shoonya_linode deploy/linode/admin-tunnel.sh
+# then open http://localhost:8001/admin/ and sign in with a superuser; Ctrl-C closes the tunnel
+```
+
+The script finds the `web` container's address on the server and forwards `localhost:8001` to it over SSH
+(`ssh -L`), so the admin never touches the internet. Without the script:
+`ssh -N -L 8001:<web container ip>:8000 shoonya@HOST`, where the address comes from
+`docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' shoonya-web-1`.
+For shell-level admin tasks use `deploy/linode/compose.sh exec web python manage.py shell`.
+
+## Tests
+
+The authorization, password-reset, throttling and export tests live in `backend/shoonya_backend/tests/`. They need
+Postgres (ArrayField), so run them against a throwaway database, never the live one. With Docker, build the image,
+start a scratch Postgres and Redis and run:
+
+```
+docker compose run --rm web python manage.py test shoonya_backend --noinput
+```
+
+(A minimal compose file for this is a `postgres:11` with `tmpfs` data, a `redis` and the `backend/Dockerfile` image
+with `backend/` bind-mounted; set `ENV=prod`, `SECRET_KEY`, `DB_*`, `REDIS_HOST` and `NLTK_DATA`.) Run them before
+every deploy. The sweep test walks every URL of the project and fails if a route outside the public list answers an
+anonymous request, which is what catches the "decorator on a ViewSet method is ignored" mistake.
+
+## Third-party calls that leave the server (owner decision pending)
+
+Nothing below was changed. Annotator text can reach servers run by AI4Bharat, so decide whether that is acceptable
+for your data before real annotators work with sensitive text.
+
+| Call | Made by | What it sends |
+|---|---|---|
+| `POST https://backend.shoonya.ai4bharat.org/logs/transliteration_selection/` | the bundled `@ai4bharat/indic-transliterate` library, in the browser, whenever a user picks a transliteration suggestion | a JSON log of the typing session: the language, the typed (romanised) word, the suggestions and the selected one, steps and a random session id (the call is hard-coded in the library, not our API) |
+| `GET/POST https://xlit-api.ai4bharat.org/tl/` and `/languages` | the same library, when no `customApiURL` is given | the word being transliterated and the language. The app passes `customApiURL=<our API>/tasks/xlit-api/generic/transliteration/` in most places, but our backend has no such route, so it needs checking which screens still fall back to the AI4Bharat host |
+| `https://glossary-api.ai4bharat.org/glossary-explorer/...` | the glossary screens (`src/redux/actions/api/Glossary/*`) | glossary phrases, domains, suggested edits, votes and the sentences searched for (I did not verify whether an auth header is attached; check `src/redux/actions/api/Glossary/*`) |
+| Google Fonts (`fonts.googleapis.com`, `fonts.gstatic.com`) | the vendored Label Studio build and the transliteration library | the visitor's IP address and browser, no annotation data |
+| Task media on `*.e2enetworks.net` and `sosnm1.shakticloud.ai` | the browser, when a project's audio files are hosted there | nothing from our data; it downloads the task's audio |
+
+Options if you decide against the first three: rebuild the frontend with those calls removed or pointed at your own
+services (the frontend repo is the place to change it), or block the hosts at the network level (the CSP in Report-Only
+mode would then list them; once enforced it limits `connect-src` to exactly these hosts).
+
+## Patching routine
+
+- **Server OS**: `unattended-upgrades` installs security updates nightly with no automatic reboot. Once a month run
+  `sudo apt-get update && sudo apt-get upgrade`, then `[ -f /var/run/reboot-required ] && sudo reboot` (all containers
+  come back by themselves; check with `compose.sh ps`).
+- **Docker images**: Docker and the base images are not covered by unattended-upgrades. Monthly, pull the newer
+  base images and rebuild: `compose.sh pull db redis caddy && compose.sh build --pull web && compose.sh up -d`. The
+  application image is Python 3.7 (end of life), Django 3.2 (security support ends April 2024 for 3.2.x
+  releases published by Django itself; 3.2.25 was the last) and Postgres 11 (end of life), pinned by upstream
+  Shoonya; plan an upgrade of Python, Django and Postgres together. Until then, `backend/deploy/requirements-security.txt`
+  holds the patched Django, requests and Pillow that `label-studio` pins down.
+- **Python packages**: bump what you can in `requirements-security.txt` (label-studio pins the rest), rebuild, run the
+  tests, deploy.
+- **Backups**: take one before every upgrade (`sudo deploy/linode/backup.sh`).
+
+## Monitoring and failures
+
+- If the nightly backup fails, `shoonya-backup-failed.service` writes `/var/backups/shoonya/BACKUP_FAILED` and a
+  journal line (`journalctl -t shoonya-backup -p err`); the next good backup removes the marker. Install the extra unit
+  with the other two: `sudo install -m 644 deploy/linode/shoonya-backup-failed.service /etc/systemd/system/`.
+- Docker does not restart a container that is merely `unhealthy`; `restart: unless-stopped` only covers crashes
+  and reboots. Check `compose.sh ps` after deploys.
+- Follow-up for the owner: an external uptime check on `https://<app-host>/` and `https://<api-host>/users/languages/fetch/`
+  (any free monitor) with an email alert, and a monthly run of `restore-test.sh`.
+
+## Troubleshooting
+
+- Certificate not issued: `compose.sh logs caddy`. Check that both names resolve to the server IP
+  (`dig +short <host>`), that ports 80/443 are open in the cloud firewall and `ufw`, and mind Let's Encrypt rate limits.
+  `caddy_data` persists certificates across restarts; do not delete that volume.
+- `web` unhealthy: `compose.sh logs web`; the usual cause is a missing or wrong value in `.env.prod`.
+- Compose says a variable is missing: you ran `docker compose` directly; use `deploy/linode/compose.sh`.
+- Disk usage: `docker system df` (read-only) and `du -sh /var/backups/shoonya`.
+
+## Owner follow-ups
+
+- Fill `/opt/shoonya/smtp.env`; until then reset links and invite codes are only written to the `web` log.
+- Decide on the third-party calls above (transliteration logs, xlit API, glossary API).
+- Set `REACT_APP_JOIN_EMAIL` at the next frontend build.
+- Enforce the Content-Security-Policy after a trial period (see Architecture).
+- Move to a real domain, add off-box encrypted backups, an external uptime monitor and a monthly restore test.
+- Restrict SSH (port 22) to your own addresses in the Linode cloud firewall; the server cannot do that for you.
+- Plan the Python / Django / Postgres upgrade, and add token refresh to the frontend so access tokens can be short.
+- The deploy user has passwordless sudo and Docker access, which is root-equivalent, so the backup script that root runs
+  from `/opt/shoonya/backend/deploy/linode/` adds no exposure beyond that. Keep the SSH key private.

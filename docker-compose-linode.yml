@@ -1,0 +1,232 @@
+# Production stack for a single Linode host (Caddy + Django/gunicorn + Celery + Postgres 11 + Redis).
+# Runbook: docs/DEPLOY_LINODE.md
+#
+# Layout on the server (everything under /opt/shoonya):
+#   /opt/shoonya/.env.prod      secrets and the two hostnames (mode 600, never in git; template: .env.prod.example)
+#   /opt/shoonya/smtp.env       SMTP settings (mode 600; template: smtp.env.example), optional
+#   /opt/shoonya/frontend/      built frontend (CRA `build/` output), served by Caddy
+#   /opt/shoonya/backend/       this repository's working tree
+#
+# Always run through deploy/linode/compose.sh, which passes --env-file for ${VAR} interpolation:
+#   deploy/linode/compose.sh up -d --build
+#
+# Only Caddy publishes ports (80 and 443). Postgres, Redis and gunicorn are reachable on the
+# internal compose network only.
+
+name: shoonya
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+# Settings derived from the two hostnames in .env.prod. Change APP_HOST / API_HOST there, nowhere else.
+x-django-environment: &django-environment
+  ENV: prod
+  LOGGING: "false"
+  PROD_SECURITY: "true"
+  ALLOWED_HOSTS: "${API_HOST:?set API_HOST in .env.prod},localhost,127.0.0.1,web"
+  CORS_ALLOWED_ORIGINS: "https://${APP_HOST:?set APP_HOST in .env.prod}"
+  CSRF_TRUSTED_ORIGINS: "https://${APP_HOST},https://${API_HOST}"
+  FRONTEND_URL: "https://${APP_HOST}"
+  FRONTEND_URL_FOR_RESET_PASSWORD: "https://${APP_HOST}"
+  API_URL: "https://${API_HOST}"
+  DOMAIN: "${APP_HOST}"
+  DB_HOST: db
+  DB_PORT: "5432"
+  DB_NAME: "${DB_NAME:?set DB_NAME in .env.prod}"
+  DB_USER: "${DB_USER:?set DB_USER in .env.prod}"
+  DB_PASSWORD: "${DB_PASSWORD:?set DB_PASSWORD in .env.prod}"
+  CELERY_BROKER_URL: redis://redis:6379
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  # JSON project exports are written here (the image's default, /usr, is not writable by the app user).
+  EXPORT_DIR: /tmp/exports
+
+x-django: &django
+  build:
+    context: ./backend
+  image: shoonya-backend:linode
+  restart: unless-stopped
+  user: "10001:10001"
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  # Writable scratch space (exports, celery beat pidfile) without making the image filesystem writable.
+  tmpfs:
+    - /tmp:size=512m,mode=1777
+  env_file:
+    - ../.env.prod
+    - path: ../smtp.env
+      required: false
+  environment:
+    <<: *django-environment
+  logging: *logging
+
+services:
+  db:
+    image: postgres:11
+    restart: unless-stopped
+    mem_limit: 1536m
+    pids_limit: 200
+    environment:
+      POSTGRES_USER: "${DB_USER:?set DB_USER in .env.prod}"
+      POSTGRES_PASSWORD: "${DB_PASSWORD:?set DB_PASSWORD in .env.prod}"
+      POSTGRES_DB: "${DB_NAME:?set DB_NAME in .env.prod}"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    logging: *logging
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    mem_limit: 256m
+    pids_limit: 100
+    command: ["redis-server", "--appendonly", "yes", "--save", "", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    logging: *logging
+
+  # One-shot: applies migrations and collects Django static files (admin CSS/JS) into the shared volume.
+  # Runs as root because the fresh named volume is root-owned; it does not serve traffic.
+  migrate:
+    <<: *django
+    user: "0:0"
+    cap_drop: []
+    restart: "no"
+    command: sh -c "python manage.py migrate --noinput && python manage.py collectstatic --noinput"
+    volumes:
+      - djangostatic:/usr/src/backend/static
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  web:
+    <<: *django
+    mem_limit: 1536m
+    pids_limit: 256
+    command: >
+      gunicorn shoonya_backend.wsgi
+      --bind 0.0.0.0:8000
+      --worker-class gthread
+      --workers 3
+      --threads 4
+      --timeout 300
+      --max-requests 2000
+      --max-requests-jitter 200
+      --worker-tmp-dir /dev/shm
+      --access-logfile -
+      --error-logfile -
+    volumes:
+      - djangostatic:/usr/src/backend/static:ro
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:8000/admin/login/', headers={'Host': 'localhost'}), timeout=8).status == 200 else 1)"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  celery:
+    <<: *django
+    mem_limit: 1g
+    pids_limit: 128
+    command: celery -A shoonya_backend.celery worker -Q default -n default@%h --concurrency=2 --loglevel=info
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A shoonya_backend.celery inspect ping -d default@$$HOSTNAME --timeout 15 >/dev/null 2>&1"]
+      interval: 60s
+      timeout: 30s
+      retries: 3
+      start_period: 60s
+
+  # Low-priority queue ("functions").
+  celery-low:
+    <<: *django
+    mem_limit: 1536m
+    pids_limit: 128
+    command: celery -A shoonya_backend.celery worker -Q functions -n functions@%h --concurrency=2 --loglevel=info
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A shoonya_backend.celery inspect ping -d functions@$$HOSTNAME --timeout 15 >/dev/null 2>&1"]
+      interval: 60s
+      timeout: 30s
+      retries: 3
+      start_period: 60s
+
+  celery-beat:
+    <<: *django
+    mem_limit: 512m
+    pids_limit: 64
+    # The pidfile is removed first so a restarted container never trips over a stale one.
+    command: sh -c "rm -f /tmp/celerybeat.pid; exec celery -A shoonya_backend.celery beat --loglevel=info --pidfile=/tmp/celerybeat.pid"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      # beat has no remote-control endpoint; check that the process named in its pidfile is alive.
+      test: ["CMD-SHELL", "kill -0 $$(cat /tmp/celerybeat.pid)"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    mem_limit: 256m
+    pids_limit: 100
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      APP_HOST: "${APP_HOST:?set APP_HOST in .env.prod}"
+      API_HOST: "${API_HOST:?set API_HOST in .env.prod}"
+    volumes:
+      - ./deploy/linode/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${FRONTEND_DIR:-../frontend}:/srv/frontend:ro
+      - djangostatic:/srv/django-static:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      web:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    logging: *logging
+
+volumes:
+  pgdata:
+  redisdata:
+  djangostatic:
+  caddy_data:
+  caddy_config:

@@ -43,7 +43,8 @@ def create_empty_log_for_next_day(container_client):
 
 
 class TransliterationSelectionViewSet(APIView):
-    # permission_classes = (IsAuthenticated,)
+    permission_classes = (IsAuthenticated,)
+
     def post(self, request):
         serializer = TransliterationSerializer(data=request.data)
         if serializer.is_valid():
@@ -131,6 +132,8 @@ class TransliterationSelectionViewSet(APIView):
 
 
 class TransliterationLogView(APIView):
+    permission_classes = (IsAuthenticated,)
+
     def post(self, request):
         # Validate that the payload contains exactly three words
         if len(request.data) != 5:

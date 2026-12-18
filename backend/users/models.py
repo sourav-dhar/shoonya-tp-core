@@ -5,6 +5,8 @@ from smtplib import (
     SMTPRecipientsRefused,
     SMTPServerDisconnected,
 )
+import hashlib
+import hmac
 import socket
 import jwt
 from datetime import datetime, timedelta
@@ -289,21 +291,43 @@ class User(AbstractBaseUser, PermissionsMixin):
         ) as e:
             raise Exception("Failed to send the email. Please try again later.")
 
-    def generate_reset_token(self, user_id):
-        # Setting token expiration time (2 hours)
+    def _password_fingerprint(self):
+        """Keyed hash of the current password hash. It changes as soon as the password does, which
+        makes a reset token single use. Uses the reset secret, so it reveals nothing about the hash.
+        """
+        secret = os.getenv("SECRET_KEY_RESET_PASSWORD") or ""
+        return hmac.new(
+            secret.encode(), (self.password or "").encode(), hashlib.sha256
+        ).hexdigest()[:32]
+
+    def generate_reset_token(self, user_id=None):
+        """Reset token bound to this account (user_id claim), valid for 2 hours and until the
+        password next changes (pwd claim). The user_id argument is kept for compatibility; the
+        token is always issued for this user."""
         expiration_time = datetime.utcnow() + timedelta(hours=2)
         secret_key = os.getenv("SECRET_KEY_RESET_PASSWORD")
 
-        # Creating the payload containing user ID and expiration time
         payload = {
-            "user_id": user_id,
+            "user_id": self.pk,
             "exp": expiration_time,
+            "pwd": self._password_fingerprint(),
         }
+        return jwt.encode(payload, secret_key, algorithm="HS256")
 
-        # Signing the payload with a secret key
-        token = jwt.encode(payload, secret_key, algorithm="HS256")
-
-        return token
+    def verify_reset_token(self, token):
+        """True only for an unexpired token that was issued for this user and has not been used."""
+        secret_key = os.getenv("SECRET_KEY_RESET_PASSWORD")
+        if not token or not secret_key:
+            return False
+        try:
+            payload = jwt.decode(token, secret_key, algorithms=["HS256"])
+        except jwt.InvalidTokenError:  # bad signature, malformed, expired, ...
+            return False
+        if str(payload.get("user_id")) != str(self.pk):
+            return False
+        return hmac.compare_digest(
+            str(payload.get("pwd", "")), self._password_fingerprint()
+        )
 
 
 class CustomPeriodicTask(models.Model):

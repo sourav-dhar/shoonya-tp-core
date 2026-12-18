@@ -19,6 +19,10 @@ frontend/
 
 # Env
 .env*
+!.env.prod.example
+smtp.env
+*credentials*
+*.log
 virtualenv/
 myvenv/
 venv/

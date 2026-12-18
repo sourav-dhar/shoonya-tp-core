@@ -1,0 +1,107 @@
+# Caddy configuration for the Linode stack. Hostnames come from the environment
+# (APP_HOST / API_HOST, set in /opt/shoonya/.env.prod), so switching domain never touches this file.
+{
+	# HTTP/3 needs UDP 443, which the cloud firewall does not open.
+	servers {
+		protocols h1 h2
+	}
+}
+
+# Shared security headers. Argument 1 is the X-Frame-Options value.
+(security_headers) {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "{args[0]}"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+		-Server
+	}
+}
+
+# Frontend: static single-page app (HashRouter, so deep links never reach the server).
+{$APP_HOST} {
+	import security_headers SAMEORIGIN
+	encode zstd gzip
+
+	root * /srv/frontend
+
+	# Content-Security-Policy. The directives that cannot break the app are enforced. The full policy runs
+	# in Report-Only mode first (violations show in the browser console, nothing is blocked): the Label
+	# Studio annotation screens load task media from arbitrary https hosts and could not be exercised
+	# against real project data. After a trial period, rename the second header to Content-Security-Policy.
+	header Content-Security-Policy "object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'"
+	header Content-Security-Policy-Report-Only "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self' https://{$API_HOST} https://xlit-api.ai4bharat.org https://backend.shoonya.ai4bharat.org https://glossary-api.ai4bharat.org https://*.e2enetworks.net; frame-src 'self'; worker-src 'self' blob:"
+
+	# Hashed build assets: a missing file is a real 404, never index.html.
+	handle /static/* {
+		header Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+
+	# Everything else: serve the file if it exists, otherwise fall back to index.html.
+	handle {
+		header Cache-Control "no-cache"
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+# API: Django behind gunicorn, plus the admin's static files.
+{$API_HOST} {
+	import security_headers DENY
+	encode zstd gzip
+
+	# JSON only: nothing from this host should ever be rendered or framed.
+	header Content-Security-Policy "default-src 'none'; frame-ancestors 'none'"
+
+	# Dataset imports can be large.
+	request_body {
+		max_size 100MB
+	}
+
+	# --- Edge guards (defence in depth next to the application's own permissions) ---------------
+	# The admin, DRF login pages and API docs are not public. The Django admin stays reachable
+	# through an SSH tunnel to the web container (see docs/DEPLOY_LINODE.md).
+	@hidden path /admin /admin/* /session /session/* /swagger /swagger/* /swagger.json /swagger.yaml /redoc /redoc/*
+	handle @hidden {
+		respond "Not Found" 404
+	}
+
+	# Organisation "public" routes: the frontend only ever GETs /organizations/public/<id>/cumulative_tasks_count/.
+	@org_public_write {
+		path /organizations/public/*
+		not method GET HEAD OPTIONS
+	}
+	handle @org_public_write {
+		respond "Forbidden" 403
+	}
+	@org_public_detail path_regexp ^/organizations/public/[^/]+/?$
+	handle @org_public_detail {
+		respond "Forbidden" 403
+	}
+
+	# Invite endpoints that list or create users need a JWT; reject anonymous calls at the edge.
+	@invite_anon {
+		path /users/invite/pending_users* /users/invite/request_user*
+		not header Authorization JWT*
+	}
+	handle @invite_anon {
+		respond "Forbidden" 403
+	}
+
+	handle_path /static/* {
+		root * /srv/django-static
+		header Cache-Control "public, max-age=86400"
+		file_server
+	}
+
+	handle {
+		reverse_proxy web:8000 {
+			transport http {
+				# gunicorn --timeout is 300s
+				response_header_timeout 310s
+			}
+		}
+	}
+}
