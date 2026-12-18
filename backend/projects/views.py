@@ -45,6 +45,7 @@ from users.models import User
 import ast
 from projects.serializers import (
     ProjectSerializer,
+    ProjectUpdateSerializer,
     ProjectUsersSerializer,
     ProjectSerializerOptimized,
 )
@@ -73,7 +74,17 @@ from .tasks import (
     filter_data_items,
 )
 
-from shoonya_backend.scope import require_project_view, same_organization
+from shoonya_backend.scope import (
+    ScopedViewSetMixin,
+    dataset_ids_in_scope,
+    parse_plain_id,
+    require_dataset_access,
+    require_project_view,
+    same_organization,
+    users_in_organization,
+    visible_projects,
+    visible_users,
+)
 from workspaces.models import Workspace
 from .decorators import (
     PERMISSION_ERROR,
@@ -1190,7 +1201,7 @@ def convert_annotation_result_to_formatted_json(
     return transcribed_json_modified
 
 
-class ProjectViewSet(viewsets.ModelViewSet):
+class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
     """
     Project ViewSet
     """
@@ -1199,16 +1210,17 @@ class ProjectViewSet(viewsets.ModelViewSet):
     serializer_class = ProjectSerializer
     permission_classes = (IsAuthenticated,)
 
-    def initial(self, request, *args, **kwargs):
-        """Every /projects/<id>/... route (about 60 actions) is first checked against project membership:
-        a project of another organisation, or one the caller is not part of, does not exist for them.
-        The per-action role decorators then decide what a member may do."""
-        super().initial(request, *args, **kwargs)
-        pk = self.kwargs.get("pk")
-        if pk is not None and str(pk).isascii() and str(pk).isdigit():
-            project = Project.objects.filter(pk=int(pk)).first()
-            if project is not None:
-                require_project_view(request.user, project)
+    def get_serializer_class(self):
+        if self.action in ("update", "partial_update"):
+            return ProjectUpdateSerializer
+        return ProjectSerializer
+
+    def scoped_objects(self):
+        """Every /projects/<id>/... route (about 60 actions) only exists for the projects the caller may
+        see: another organisation's project, or one the caller is not part of, answers 404 whatever the
+        action, and ``get_object()`` and ``get_queryset()`` are limited to the same set. The per-action
+        role decorators then decide what a member may do."""
+        return visible_projects(self.request.user)
 
     def retrieve(self, request, pk, *args, **kwargs):
         """
@@ -1862,6 +1874,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
             )
 
     @action(detail=True, methods=["post"], url_name="remove_frozen_user")
+    @is_project_editor
     def remove_frozen_user(self, request, pk=None):
         if "ids" in dict(request.data):
             ids = request.data.get("ids", "")
@@ -3654,7 +3667,10 @@ class ProjectViewSet(viewsets.ModelViewSet):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             # check the all the ids in the list are valid or not if valid then add them to the project
-            annotators = User.objects.filter(id__in=ids)
+            # only people of the project's own organisation can be added
+            annotators = users_in_organization(request.user, ids).filter(
+                organization_id=project.organization_id_id
+            )
             if not annotators:
                 return Response(
                     {"message": "annotator does not exist"},
@@ -3714,7 +3730,10 @@ class ProjectViewSet(viewsets.ModelViewSet):
                     {"message": "key doesnot match"},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            users = User.objects.filter(id__in=ids)
+            # only people of the project's own organisation can be added
+            users = users_in_organization(request.user, ids).filter(
+                organization_id=project.organization_id_id
+            )
             if not users:
                 return Response(
                     {"message": "user does not exist"}, status=status.HTTP_404_NOT_FOUND
@@ -3779,7 +3798,10 @@ class ProjectViewSet(viewsets.ModelViewSet):
                     {"message": "key doesnot match"},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            users = User.objects.filter(id__in=ids)
+            # only people of the project's own organisation can be added
+            users = users_in_organization(request.user, ids).filter(
+                organization_id=project.organization_id_id
+            )
             if not users:
                 return Response(
                     {"message": "user does not exist"}, status=status.HTTP_404_NOT_FOUND
@@ -4312,6 +4334,15 @@ class ProjectViewSet(viewsets.ModelViewSet):
                     ret_dict = {"message": "export_dataset_instance_id is required!"}
                     ret_status = status.HTTP_400_BAD_REQUEST
                     return Response(ret_dict, status=ret_status)
+                # the data is written into this dataset: it must be one of the project's organisation
+                if not DatasetInstance.objects.filter(
+                    pk=parse_plain_id(export_dataset_instance_id),
+                    organisation_id=project.organization_id_id,
+                ).exists():
+                    return Response(
+                        {"message": "Dataset not found"},
+                        status=status.HTTP_404_NOT_FOUND,
+                    )
 
                 annotation_fields = output_dataset_info["fields"]["annotations"]
                 task_annotation_fields = []
