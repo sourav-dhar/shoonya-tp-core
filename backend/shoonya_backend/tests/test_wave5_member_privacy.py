@@ -78,7 +78,9 @@ class CoMemberPrivacyTests(TenantTestCase):
     def test_manager_lists_keep_the_full_record(self):
         c = self.client_for(self.manager)
         text = self.text(c.get("/projects/projects_list/optimized/"))
-        self.assertIn("owner@a.test", text)  # created_by of the project, in full
+        # created_by of the project (the owner) is the one person the manager has no business with: slim since wave 7
+        # (test_wave7_creator); the members the manager runs stay in full (below)
+        self.assertNotIn("owner@a.test", text)
         text = self.text(c.get(f"/workspaces/{self.ws_a.id}/projects/"))
         self.assertIn("reviewer@a.test", text)
 

@@ -1,11 +1,15 @@
 from rest_framework import serializers
 
 from .models import *
-from users.serializers import UserProfileSerializer
+from users.serializers import (
+    SLIM_PERSON_FIELDS,
+    UserProfileSerializer,
+    slim_person_unless_contactable,
+)
 
 #: What a person who does not run the project gets to see of the other members (review 5, I4): no phone,
 #: e-mail, pending e-mail, role, activity flag or organisation.
-SLIM_MEMBER_FIELDS = ("id", "username", "first_name", "last_name")
+SLIM_MEMBER_FIELDS = SLIM_PERSON_FIELDS
 MEMBER_LIST_FIELDS = (
     "annotators",
     "annotation_reviewers",
@@ -38,6 +42,17 @@ class SlimMembersForNonEditorsMixin:
     def to_representation(self, instance):
         data = super().to_representation(instance)
         if self._is_editor(instance):
+            # an editor sees the creator in full only when they may view that person's contact details (review 7, M-5:
+            # a workspace manager got the phone number and pending e-mail of the organisation owner who made the project)
+            if isinstance(data.get("created_by"), dict):
+                root = self.root
+                cache = getattr(root, "_contact_visible", None)
+                if cache is None:
+                    cache = root._contact_visible = {}
+                request = self.context.get("request")
+                data["created_by"] = slim_person_unless_contactable(
+                    getattr(request, "user", None), instance.created_by, data["created_by"], cache
+                )
             return data
 
         def slim(person):

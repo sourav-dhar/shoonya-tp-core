@@ -3,7 +3,7 @@ from rest_framework import serializers
 
 from .models import *
 from users.models import User
-from users.serializers import UserProfileSerializer
+from users.serializers import UserProfileSerializer, slim_person_unless_contactable
 
 
 class WorkspaceSerializer(serializers.ModelSerializer):
@@ -26,6 +26,21 @@ class WorkspaceSerializer(serializers.ModelSerializer):
             "frozen_users",
             "public_analytics",
         ]
+
+    def to_representation(self, instance):
+        """The creator is shown in full only to somebody who may view that person's contact details (review 7, M-5);
+        without a request in the context the slim form is used."""
+        data = super().to_representation(instance)
+        if isinstance(data.get("created_by"), dict):
+            root = self.root
+            cache = getattr(root, "_contact_visible", None)
+            if cache is None:
+                cache = root._contact_visible = {}
+            request = self.context.get("request")
+            data["created_by"] = slim_person_unless_contactable(
+                getattr(request, "user", None), instance.created_by, data["created_by"], cache
+            )
+        return data
 
 
 class WorkspaceUpdateSerializer(WorkspaceSerializer):

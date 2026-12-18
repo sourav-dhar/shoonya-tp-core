@@ -29,7 +29,7 @@ from rest_framework.decorators import action, api_view
 from rest_framework.permissions import IsAuthenticated
 from django.core.paginator import Paginator
 from drf_yasg.utils import swagger_auto_schema
-from shoonya_backend.pagination import CustomPagination, clamp_records
+from shoonya_backend.pagination import CustomPagination, clamp_page, clamp_records
 from projects.decorators import is_org_owner
 from shoonya_backend.scope import (
     ScopedViewSetMixin,
@@ -248,9 +248,8 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
     def list(self, request, *args, **kwargs):
         user_id = request.user.id
         user = request.user
-        page_number = None
-        if "page" in dict(request.query_params):
-            page_number = request.query_params["page"]
+        # a request without ``page`` is page 1 (it used to be the whole list, past the 200 row cap)
+        page_number = request.query_params.get("page", 1)
         records = 10
         if "records" in dict(request.query_params):
             # at most 200 rows a page, whatever is asked (and a number that is not one is the default page)
@@ -289,6 +288,10 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
             if exist_req_user:
                 user_id = int(req_user)
             from projects.utils import get_audio_project_types
+
+            # who may see the e-mail of the other people who worked on a task: the editors of the project (a
+            # manager of another workspace who was added as a plain member is not one)
+            caller_edits = can_edit_project(user, proj_objs[0])
 
             if "annotation_status" in dict(request.query_params):
                 ann_status = request.query_params["annotation_status"]
@@ -635,6 +638,11 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
                         if parent_annotator_object
                         else "-"
                     )
+                    task_obj["parent_annotator_username"] = (
+                        parent_annotator_object[0].completed_by.username
+                        if parent_annotator_object
+                        else "-"
+                    )
                     task_objs.append(task_obj)
                 task_objs.sort(key=lambda x: x["id"])
                 ordered_tasks = []
@@ -644,7 +652,9 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
                     tas = tas.values()[0]
                     tas["review_status"] = task_obj["annotation_status"]
                     tas["user_mail"] = task_obj["user_mail"]
-                    tas["annotator_mail"] = task_obj["parent_annotator_mail"]
+                    tas["annotator_username"] = task_obj["parent_annotator_username"]
+                    if caller_edits:
+                        tas["annotator_mail"] = task_obj["parent_annotator_mail"]
                     if proj_type == "ContextualTranslationEditing":
                         if rew_status[0] in [
                             "draft",
@@ -836,6 +846,16 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
                         if annotator_object
                         else "-"
                     )
+                    task_obj["reviewer_username"] = (
+                        reviewer_object[0].completed_by.username
+                        if reviewer_object
+                        else "-"
+                    )
+                    task_obj["annotator_username"] = (
+                        annotator_object[0].completed_by.username
+                        if annotator_object
+                        else "-"
+                    )
                     task_objs.append(task_obj)
 
                 task_objs.sort(key=lambda x: x["id"])
@@ -847,8 +867,11 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
                     tas = tas.values()[0]
                     tas["supercheck_status"] = task_obj["annotation_status"]
                     tas["user_mail"] = task_obj["user_mail"]
-                    tas["reviewer_mail"] = task_obj["reviewer_mail"]
-                    tas["annotator_mail"] = task_obj["annotator_mail"]
+                    tas["reviewer_username"] = task_obj["reviewer_username"]
+                    tas["annotator_username"] = task_obj["annotator_username"]
+                    if caller_edits:
+                        tas["reviewer_mail"] = task_obj["reviewer_mail"]
+                        tas["annotator_mail"] = task_obj["annotator_mail"]
                     if proj_type == "ContextualTranslationEditing":
                         if supercheck_status[0] in [
                             "draft",
@@ -1802,6 +1825,12 @@ class AnnotationViewSet(
             ret_dict = {"message": "Task is already reviewed and accepted!"}
             ret_status = status.HTTP_403_FORBIDDEN
             return Response(ret_dict, status=ret_status)
+        # a review is started on a task the annotator has submitted; on a task still with the annotator or already
+        # past the review (super checked, exported, freezed) it would reset the task and hang a review on finished work
+        if task.task_status != ANNOTATED:
+            ret_dict = {"message": "Only an annotated task can be reviewed!"}
+            ret_status = status.HTTP_403_FORBIDDEN
+            return Response(ret_dict, status=ret_status)
 
         parent_annotation_id = request.data["parent_annotation"]
         parent_annotation = Annotation.objects.get(pk=parent_annotation_id)
@@ -1875,17 +1904,15 @@ class AnnotationViewSet(
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
-        if annotation_obj.annotation_type == REVIEWER_ANNOTATION:
-            is_revised = False
-            if annotation_obj.annotation_status == TO_BE_REVISED:
-                update_notification(annotation_obj, task)
-                is_revised = True
-
-        elif annotation_obj.annotation_type == SUPER_CHECKER_ANNOTATION:
-            is_rejected = False
-            if annotation_obj.annotation_type == REJECTED:
-                update_notification(annotation_obj, task)
-                is_rejected = True
+        # The notification ("sent back for revision") is sent after the author and the finished-work checks below
+        # (review 7, M-8: it used to go out before them, so anybody in the project could trigger it by patching somebody
+        # else's review). ``is_rejected`` stays False: the old test compared the annotation TYPE with a status string, so
+        # it never held and never sent anything.
+        is_revised = (
+            annotation_obj.annotation_type == REVIEWER_ANNOTATION
+            and annotation_obj.annotation_status == TO_BE_REVISED
+        )
+        is_rejected = False
 
         is_acoustic_project_type = (
             True
@@ -1926,6 +1953,8 @@ class AnnotationViewSet(
         )
         if refusal is not None:
             return refusal
+        if is_revised:
+            update_notification(annotation_obj, task)
 
         is_ocr_sc_or_sce = (
             True
@@ -2953,7 +2982,9 @@ def get_celery_tasks(request):
 
     if "error" in filtered_tasks:
         return JsonResponse({"message": filtered_tasks["error"]}, status=503)
-    page_number = request.GET.get("page")
+    # without ``page`` the superuser's queue screen gets the whole queue; a ``page`` that is empty or not a number is
+    # page 1 (an empty one used to switch the pagination off)
+    page_number = clamp_page(request.GET["page"]) if "page" in request.GET else None
     page_size = clamp_records(request.GET.get("page_size", 10))
     data = paginate_queryset(filtered_tasks, page_number, page_size)
     return JsonResponse(data["results"], safe=False)
