@@ -1,3 +1,4 @@
+import hmac
 import json
 import os
 from http.client import responses
@@ -13,19 +14,30 @@ from rest_framework import viewsets, status
 import re
 from rest_framework.response import Response
 from rest_framework.permissions import AllowAny, IsAuthenticated
+from django.db.models.functions import Lower
 from django.contrib.auth.hashers import check_password, make_password
 from django.contrib.auth import password_validation
+from django.core.validators import validate_email
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.db import connections
+from django.db import IntegrityError, connections, transaction
 import threading
 from shoonya_backend.access import ActionAccessMixin
 from shoonya_backend.scope import (
+    ScopedViewSetMixin,
+    can_view_user_activity,
     max_assignable_role,
+    parse_plain_id,
     require_org_owner,
     same_organization,
     visible_users,
 )
 from shoonya_backend.throttling import (
+    EmailChangeHourThrottle,
+    EmailChangeMinuteThrottle,
+    EmailVerifyHourThrottle,
+    EmailVerifyMinuteThrottle,
+    InviteHourThrottle,
+    InviteMinuteThrottle,
     PasswordChangeHourThrottle,
     PasswordChangeMinuteThrottle,
     LoginHourThrottle,
@@ -80,6 +92,7 @@ from django.core.mail import send_mail, EmailMultiAlternatives
 from workspaces.views import WorkspaceCustomViewSet
 from .utils import generate_random_string, get_role_name
 from rest_framework_simplejwt.tokens import RefreshToken
+from users.authentication import tokens_for
 from dotenv import load_dotenv
 import logging
 from workspaces.views import WorkspaceusersViewSet
@@ -114,6 +127,46 @@ def _max_assignable_role(user):
     return max_assignable_role(user)
 
 
+#: Most addresses one invite / request / re-invite call may carry.
+MAX_EMAILS_PER_CALL = 200
+
+
+def _distinct_emails(raw):
+    """Distinct stripped strings of a JSON list, or None when it is not a non-empty list of at most
+    MAX_EMAILS_PER_CALL strings (the views answer 400 instead of crashing)."""
+    if not isinstance(raw, list) or not raw or len(raw) > MAX_EMAILS_PER_CALL:
+        return None
+    if not all(isinstance(item, str) for item in raw):
+        return None
+    return list(dict.fromkeys(item.strip() for item in raw))
+
+
+BAD_EMAIL_LIST = {
+    "message": "Please send a list of between 1 and %d email addresses." % MAX_EMAILS_PER_CALL
+}
+
+
+def _users_by_email(emails):
+    """lower-cased address -> User row, for the addresses that already have an account of any kind."""
+    return {
+        user.email.lower(): user
+        for user in User.objects.annotate(lowered=Lower("email")).filter(
+            lowered__in=[e.lower() for e in emails]
+        )
+    }
+
+
+def _is_pending_request(user):
+    """A placeholder made by request_user: no invite, never accepted, not approved, not a superuser."""
+    return (
+        not user.is_superuser
+        and not user.has_accepted_invite
+        and not user.is_approved
+        and not Invite.objects.filter(user=user).exists()
+    )
+
+
+PROFILE_IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 FORBIDDEN_ORG = {"message": "You do not belong to this organization!"}
 FORBIDDEN_ROLE = {"message": "You cannot assign that role."}
 
@@ -124,11 +177,21 @@ def _is_ascii_id(value):
     return text.isascii() and text.isdigit() and len(text) < 19
 
 
-class InviteViewSet(ActionAccessMixin, viewsets.ViewSet):
+class InviteViewSet(ActionAccessMixin, ScopedViewSetMixin, viewsets.ViewSet):
     permission_classes = (IsAuthenticated,)
+    # The only URL value is the invite code of the public sign-up call (checked against the Invite
+    # table together with the invitee's email), not an object id.
+    scoped_id_kwarg = None
+    lookup_value_regex = "[A-Za-z0-9]{1,64}"
     # Accepting an invite happens before the user can log in.
     public_actions = ("sign_up_user",)
-    throttles_by_action = {"sign_up_user": (SignUpMinuteThrottle,)}
+    throttles_by_action = {
+        "sign_up_user": (SignUpMinuteThrottle,),
+        # each of these mails invitation links or writes accounts for addresses the caller names
+        "invite_users": (InviteMinuteThrottle, InviteHourThrottle),
+        "re_invite": (InviteMinuteThrottle, InviteHourThrottle),
+        "request_user": (InviteMinuteThrottle, InviteHourThrottle),
+    }
 
     @swagger_auto_schema(request_body=InviteGenerationSerializer)
     @is_organization_owner
@@ -140,13 +203,15 @@ class InviteViewSet(ActionAccessMixin, viewsets.ViewSet):
         Invite users to join your organization. This generates a new invite
         with an invite code or adds users to an existing one.
         """
-        all_emails = request.data.get("emails")
-        distinct_emails = list(set(all_emails))
+        distinct_emails = _distinct_emails(request.data.get("emails"))
+        if distinct_emails is None:
+            return Response(BAD_EMAIL_LIST, status=status.HTTP_400_BAD_REQUEST)
         organization_id = request.data.get("organization_id")
         users = []
+        claimed = []
         try:
             org = Organization.objects.get(id=organization_id)
-        except Organization.DoesNotExist:
+        except (Organization.DoesNotExist, ValueError, TypeError):
             return Response(
                 {"message": "Organization not found"}, status=status.HTTP_404_NOT_FOUND
             )
@@ -160,41 +225,40 @@ class InviteViewSet(ActionAccessMixin, viewsets.ViewSet):
         already_existing_emails = []
         valid_user_emails = []
         invalid_emails = []
-        existing_emails_set = set(Invite.objects.values_list("user__email", flat=True))
-        own_invites = set(
-            Invite.objects.filter(user__organization_id=org.id).values_list(
-                "user__email", flat=True
-            )
-        )
+        taken = _users_by_email(distinct_emails)
         for email in distinct_emails:
             # Checking if the email is in valid format.
-            if re.fullmatch(regex, email):
-                if email in existing_emails_set:
-                    if email in own_invites:
-                        already_existing_emails.append(email)
-                    else:
-                        # Belongs to another organisation: look like any other unusable address.
-                        invalid_emails.append(email)
-                    continue
-                try:
-                    user = User(
-                        username=generate_random_string(12),
-                        email=email.lower(),
-                        organization_id=org.id,
-                        role=invite_role,
-                        invited_by=request.user,
-                    )
-                    user.is_approved = True
-                    user.set_password(generate_random_string(10))
-                    valid_user_emails.append(email)
-                    users.append(user)
-                except:
-                    return Response(
-                        {"message": "Error in creating user"},
-                        status=status.HTTP_400_BAD_REQUEST,
-                    )
-            else:
+            if not re.fullmatch(regex, email):
                 invalid_emails.append(email)
+                continue
+            holder = taken.get(email.lower())
+            if holder is not None:
+                if holder.organization_id == org.id:
+                    already_existing_emails.append(email)
+                elif _is_pending_request(holder):
+                    # Only a placeholder that another organisation's manager made with request_user: an
+                    # address cannot be reserved that way, the inviting organisation takes it over.
+                    holder.organization_id = org.id
+                    holder.role = invite_role
+                    holder.invited_by = request.user
+                    holder.is_approved = True
+                    claimed.append(holder)
+                    valid_user_emails.append(email)
+                else:
+                    # Belongs to another organisation: look like any other unusable address.
+                    invalid_emails.append(email)
+                continue
+            user = User(
+                username=generate_random_string(12),
+                email=email.lower(),
+                organization_id=org.id,
+                role=invite_role,
+                invited_by=request.user,
+            )
+            user.is_approved = True
+            user.set_password(generate_random_string(10))
+            valid_user_emails.append(email)
+            users.append(user)
         # setting error messages
         (
             additional_message_for_existing_emails,
@@ -235,7 +299,18 @@ class InviteViewSet(ActionAccessMixin, viewsets.ViewSet):
                 + additional_message_for_invalid_emails
                 + additional_message_for_existing_emails
             }
-        users = User.objects.bulk_create(users)
+        try:
+            with transaction.atomic():
+                for holder in claimed:
+                    holder.save(
+                        update_fields=["organization", "role", "invited_by", "is_approved"]
+                    )
+                users = User.objects.bulk_create(users) + claimed
+        except IntegrityError:  # somebody created one of the addresses a moment ago
+            return Response(
+                {"message": "No invites sent, please try again"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         Invite.create_invite(organization=org, users=users)
         return Response(ret_dict, status=status.HTTP_201_CREATED)
 
@@ -247,8 +322,9 @@ class InviteViewSet(ActionAccessMixin, viewsets.ViewSet):
         The invited user are again invited if they have not accepted the
         invitation previously.
         """
-        all_emails = request.data.get("emails")
-        distinct_emails = list(set(all_emails))
+        distinct_emails = _distinct_emails(request.data.get("emails"))
+        if distinct_emails is None:
+            return Response(BAD_EMAIL_LIST, status=status.HTTP_400_BAD_REQUEST)
         # Only invites of the caller's own organisation exist for them.
         invites = Invite.objects.all()
         if not request.user.is_superuser:
@@ -264,7 +340,10 @@ class InviteViewSet(ActionAccessMixin, viewsets.ViewSet):
         ) = ([], [], [], [])
         for user_email in distinct_emails:
             if user_email in existing_emails_set:
-                user = User.objects.get(email=user_email)
+                user = User.objects.filter(email=user_email).first()
+                if user is None:
+                    absent_user_emails.append(user_email)
+                    continue
                 if user.has_accepted_invite:
                     already_accepted_invite.append(user_email)
                     continue
@@ -478,14 +557,15 @@ class InviteViewSet(ActionAccessMixin, viewsets.ViewSet):
                 {"message": "You do not have enough permissions to access this view!"},
                 status=status.HTTP_403_FORBIDDEN,
             )
-        all_emails = request.data.get("emails")
-        distinct_emails = list(set(all_emails))
+        distinct_emails = _distinct_emails(request.data.get("emails"))
+        if distinct_emails is None:
+            return Response(BAD_EMAIL_LIST, status=status.HTTP_400_BAD_REQUEST)
         organization_id = request.data.get("organization_id")
         users = []
 
         try:
             org = Organization.objects.get(id=organization_id)
-        except Organization.DoesNotExist:
+        except (Organization.DoesNotExist, ValueError, TypeError):
             return Response(
                 {"message": "Organization not found"}, status=status.HTTP_404_NOT_FOUND
             )
@@ -499,39 +579,32 @@ class InviteViewSet(ActionAccessMixin, viewsets.ViewSet):
         already_existing_emails = []
         valid_user_emails = []
         invalid_emails = []
-        existing_emails_set = set(Invite.objects.values_list("user__email", flat=True))
-        own_invites = set(
-            Invite.objects.filter(user__organization_id=org.id).values_list(
-                "user__email", flat=True
-            )
-        )
+        taken = _users_by_email(distinct_emails)
 
         for email in distinct_emails:
             # Checking if the email is in valid format.
-            if re.fullmatch(regex, email):
-                if email in existing_emails_set:
-                    if email in own_invites:
-                        already_existing_emails.append(email)
-                    else:
-                        invalid_emails.append(email)
-                    continue
-                try:
-                    user = User(
-                        username=generate_random_string(12),
-                        email=email.lower(),
-                        organization_id=org.id,
-                        role=requested_role,
-                        invited_by=request.user,
-                        has_accepted_invite=False,
-                        is_approved=False,
-                    )
-                    user.set_password(generate_random_string(10))
-                    valid_user_emails.append(email)
-                    users.append(user)
-                except:
-                    pass
-            else:
+            if not re.fullmatch(regex, email):
                 invalid_emails.append(email)
+                continue
+            holder = taken.get(email.lower())
+            if holder is not None:
+                if holder.organization_id == org.id:
+                    already_existing_emails.append(email)
+                else:
+                    invalid_emails.append(email)
+                continue
+            user = User(
+                username=generate_random_string(12),
+                email=email.lower(),
+                organization_id=org.id,
+                role=requested_role,
+                invited_by=request.user,
+                has_accepted_invite=False,
+                is_approved=False,
+            )
+            user.set_password(generate_random_string(10))
+            valid_user_emails.append(email)
+            users.append(user)
         # setting error messages
         (
             additional_message_for_existing_emails,
@@ -572,7 +645,13 @@ class InviteViewSet(ActionAccessMixin, viewsets.ViewSet):
                 + additional_message_for_invalid_emails
                 + additional_message_for_existing_emails
             }
-        users = User.objects.bulk_create(users)
+        try:
+            users = User.objects.bulk_create(users)
+        except IntegrityError:  # somebody created one of the addresses a moment ago
+            return Response(
+                {"message": "No requests sent, please try again"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         return Response(ret_dict, status=status.HTTP_201_CREATED)
 
 
@@ -609,8 +688,11 @@ def _run_in_background(func, *args):
     threading.Thread(target=runner, daemon=True).start()
 
 
-class AuthViewSet(ActionAccessMixin, viewsets.ViewSet):
+class AuthViewSet(ActionAccessMixin, ScopedViewSetMixin, viewsets.ViewSet):
     permission_classes = (IsAuthenticated,)
+    # Public actions only (login, reset password); the router's `auth/<pk>/login/` copies carry no
+    # meaningful id.
+    scoped_id_kwarg = None
     public_actions = ("login", "reset_password")
     throttles_by_action = {
         "login": (LoginMinuteThrottle, LoginHourThrottle),
@@ -666,7 +748,7 @@ class AuthViewSet(ActionAccessMixin, viewsets.ViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        refresh = RefreshToken.for_user(user)
+        refresh = tokens_for(user)
         access_token = str(refresh.access_token)
         refresh_token = str(refresh)
 
@@ -728,8 +810,17 @@ class AuthViewSet(ActionAccessMixin, viewsets.ViewSet):
         return Response({"message": "Password changed."}, status=status.HTTP_200_OK)
 
 
-class UserViewSet(viewsets.ViewSet):
+class UserViewSet(ActionAccessMixin, ScopedViewSetMixin, viewsets.ViewSet):
     permission_classes = (IsAuthenticated,)
+    throttles_by_action = {
+        "update_email": (EmailChangeMinuteThrottle, EmailChangeHourThrottle),
+        "verify_email_updation": (EmailVerifyMinuteThrottle, EmailVerifyHourThrottle),
+    }
+
+    def scoped_objects(self):
+        # people of the caller's own organisation (everybody for a superuser); the actions then say
+        # what may be done to them (own account only for password and photo)
+        return visible_users(self.request.user)
 
     @swagger_auto_schema(request_body=SelfProfileUpdateSerializer)
     @action(detail=False, methods=["patch"], url_path="update", url_name="edit_profile")
@@ -797,67 +888,63 @@ class UserViewSet(viewsets.ViewSet):
         """
         Updates the User Email
         """
+        invalid = Response(
+            {"message": "Please enter a valid email!"},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+        user = request.user
+        unverified_email = request.data.get("email")
+        # a real, new address: text, valid syntax, not the current one, not somebody else's
+        if not isinstance(unverified_email, str) or len(unverified_email) > 254:
+            return invalid
+        unverified_email = User.objects.normalize_email(unverified_email.strip())
         try:
-            user = request.user
-            unverified_email = request.data.get("email")
+            validate_email(unverified_email)
+        except DjangoValidationError:
+            return invalid
+        if unverified_email.lower() == user.email.lower() or (
+            User.objects.filter(email__iexact=unverified_email)
+            .exclude(pk=user.pk)
+            .exists()
+        ):
+            return invalid
 
-            old_email_update_code = generate_random_string(10)
-            new_email_verification_code = generate_random_string(10)
+        old_email_update_code = generate_random_string(10)
+        new_email_verification_code = generate_random_string(10)
+        subject = "Email Verification"
 
-            subject = "Email Verification"
-            message = f"<p>Your email verification code is:{old_email_update_code}</p>"
-
-            compiled_code = send_email_template(subject, message)
-
+        # each address receives only ITS OWN code (review 4, I3)
+        def send_code(address, code):
+            message = f"<p>Your email verification code is:{code}</p>"
             msg = EmailMultiAlternatives(
                 subject,
                 message,
                 settings.DEFAULT_FROM_EMAIL,
-                [user.email],
+                [address],
             )
-            msg.attach_alternative(compiled_code, "text/html")
+            msg.attach_alternative(send_email_template(subject, message), "text/html")
             msg.send()
 
-            # send_mail(
-            #     "Email Verification",
-            #     f"Your email verification code is:{old_email_update_code}",
-            #     settings.DEFAULT_FROM_EMAIL,
-            #     [user.email],
-            # )
-
-            # send_mail(
-            #     "Email Verification",
-            #     f"Your email verification code is:{new_email_verification_code}",
-            #     settings.DEFAULT_FROM_EMAIL,
-            #     [unverified_email],
-            # )
-
-            message = f"Your email verification code is: {new_email_verification_code} "
-            msg1 = EmailMultiAlternatives(
-                subject,
-                message,
-                settings.DEFAULT_FROM_EMAIL,
-                [unverified_email],
-            )
-            msg1.attach_alternative(compiled_code, "text/html")
-            msg1.send()
-
-            user.unverified_email = unverified_email
-            user.old_email_update_code = old_email_update_code
-            user.new_email_verification_code = new_email_verification_code
+        user.unverified_email = unverified_email
+        user.old_email_update_code = old_email_update_code
+        user.new_email_verification_code = new_email_verification_code
+        user.save()
+        try:
+            send_code(user.email, old_email_update_code)
+            send_code(unverified_email, new_email_verification_code)
+        except Exception:
+            user.unverified_email = ""
+            user.old_email_update_code = ""
+            user.new_email_verification_code = ""
             user.save()
+            return invalid
 
-            return Response(
-                {
-                    "message": "Verification email sent to both of your email ids.Please verify to update your email"
-                },
-                status=status.HTTP_200_OK,
-            )
-        except:
-            return Response(
-                {"message": "Please enter a valid email!"},
-                status=status.HTTP_403_FORBIDDEN,
-            )
+        return Response(
+            {
+                "message": "Verification email sent to both of your email ids.Please verify to update your email"
+            },
+            status=status.HTTP_200_OK,
+        )
 
     @swagger_auto_schema(
         method="post",
@@ -885,14 +972,27 @@ class UserViewSet(viewsets.ViewSet):
         Verify email updation
         """
         user = request.user
-        if (user.unverified_email) != "":
+        if (user.unverified_email) != "" and (
+            user.old_email_update_code and user.new_email_verification_code
+        ):
             old_email_update_code = request.data.get("old_email_update_code")
             new_email_verification_code = request.data.get(
                 "new_email_verification_code"
             )
-            if (user.old_email_update_code) == old_email_update_code and (
-                user.new_email_verification_code
-            ) == new_email_verification_code:
+            if (
+                isinstance(old_email_update_code, str)
+                and isinstance(new_email_verification_code, str)
+                and hmac.compare_digest(
+                    user.old_email_update_code.encode(), old_email_update_code.encode()
+                )
+                and hmac.compare_digest(
+                    user.new_email_verification_code.encode(),
+                    new_email_verification_code.encode(),
+                )
+                and not User.objects.filter(email__iexact=user.unverified_email)
+                .exclude(pk=user.pk)
+                .exists()
+            ):
                 user.email = user.unverified_email
                 user.unverified_email = ""
                 user.old_email_update_code = ""
@@ -929,16 +1029,17 @@ class UserViewSet(viewsets.ViewSet):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        try:
-            user = User.objects.get(id=requested_id)
-        except User.DoesNotExist:
+        # only people of the caller's own organisation are looked up, so an id of another organisation
+        # answers exactly like an id nobody has (it must not reveal who exists elsewhere)
+        user = visible_users(request.user).filter(
+            pk=parse_plain_id(requested_id) or -1
+        ).first()
+        if user is None:
             return Response(
                 {"message": "User not found"}, status=status.HTTP_404_NOT_FOUND
             )
 
-        requested_id = request.data.get("user_id")
-
-        if requested_id == request.user.id or (
+        if user.id == request.user.id or (
             request.user.role == User.ORGANIZATION_OWNER
             and request.user.organization == user.organization
         ):
@@ -985,8 +1086,15 @@ class UserViewSet(viewsets.ViewSet):
                 )
             user = user[0]
             file = request.FILES["image"]
-            file_extension = pathlib.Path(file.name).suffix
-            file_upload_name = user.username + file_extension
+            file_extension = pathlib.Path(file.name).suffix.lower()
+            if file_extension not in PROFILE_IMAGE_EXTENSIONS:
+                return Response(
+                    {"message": "Please upload a png, jpg, gif or webp image."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            # Named by the id: a username is not unique-by-design for storage and the user can change it
+            # (review 4, Minor), so one account could overwrite the picture of another.
+            file_upload_name = "user-%d%s" % (user.id, file_extension)
             try:
                 blob = BlobClient.from_connection_string(
                     conn_str=os.getenv("STORAGE_ACCOUNT_CONNECTION_STRING"),
@@ -1168,8 +1276,16 @@ class UserViewSet(viewsets.ViewSet):
             )
 
         user = serializer.save(user, request.data)
+        # the password changed, so every earlier token is dead: hand the caller fresh ones (same
+        # fields as login) so the frontend can store them instead of ending up on the start page
+        refresh = tokens_for(user)
         return Response(
-            {"message": "User password changed."}, status=status.HTTP_200_OK
+            {
+                "message": "User password changed.",
+                "refresh": str(refresh),
+                "access": str(refresh.access_token),
+            },
+            status=status.HTTP_200_OK,
         )
 
     @action(
@@ -1207,8 +1323,11 @@ class UserViewSet(viewsets.ViewSet):
         )
 
 
-class AnalyticsViewSet(viewsets.ViewSet):
+class AnalyticsViewSet(ScopedViewSetMixin, viewsets.ViewSet):
     permission_classes = (IsAuthenticated,)
+
+    def scoped_objects(self):
+        return visible_users(self.request.user)
 
     @action(
         detail=False,
@@ -1284,8 +1403,15 @@ class AnalyticsViewSet(viewsets.ViewSet):
         )  # flag for distinguishing between textual and audio projects
 
         try:
-            user = User.objects.get(id=user_id)
+            user = User.objects.get(id=parse_plain_id(user_id))
         except User.DoesNotExist:
+            return Response(
+                {"message": "User not found"}, status=status.HTTP_404_NOT_FOUND
+            )
+        # `request` is a plain dict when the daily-report job calls this directly (no caller to check)
+        if not isinstance(request, dict) and not can_view_user_activity(
+            request.user, user
+        ):
             return Response(
                 {"message": "User not found"}, status=status.HTTP_404_NOT_FOUND
             )
@@ -1846,6 +1972,11 @@ class AnalyticsViewSet(viewsets.ViewSet):
             }
             return Response(final_response, status=status.HTTP_401_UNAUTHORIZED)
 
+        # the schedules a person has set up are theirs alone
+        if not user.is_superuser and parse_plain_id(pk) != user.id:
+            return Response(
+                {"message": "Not Authorized"}, status=status.HTTP_403_FORBIDDEN
+            )
         user_periodic_tasks = CustomPeriodicTask.objects.filter(
             user__id=pk,
         )
@@ -1891,7 +2022,7 @@ class AnalyticsViewSet(viewsets.ViewSet):
         return Response(result, status=status.HTTP_200_OK)
 
 
-class LanguageViewSet(viewsets.ViewSet):
+class LanguageViewSet(ScopedViewSetMixin, viewsets.ViewSet):
     # Only logged-in pages (profile, progress) list languages; the sign-up page does not.
     permission_classes = (IsAuthenticated,)
 

@@ -18,7 +18,7 @@ def parse_for_data_types(string: str):
         pass
 
     if string.lower() in ["true", "false"]:
-        return bool(string)
+        return string.lower() == "true"
 
     return string  # If none work, return a string
 
@@ -28,56 +28,55 @@ def extract_search_params(query_dict: dict) -> dict:
     Extract the parameters from the request params that start with ```search_```
     """
     new_dict: dict = {}
-    for i in query_dict.items():
-        if "search_" in i[0]:
-            new_dict[i[0][7:]] = unquote(i[1])
+    for key, value in query_dict.items():
+        if key.startswith("search_"):
+            new_dict[key[7:]] = unquote(value)
 
     return new_dict
 
 
-def flatten(to_flatten: dict, sep: str = "__") -> dict:
-    new_dict = {}
-    for i, j in to_flatten.items():
-        if isinstance(j, dict):
-            flat_dict = flatten(j)
-            for k, l in flat_dict.items():
-                new_dict[f"{i}{sep}{k}"] = l
-        else:
-            new_dict[i] = j
-
-    return new_dict
+#: Task columns (besides the keys of the task's ``data``) a ``search_<column>`` parameter may name.
+SEARCHABLE_TASK_COLUMNS = ("id",)
+MAX_SEARCH_KEY_LENGTH = 100
+MAX_SEARCH_VALUE_LENGTH = 500
+MAX_SEARCH_PARAMS = 10
 
 
 def process_search_query(
     query_dict: dict, search_field_name: str, searchable_fields: list
 ) -> dict:
     """
-    Extract the query params into a queryset dictionary.
+    Extract the ``search_<key>`` query params into a queryset dictionary.
+
+    Only two kinds of key are honoured (review 4, I1): a key of the task's ``data`` (``searchable_fields``),
+    searched inside the ``search_field_name`` JSON column, and the task id. Every other key (relation
+    traversal such as ``project_id__created_by__password``, unknown columns, keys with ``__``) is ignored,
+    so a search can never reach another table, and its value cannot be used to probe one.
     """
-    parsed_value: any = None
     queryset_dict: dict = {}
-
-    print(query_dict)
-
-    try:
-        for i, j in flatten(extract_search_params(query_dict)).items():
-            parsed_value = parse_for_data_types(j)
-            print({i: j})
-            if i in searchable_fields:
-                if type(parsed_value) == str:
-                    queryset_dict[
-                        f"{search_field_name}__{i}__icontains"
-                    ] = parsed_value  # Unaccent doesn't work as intended.
-                else:
-                    queryset_dict[f"{search_field_name}__{i}"] = parsed_value
+    taken = 0
+    for key, value in extract_search_params(query_dict).items():
+        if (
+            not key
+            or len(key) > MAX_SEARCH_KEY_LENGTH
+            or "__" in key
+            or len(value) > MAX_SEARCH_VALUE_LENGTH
+        ):
+            continue
+        if key in searchable_fields:
+            taken += 1
+            if taken > MAX_SEARCH_PARAMS:
+                break
+            parsed_value = parse_for_data_types(value)
+            if type(parsed_value) == str:
+                queryset_dict[
+                    f"{search_field_name}__{key}__icontains"
+                ] = parsed_value  # Unaccent doesn't work as intended.
             else:
-                if type(parsed_value) != str:
-                    queryset_dict[i] = parse_for_data_types(j)
-                else:
-                    queryset_dict[
-                        f"{i}__icontains"
-                    ] = parsed_value  # Unaccent is not supported for CharField
-    except Exception as e:
-        print(f"\033[1mError found while processing query dictionary. In: {e}\033[0m")
+                queryset_dict[f"{search_field_name}__{key}"] = parsed_value
+        elif key in SEARCHABLE_TASK_COLUMNS:
+            parsed_value = parse_for_data_types(value)
+            if type(parsed_value) == int:
+                queryset_dict[key] = parsed_value
 
     return queryset_dict

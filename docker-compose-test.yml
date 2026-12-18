@@ -34,6 +34,9 @@ services:
       - ./backend:/usr/src/backend
     environment:
       ENV: prod
+      # as on the live server: JSON only, secure cookies, client address from X-Forwarded-For (one proxy)
+      PROD_SECURITY: "true"
+      NUM_PROXIES: "1"
       LOGGING: "false"
       SECRET_KEY: dummy-secret-key-for-tests-only-0123456789
       SECRET_KEY_RESET_PASSWORD: dummy-reset-key-for-tests-only-0123456789

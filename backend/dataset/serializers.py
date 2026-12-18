@@ -4,6 +4,8 @@ Module to store Django REST Framework Serializers for dataset related models
 from django_celery_results.models import TaskResult
 from rest_framework import serializers
 
+from shoonya_backend.scope import dataset_ids_in_scope, same_organization
+
 from .models import *
 
 
@@ -11,6 +13,38 @@ class DatasetInstanceSerializer(serializers.ModelSerializer):
     class Meta:
         model = DatasetInstance
         fields = "__all__"
+
+    def validate(self, attrs):
+        """A dataset belongs to one organisation, chosen when it is created (only inside the caller's own
+        one), never changed afterwards; the people attached to it belong to that organisation."""
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        if user is None:
+            return attrs
+        if self.instance is None:
+            org = attrs.get("organisation_id")
+            if org is not None and not same_organization(user, org.pk):
+                raise serializers.ValidationError(
+                    {"organisation_id": "You do not belong to this organisation."}
+                )
+        else:
+            org = self.instance.organisation_id
+            if "organisation_id" in attrs and attrs["organisation_id"].pk != org.pk:
+                raise serializers.ValidationError(
+                    {"organisation_id": "A dataset cannot move to another organisation."}
+                )
+        if org is not None:
+            for person in attrs.get("users") or []:
+                if person.organization_id != org.pk:
+                    raise serializers.ValidationError(
+                        {"users": "People of another organisation cannot use this dataset."}
+                    )
+        parent = attrs.get("parent_instance_id")
+        if parent is not None and parent not in dataset_ids_in_scope(user, [parent]):
+            raise serializers.ValidationError(
+                {"parent_instance_id": "Source dataset not found."}
+            )
+        return attrs
 
 
 class DatasetInstanceUploadSerializer(serializers.Serializer):
@@ -24,6 +58,16 @@ class DatasetItemsSerializer(serializers.ModelSerializer):
     class Meta:
         model = DatasetBase
         fields = ["instance_id"]
+
+    def validate_instance_id(self, value):
+        """An item is created inside a dataset the caller may use, and never moves to another one."""
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        if self.instance is not None and value.pk != self.instance.instance_id_id:
+            raise serializers.ValidationError("A data item cannot move to another dataset.")
+        if user is not None and value.pk not in dataset_ids_in_scope(user, [value.pk]):
+            raise serializers.ValidationError("Dataset not found.")
+        return value
 
 
 class SentenceTextSerializer(serializers.ModelSerializer):

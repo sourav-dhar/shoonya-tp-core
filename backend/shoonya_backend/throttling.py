@@ -134,3 +134,55 @@ class PasswordChangeMinuteThrottle(_UserRateThrottle):
 class PasswordChangeHourThrottle(_UserRateThrottle):
     scope = "pwchange_hour"
     rate = os.getenv("PASSWORD_CHANGE_THROTTLE_HOUR", "20/hour")
+
+
+class EmailChangeMinuteThrottle(_UserRateThrottle):
+    """update_email mails a code to the current address and to any address the caller names."""
+
+    scope = "emailchange_minute"
+    rate = os.getenv("EMAIL_CHANGE_THROTTLE_MINUTE", "3/min")
+
+
+class EmailChangeHourThrottle(_UserRateThrottle):
+    scope = "emailchange_hour"
+    rate = os.getenv("EMAIL_CHANGE_THROTTLE_HOUR", "10/hour")
+
+
+class EmailVerifyMinuteThrottle(_UserRateThrottle):
+    """verify_email_updation compares two secret codes: guessing them must not be free."""
+
+    scope = "emailverify_minute"
+    rate = os.getenv("EMAIL_VERIFY_THROTTLE_MINUTE", "10/min")
+
+
+class EmailVerifyHourThrottle(_UserRateThrottle):
+    scope = "emailverify_hour"
+    rate = os.getenv("EMAIL_VERIFY_THROTTLE_HOUR", "30/hour")
+
+
+class InviteMinuteThrottle(_UserRateThrottle):
+    """invite_users / re_invite / request_user create accounts and mail invitation links to addresses the caller
+    names: one call may carry up to 200 addresses, so the number of calls is what is limited."""
+
+    scope = "invite_minute"
+    rate = os.getenv("INVITE_THROTTLE_MINUTE", "6/min")
+
+
+class InviteHourThrottle(_UserRateThrottle):
+    scope = "invite_hour"
+    rate = os.getenv("INVITE_THROTTLE_HOUR", "40/hour")
+
+
+class GlobalUserThrottle(_UserRateThrottle):
+    """Default for every API route (``DEFAULT_THROTTLE_CLASSES``): one logged-in account may not use up the three
+    gunicorn workers on its own (review 5, I7). The limit is per account, high enough for the annotation screens
+    (they poll and autosave), low enough that a script in a loop is stopped. Anonymous requests are limited by the
+    per-address throttles of the login routes; a route with its own throttles keeps them as well."""
+
+    scope = "user_global"
+    rate = os.getenv("USER_THROTTLE_RATE", "600/min")
+
+    def get_cache_key(self, request, view):
+        if not (request.user and request.user.is_authenticated):
+            return None  # anonymous: see the per-address throttles of the public routes
+        return super().get_cache_key(request, view)

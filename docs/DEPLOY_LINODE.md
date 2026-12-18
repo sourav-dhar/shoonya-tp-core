@@ -1,6 +1,7 @@
 # Deploying Shoonya TP on a single Linode server
 
-Runbook for the stack defined in `docker-compose-linode.yml`. It contains no secrets: every secret lives
+Runbook for the stack defined in `docker-compose-linode.yml`. `<server-ip>`, `<deploy-user>` and `<ssh-key>` are
+placeholders: the owner keeps the real values privately. It contains no secrets: every secret lives
 in files on the server (`/opt/shoonya/.env.prod`, `/opt/shoonya/smtp.env`, `/opt/shoonya/admin-credentials.txt`)
 and is generated there.
 
@@ -41,10 +42,20 @@ Internet --80/443--> Caddy (TLS, compression, security headers)
   decorator on a ViewSet method: DRF ignores it. `python manage.py test shoonya_backend` (see "Tests") fails if any
   other route answers an anonymous request.
 - Rate limits (per client IP, counted in Redis so all workers share them): login 10 per minute and 100 per hour,
-  password reset 5 per minute and 20 per hour, invite sign-up 10 per minute. Over the limit the API answers
-  `429` with a `Retry-After` header. Override with `LOGIN_THROTTLE_MINUTE`, `LOGIN_THROTTLE_HOUR`,
+  password reset 5 per minute and 20 per hour, invite sign-up 10 per minute; per logged-in account: password change
+  5 per minute and 20 per hour, e-mail change (`update_email`, which mails a code to any address named) 3 per minute and 10
+  per hour (`EMAIL_CHANGE_THROTTLE_MINUTE`, `EMAIL_CHANGE_THROTTLE_HOUR`), invitations (`invite_users`, `re_invite`,
+  `request_user`; each call may name up to 200 addresses) 6 per minute and 40 per hour (`INVITE_THROTTLE_MINUTE`,
+  `INVITE_THROTTLE_HOUR`). Over the limit the API answers
+  `429` with a `Retry-After` header. Every other route is limited per logged-in account to 600 requests per minute
+  (`USER_THROTTLE_RATE`; a route that has its own throttles keeps those instead). A page of a list holds at most 200 rows
+  (`records`), and the bulk id lists and ranges are bounded (100,000 ids, a range of 1,000,000). Override with `LOGIN_THROTTLE_MINUTE`, `LOGIN_THROTTLE_HOUR`,
   `RESET_THROTTLE_MINUTE`, `RESET_THROTTLE_HOUR`, `SIGNUP_THROTTLE_MINUTE` in `.env.prod` (for example `30/min`
   when many annotators sign in from one office network).
+- Scheduled report mails (payment reports) re-check the recipient every time they run (active, owner/Admin of the
+  organisation or manager of the workspace) and delete the schedule otherwise; demoting or deactivating a person deletes
+  their schedules at once. CSV and TSV exports (dataset and project downloads, reports) write a text cell that starts
+  with `=`, `+`, `-` or `@` with a leading apostrophe so a spreadsheet does not run it as a formula.
 - Login and reset give no hints: unknown email and wrong password return the same message, and "forgot password"
   answers the same for every address (the mail only goes to real, active, approved accounts). Reset links are bound
   to the account, single use and valid for two hours. Accounts that are not approved (`is_approved`, set when an
@@ -53,7 +64,9 @@ Internet --80/443--> Caddy (TLS, compression, security headers)
 - Token lifetimes: access token 1 day, refresh token 7 days (`JWT_ACCESS_DAYS`, `JWT_REFRESH_DAYS`). The frontend
   does not refresh expired access tokens (its refresh helper is used only by the Label Studio screens, and the
   backend has no `/users/auth/jwt/refresh` route), so users sign in again after a day. A 1-hour access token
-  would log annotators out mid-task until the frontend learns to refresh.
+  would log annotators out mid-task until the frontend learns to refresh. A token carries a keyed fingerprint of the
+  password it was issued for, so a password change or reset ends every earlier token at once (the user signs in again);
+  tokens issued before that change carry no fingerprint and are refused too. A deactivated user answers 401.
 - The Django admin, `/session/`, `/swagger/` and `/redoc/` are not served on the public hostnames (Caddy answers
   404). Caddy also rejects, before they reach Django, writes to `/organizations/public/*`, its detail route, and
   `/users/invite/pending_users*` / `request_user*` without an `Authorization: JWT` header. These edge rules are
@@ -61,9 +74,25 @@ Internet --80/443--> Caddy (TLS, compression, security headers)
 - Content-Security-Policy: the app host enforces `object-src 'none'; base-uri 'self'; frame-ancestors 'self';
   form-action 'self'` and sends the full policy as `Content-Security-Policy-Report-Only` (self-hosted scripts, Google
   Fonts, the API host and the third-party hosts listed below). The landing, sign-in, sign-up and forgot-password pages
-  produce no violations, but the annotation screens could not be exercised against real project data. Known gaps: the vendored Label Studio bundle uses `eval` / `new Function` (about 33 places), so enforcing will probably need `'unsafe-eval'` in `script-src`; `https://sosnm1.shakticloud.ai:9024` (task audio) is not in `connect-src`; there is no `report-uri`, so violations are visible only in the browser console. Open the
-  logged-in pages in a browser with the console open for a while, and when it stays clean change the header name in
-  `deploy/linode/Caddyfile` from `Content-Security-Policy-Report-Only` to `Content-Security-Policy`.
+  produce no violations; the annotation screens could not be exercised against real project data, so the
+  full policy is **not enforced yet** and the script-injection defence does not rest on it. What protects the
+  annotation screens today is server side: the label config of a project cannot be written through the API (see
+  "Label configs" below). What is still open and is a frontend task: the Conversation config generators paste
+  task values into `value="..."` unescaped, `JsonTable` renders dataset metadata as raw HTML, `image_url` is opened
+  without checking its scheme, and the batch-number parser in `AnnotationProject.jsx` uses `new Function`. A
+  headless-browser run of the shipped Label Studio 1.4.0 bundle with the report-only policy enforced
+  (`script-src 'self'`, no `'unsafe-inline'`, no `'unsafe-eval'`) blocked every payload tried and showed no eval
+  violations, so `'unsafe-eval'` is not expected to be needed; the OCR screens were not exercised in a browser. Enforcing
+  the policy (change the header name in `deploy/linode/Caddyfile` from `Content-Security-Policy-Report-Only` to
+  `Content-Security-Policy`) is a separate step after those frontend fixes are deployed. `https://sosnm1.shakticloud.ai:9024`
+  (task audio) is not in `connect-src`, and there is no `report-uri`, so violations are visible only in the browser console.
+- Label configs: `Project.label_config` is read-only in the API (create and update ignore a value from the request)
+  and the server sets it from the project type when the project is created (`projects/serializers.py`,
+  `projects/registry_helper.py`). The templates of the registry are checked when the server starts, and a stored value
+  is checked again before it is served; `HyperText`, `Style` (other than the one shipped font-size rule), `script`,
+  `iframe` and similar tags, event-handler attributes, `javascript:` and `url(` values and inline markup are refused
+  (`projects/label_config_policy.py`, `test_wave5_label_config`). A stored value that fails the check is replaced by
+  the template of its project type in what is served; rows already in the database are not rewritten.
 
 Server layout:
 
@@ -88,15 +117,15 @@ Run as root over SSH key, keep a second session open until each step is verified
 
 1. Install Docker from the official apt repository (`docker-ce`, `docker-compose-plugin`); set the daemon's
    default log options in `/etc/docker/daemon.json` (`json-file`, `max-size 10m`, `max-file 5`).
-2. Create the deploy user: `adduser --disabled-password shoonya`, copy root's `authorized_keys` to it,
-   `usermod -aG docker shoonya`, and give it passwordless sudo through `/etc/sudoers.d/90-shoonya`
+2. Create the deploy user: `adduser --disabled-password <deploy-user>`, copy root's `authorized_keys` to it,
+   `usermod -aG docker <deploy-user>`, and give it passwordless sudo through `/etc/sudoers.d/90-<deploy-user>`
    (key-only login, so there is no password to type). Verify from a second connection:
-   `ssh shoonya@HOST 'sudo -n true && docker ps'`.
+   `ssh <deploy-user>@<server-ip> 'sudo -n true && docker ps'`.
 3. Only then lock SSH down with `deploy/linode/sshd-hardening.conf`, installed as
    `/etc/ssh/sshd_config.d/00-hardening.conf` (no root login, no passwords, no agent forwarding, no remote
    forwarding; the `00-` prefix makes it win over cloud-init's drop-in). Local (`-L`) forwarding stays on only for the
    admin tunnel below; set `AllowTcpForwarding no` if you prefer `docker exec` for admin work. `sshd -t && systemctl reload ssh`, then verify a *new* connection works as
-   `shoonya` and that root and password logins are refused. Check with `sudo sshd -T | grep -E 'permitroot|passwordauth'`.
+   the deploy user and that root and password logins are refused. Check with `sudo sshd -T | grep -E 'permitroot|passwordauth'`.
 4. `ufw`: `default deny incoming`, `allow 22/tcp`, `allow 80/tcp`, `allow 443/tcp`, then `ufw enable`.
 5. `fail2ban` with an `sshd` jail (`backend = systemd`, 5 tries in 10 minutes, 1 hour ban).
 6. `unattended-upgrades` for security updates (`/etc/apt/apt.conf.d/20auto-upgrades`; no automatic reboot).
@@ -105,7 +134,7 @@ Run as root over SSH key, keep a second session open until each step is verified
 
 ### 2. Secrets and env files
 
-On the server, as `shoonya`, create `/opt/shoonya/.env.prod` from `.env.prod.example` (mode 600):
+On the server, as the deploy user, create `/opt/shoonya/.env.prod` from `.env.prod.example` (mode 600):
 
 ```
 umask 077
@@ -124,7 +153,7 @@ In the frontend repository on `master` (`git pull` first):
 
 ```
 GENERATE_SOURCEMAP=false CI=false PUBLIC_URL=/ REACT_APP_BASE_URL=https://api.<ip-with-dashes>.sslip.io npm run build
-rsync -az --delete -e "ssh -i ~/.ssh/shoonya_linode" build/ shoonya@HOST:/opt/shoonya/frontend/
+rsync -az --delete -e "ssh -i <ssh-key>" build/ <deploy-user>@<server-ip>:/opt/shoonya/frontend/
 ```
 
 `REACT_APP_BASE_URL` is baked into the bundle, so a hostname change needs a rebuild (see "Change the domain").
@@ -134,14 +163,19 @@ contact link; unset, the panel says the address is not set up.
 ### 4. Backend: copy and start
 
 ```
-rsync -az --delete -e "ssh -i ~/.ssh/shoonya_linode" \
+rsync -az --delete -e "ssh -i <ssh-key>" \
   --include='.env*.example' --exclude='.env*' --exclude='.git/' --exclude='.github/' \
   --exclude='postgres_data/' --exclude='node_modules/' --exclude='__pycache__/' --exclude='*.pyc' \
   --exclude='logs/' --exclude='*.log' --exclude='*.sql' --exclude='smtp.env' --exclude='*credentials*' \
-  ./ shoonya@HOST:/opt/shoonya/backend/
-ssh shoonya@HOST
+  ./ <deploy-user>@<server-ip>:/opt/shoonya/backend/
+ssh <deploy-user>@<server-ip>
 cd /opt/shoonya/backend && deploy/linode/compose.sh up -d --build
 ```
+
+If the server holds files in `deploy/linode/` that are not on your branch (for example backup scripts and systemd
+units from a branch that is not merged yet), `--delete` would remove them: add `--exclude='deploy/linode/'` and copy
+the files you changed in that directory one by one. List the directory before and after, and never touch the backup
+key or `/etc/shoonya/`.
 
 The first image build is slow (it compiles Python 3.7 dependencies; several minutes on this server).
 `up` runs the one-shot `migrate` service first (migrations and `collectstatic`), then starts `web`, the three Celery
@@ -184,7 +218,7 @@ Code change:
 ```
 # laptop, backend repo, on the branch you want live
 rsync ... (the command from step 4)
-ssh shoonya@HOST 'cd /opt/shoonya/backend && deploy/linode/compose.sh up -d --build'
+ssh <deploy-user>@<server-ip> 'cd /opt/shoonya/backend && deploy/linode/compose.sh up -d --build'
 ```
 
 `up -d --build` rebuilds the image, re-runs `migrate`, and recreates only the containers whose image or
@@ -221,7 +255,8 @@ Everything derives from two values, so moving to a real domain is one edit plus 
 2. Edit `APP_HOST` and `API_HOST` in `/opt/shoonya/.env.prod`.
 3. `deploy/linode/compose.sh up -d` (recreates `web`, Celery and Caddy; Caddy fetches new certificates).
 4. Rebuild the frontend with the new `REACT_APP_BASE_URL=https://<api-host>` and rsync it (step 3).
-5. Check `curl -sI https://<app-host>/` and a login. Old tokens keep working (same `SECRET_KEY`).
+5. Check `curl -sI https://<app-host>/` and a login. Existing tokens keep working (same `SECRET_KEY`, same
+   passwords).
 
 ## Backup and restore
 
@@ -437,3 +472,243 @@ egress. A billing budget on the project (about 5 USD; the billing account is in 
 account's admins at 50% and 100% of the amount, so a runaway cost would be noticed early. It was created with
 `gcloud billing budgets create --billing-account=<billing-account-id> --filter-projects=projects/<project-id> --budget-amount=450INR --threshold-rule=percent=0.5 --threshold-rule=percent=1.0 --billing-project=<project-id>`
 (this needs `billingbudgets.googleapis.com` enabled on the project).
+
+## Rotate secrets
+
+- **`SECRET_KEY`**: edit `.env.prod`, then `deploy/linode/compose.sh up -d`. This invalidates every issued login
+  token and session, so all users sign in again.
+- **`SECRET_KEY_RESET_PASSWORD`**: same; only outstanding reset links stop working.
+- **`DB_PASSWORD`**: the database keeps the password it was created with, so change both. Generate the new value
+  on the server and keep it off the command line (this form reads it from a variable and sends the SQL on stdin):
+  ```
+  NEW=$(openssl rand -hex 24)
+  printf "ALTER USER \"%s\" PASSWORD '%s';\n" "$(grep ^DB_USER= /opt/shoonya/.env.prod | cut -d= -f2)" "$NEW" |
+    deploy/linode/compose.sh exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+  sed -i "s/^DB_PASSWORD=.*/DB_PASSWORD=$NEW/" /opt/shoonya/.env.prod && unset NEW
+  deploy/linode/compose.sh up -d
+  ```
+  Take a backup first.
+- **SMTP credentials**: edit `smtp.env`, then `deploy/linode/compose.sh up -d`.
+- **Admin password**: change it in the app, or rerun the `create_admin.py` step after editing the credentials
+  file *and* resetting the user with `manage.py changepassword`.
+- **SSH key**: add the new key to `/home/<deploy-user>/.ssh/authorized_keys`, verify a new session, then remove the old one.
+
+Never paste secrets into commands that other users can see in `ps`, into the repository, or into chat.
+
+## Django admin access (SSH tunnel)
+
+The admin is not on the public hostnames. From your own machine:
+
+```
+SHOONYA_HOST=<server-ip> SHOONYA_USER=<deploy-user> SHOONYA_KEY=<ssh-key> deploy/linode/admin-tunnel.sh
+# then open http://localhost:8001/admin/ and sign in with a superuser; Ctrl-C closes the tunnel
+```
+
+The script finds the `web` container's address on the server and forwards `localhost:8001` to it over SSH
+(`ssh -L`), so the admin never touches the internet. Without the script:
+`ssh -N -L 8001:<web container ip>:8000 <deploy-user>@<server-ip>`, where the address comes from
+`docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' shoonya-web-1`.
+For shell-level admin tasks use `deploy/linode/compose.sh exec web python manage.py shell`.
+
+## Tests
+
+The authorization, tenancy, password-reset, throttling and export tests live in `backend/shoonya_backend/tests/`.
+They create users and wipe rate-limit keys, so they run **only** on the throwaway stack in `docker-compose-test.yml`
+(its own Postgres in tmpfs and Redis, no published ports, dummy credentials; it runs with `PROD_SECURITY=true` and
+`NUM_PROXIES=1` like the live server). **Never** run them with `docker-compose-linode.yml`, `compose.sh` or on the
+server: they would hit the live Postgres and Redis.
+
+```
+docker compose -f docker-compose-test.yml run --rm web python manage.py test shoonya_backend --noinput
+docker compose -f docker-compose-test.yml down
+```
+
+Run them before every deploy. What they guard:
+
+- `test_authorization`: an anonymous sweep over every URL; it fails if a route outside the short public list answers
+  an anonymous request (catches the "decorator on a ViewSet method is ignored" mistake).
+- `test_wave3_route_sweep`: the authenticated sweep. It walks every route, and for every route with an object id calls
+  it, as an annotator, a workspace manager, the owner and the Admin role of one organisation, with the id of an object
+  of another organisation written as `5`, `+5`, ` 5`, full-width digits, `05`, `5/`, `5.0` and `-5` (and, for projects,
+  tasks, annotations and predictions, as a colleague who is not a member). Every answer must be 401/403/404/405 with none
+  of the other organisation's data in the body, and the stored data must be unchanged. The build also fails when a
+  **new route** appears that the sweep cannot classify: a ViewSet that does not use `ScopedViewSetMixin`, one with ids but
+  no fixture in the test, or a plain view that is not listed (with a reason) in `NOT_ID_SCOPED`.
+- `test_wave4_body_sweep`: the other half of the sweep. The id in the path is the caller's OWN object and every id in
+  the body and the query string names an object of a third organisation, for every route (also those with no id in the
+  path), as annotator, reviewer, super checker, workspace manager, owner and Admin role. Celery jobs are captured and
+  mail is read from the outbox; the build fails on a foreign id in a queued job, a mail to a foreign address, any change
+  to the third organisation's rows or a new link to them, a 500 answer, or a route the sweep never reached.
+- `test_wave3_route_sweep` also lists every route that is not a ViewSet (all of `functions/*` one by one, no prefix
+  exemption) and asserts the literal `[0-9]+` id pattern.
+- `test_wave5_downstream`, `test_wave5_members`, `test_wave5_member_privacy`, `test_wave5_label_config`,
+  `test_wave5_layers`, `test_wave5_availability`, `test_wave5_minor`: regression tests for the fifth review (finished
+  work and annotation delete, the `remove_*` ids, slim member records, the label config policy, one test per layer of the
+  unassign routes, scheduled report recipients, the throttle, page size and id range, and the Minor items).
+- `test_wave4_unassign`, `test_wave4_lookups`, `test_wave4_id_kinds`, `test_wave4_email_change`, `test_wave4_minor`:
+  regression tests for the fourth review (unassign routes, the lookup whitelist, find-and-replace, update_email, and
+  the smaller items: annotation reads, tokens that die with the password, bulk-delete limits, upload cap, invite
+  limits, owner-only settings).
+- `test_wave3_mass_assignment`: every writable relationship and identity field named in the third review (annotation
+  task / author / type / parent, task project and people, project organisation / workspace / datasets, workspace
+  organisation, dataset organisation / users / items, people added to projects, workspaces and datasets).
+- `test_wave3_scope`: odd id forms on the routes the reviewer used, activity of other users, workspace-manager scope,
+  datasets and the `schedule_*` jobs, bookmarks, within-project checks, audio files, e-mail change limit.
+- `test_wave3_proxy`: login limits behind the proxy with `X-Forwarded-For` (a forged first entry does not reset the
+  budget, two clients behind one proxy address do not share one).
+- the wave 2 tests: tenancy matrix, role escalation, platform routes and the calls the annotation, review and
+  super-check screens make.
+
+## Who may do what (permission model)
+
+All rules live in `backend/shoonya_backend/scope.py`; views use it instead of re-implementing checks.
+
+- A **superuser** (Django `is_superuser`) is the platform operator and sees everything. It is never derived from a role
+  and cannot be created through the API.
+- **Organisation owner and the Admin role** act on everything in their own organisation only. Nobody can assign a role
+  above their own; only a superuser can create an Admin; nobody edits someone ranked above them.
+- **Workspace managers** act on the workspaces they manage (and see the projects they are members of). They cannot read
+  reports, member lists or analytics of another workspace of the same organisation, and see activity only of people
+  who work in their workspaces. Removing a person from a workspace (`removemembers`) freezes them in the projects of
+  that workspace only, `export_project_tasks` and `change_task_language_field_to_project_target_language` need the
+  right to edit that project, a manager can start a project only from datasets shared with them, and the export results
+  of a project (`get_async_task_results`) are for the people who run it (`test_wave5_minor`).
+- **Annotators, reviewers and super checkers** see the projects they were added to. What the tests pin down for them:
+  they write only their own annotations (an annotator patches only annotations they wrote); the only task update they
+  can make is skipping a task, they cannot delete tasks, create projects or write predictions
+  (`test_wave2_tenancy`); `GET /annotation/<id>/` returns their own annotation, and another person's only to the
+  reviewers, super checkers and managers of that project (`test_wave4_minor`); the unassign routes act only on their
+  own work in that project, never on a co-worker's annotation (`test_wave4_unassign`), and a person gives back only
+  work they have not submitted (`unlabeled`, `draft`, `skipped`; `unreviewed` / `unvalidated` for reviewers and super
+  checkers) that nobody has built on and that is not past their stage: finished work is reset only by a project editor
+  (workspace manager of the project, owner, Admin), and an annotation that has a review under it cannot be deleted
+  through `DELETE /annotation/<id>/` by anybody (`test_wave5_downstream`); analytics and recent
+  tasks of another user are refused (`test_wave3_scope`). Search and filter keys are limited to the fields of the data
+  (`test_wave4_lookups`), so a search cannot be used to probe other tables. Reading what other members of the *same
+  project* do (task lists) is allowed: they work on the same tasks. Of the other members of a project they get only the
+  id, user name and first and last name (no e-mail, phone, pending e-mail, role or active flag); the people who run
+  the project get the full record (`test_wave5_member_privacy`).
+- **Every ViewSet uses `ScopedViewSetMixin`** (`scope.py`). Its URL id must be plain digits (`lookup_value_regex =
+  "[0-9]+"`, and the id is re-checked in `initial()`), and before any action runs the id is looked up in the objects
+  the caller may see (`scoped_objects()`: visible projects, tasks of those projects, the caller's own organisation,
+  workspaces and datasets of that organisation, people of that organisation). An id outside that set, or not written as
+  plain digits (`+5`, ` 5`, `５`, `5.0`), answers 404 whatever the action. `get_queryset()` is the same set. A ViewSet
+  that forgets `scoped_objects()` fails with an error, and the route sweep fails the build for one that does not use the
+  mixin at all. Exceptions with a reason: the invite code of the public sign-up call, the public login routes, and the
+  public task counter `/organizations/public/<id>/cumulative_tasks_count/` (any organisation id; for another
+  organisation only workspaces that opted in to public analytics are counted).
+- What the id check does **not** do: which *role* may use an action inside the organisation is still decided by the
+  decorators and checks of each action (owner-only actions answer 403 to a manager, and so on); body fields that name
+  other objects (`user_id`, `dataset_id`, `workspace_id`, `organization_id`, `ids`, ...) are checked in each view and
+  serializer, not by one general rule (people and datasets must belong to the object's own organisation).
+  `remove_annotator`, `remove_reviewer`, `remove_superchecker` and `remove_frozen_user` resolve the ids through the
+  caller's organisation and the project's members of that role, and change nothing when one id does not resolve
+  (`test_wave5_members`). `test_wave4_body_sweep` is the safety net: it names ids of a third organisation, written as
+  integers, text, floats, dicts and mixed lists, in the body and query of every route and fails on any change to that
+  organisation, on its frozen users, notifications and reviewer / super check links, on a job queued with its ids and
+  on any 500 answer. The Celery tasks that the web process queues trust the ids they were handed.
+- Writable fields: relationship and identity fields are read-only on update (`TaskUpdateSerializer`,
+  `AnnotationUpdateSerializer`, `PredictionUpdateSerializer`, `ProjectUpdateSerializer`, `WorkspaceUpdateSerializer`),
+  and on create the people, datasets and data items named must belong to the organisation of the object being created.
+- Tasks, annotations and predictions are scoped through their project; annotators patch only annotations they wrote.
+- Anonymous routes are only login, reset password and accepting an invite. The language list and the task counter
+  (`/organizations/public/<id>/cumulative_tasks_count/`) need a login.
+- Celery control (`/tasks/get_celery_tasks`, `stopping_celery_tasks`, `resume_celery_task`, `delete_celery_task`) is
+  superuser only. Reports and bulk downloads always run as the logged-in user. Task audio (`/task/get_audio_file/`) is
+  off while no object storage is configured, and then only serves the audio of a task the caller can see.
+- Web requests run with a 60 s PostgreSQL `statement_timeout` (`DB_STATEMENT_TIMEOUT_MS`); Celery workers have none.
+- Task pulling takes a database lock per project and stage (`ProjectTaskRequestLock`, unique per project and stage, 5 s);
+  a request releases only its own lock.
+- Frontend changes the backend now expects (not done in this repository's wave): store the `access` / `refresh` tokens
+  returned by `PATCH /users/account/<id>/update_my_password/` and show "password changed" instead of landing on the
+  sign-in page; hide the e-mail and role columns of the project member tables for people who do not run the project
+  (they now get only id, user name and first and last name); escape task values in the Conversation config generators,
+  replace `JsonTable`, check `image_url`, and replace `new Function` before the CSP is enforced.
+- Users created through the Django admin or an import have `is_approved=False` (migration 0034) and cannot log in
+  until an owner approves them (or you tick the box); superusers are exempt.
+
+## What still leaves the server (owner decision: middle path)
+
+Decision: keep the transliteration suggestion lookups to AI4Bharat, switch off the calls that send usage logs or
+typed text to AI4Bharat's own backend. This is done in the frontend (`privacyGuard.js`, PR `privacy/no-ai4bharat-logging`
+in the frontend repository); the details are in that repository's `FORK_NOTES.md`.
+
+| Call | Status | What it sends |
+|---|---|---|
+| `POST https://backend.shoonya.ai4bharat.org/logs/transliteration_selection/` (made by the bundled `@ai4bharat/indic-transliterate` library) | **blocked in the frontend**, and no longer allowed by the CSP | would have sent the whole text of the input box, the language and the selection steps |
+| Glossary writes `.../glossary-explorer/.../glossary/create` and `.../suggest` on `glossary-api.ai4bharat.org` | **blocked in the frontend** | text typed by the annotator |
+| `GET https://xlit-api.ai4bharat.org/tl/<lang>/<word>` and `/languages` (library default API) | **kept** | the Latin text of the word being typed, and the language. Components that set `customApiURL` to our own API get no suggestions, because the backend has no such route; repoint `customApiURL` to `https://xlit-api.ai4bharat.org/tl/` to use AI4Bharat's service |
+| Glossary reads on `glossary-api.ai4bharat.org`: domain list, votes, `sentence/phrases/search` | kept | the domain request nothing; votes the item hash and +1/-1; the sentence search the task's **source text** and target language when the glossary panel is opened on a translation task (dataset text, not text typed by the annotator; the requests no longer carry our access token) |
+| Google Fonts (`fonts.googleapis.com`, `fonts.gstatic.com`) | kept | the visitor's IP address and browser, no annotation data |
+| Task media on `*.e2enetworks.net` and `sosnm1.shakticloud.ai` | kept | nothing from our data; the browser downloads the project's audio |
+
+The frontend with these changes is deployed and the Report-Only policy no longer lists
+`https://backend.shoonya.ai4bharat.org` in `connect-src` (`https://xlit-api.ai4bharat.org` and
+`https://glossary-api.ai4bharat.org` stay until the owner decides about the remaining calls). The built bundle still
+contains the URL of that backend once, inside the vendored `@ai4bharat/indic-transliterate` library; the frontend's
+`privacyGuard.js` answers any request to it locally, so the browser never sends it, and the policy would block it too.
+
+## Patching routine
+
+- **Server OS**: `unattended-upgrades` installs security updates nightly with no automatic reboot. Once a month run
+  `sudo apt-get update && sudo apt-get upgrade`, then `[ -f /var/run/reboot-required ] && sudo reboot` (all containers
+  come back by themselves; check with `compose.sh ps`).
+- **Docker images**: Docker and the base images are not covered by unattended-upgrades. Monthly, pull the newer
+  base images and rebuild: `compose.sh pull db redis caddy && compose.sh build --pull web && compose.sh up -d`. The
+  application image is Python 3.7 (end of life), Django 3.2 (security support ends April 2024 for 3.2.x
+  releases published by Django itself; 3.2.25 was the last) and Postgres 11 (end of life), pinned by upstream
+  Shoonya; plan an upgrade of Python, Django and Postgres together. Until then, `backend/deploy/requirements-security.txt`
+  holds the patched Django, requests and Pillow that `label-studio` pins down.
+- **Python packages**: bump what you can in `requirements-security.txt` (label-studio pins the rest), rebuild, run the
+  tests, deploy.
+- **Backups**: take one before every upgrade (`sudo deploy/linode/backup.sh`).
+
+## Monitoring and failures
+
+- If the nightly backup fails, `shoonya-backup-failed.service` writes `/var/backups/shoonya/BACKUP_FAILED` and a
+  journal line (`journalctl -t shoonya-backup -p err`); the next good backup removes the marker. Install the extra unit
+  with the other two: `sudo install -m 644 deploy/linode/shoonya-backup-failed.service /etc/systemd/system/`.
+- Docker does not restart a container that is merely `unhealthy`; `restart: unless-stopped` only covers crashes
+  and reboots. Check `compose.sh ps` after deploys.
+- Follow-up for the owner: an external uptime check on `https://<app-host>/` and `https://<api-host>/users/languages/fetch/`
+  (any free monitor) with an email alert, and a monthly run of `restore-test.sh`.
+
+## Troubleshooting
+
+- Certificate not issued: `compose.sh logs caddy`. Check that both names resolve to the server IP
+  (`dig +short <host>`), that ports 80/443 are open in the cloud firewall and `ufw`, and mind Let's Encrypt rate limits.
+  `caddy_data` persists certificates across restarts; do not delete that volume.
+- `web` unhealthy: `compose.sh logs web`; the usual cause is a missing or wrong value in `.env.prod`.
+- Compose says a variable is missing: you ran `docker compose` directly; use `deploy/linode/compose.sh`.
+- Disk usage: `docker system df` (read-only) and `du -sh /var/backups/shoonya`.
+
+## Turning on email (SMTP)
+
+`/opt/shoonya/smtp.env` is already filled in except for the password: Gmail host `smtp.gmail.com`, port 587, STARTTLS
+on, SSL off, the username and from-address set to the sending account, and `SMTP_PASSWORD=` empty. Until a password is
+added the stack runs normally; trying to send a mail is refused by the SMTP server and the error is logged (the
+password-reset request still answers its usual message, and nothing crashes). Add the password from your own
+terminal, with a Gmail **App Password** (Google account, Security, 2-Step Verification, App passwords), not the
+account password:
+
+```
+ssh -t -i <ssh-key> <deploy-user>@<server-ip> 'nano /opt/shoonya/smtp.env'      # set SMTP_PASSWORD=<app password>, save
+ssh -i <ssh-key> <deploy-user>@<server-ip> '/opt/shoonya/backend/deploy/linode/compose.sh up -d'
+```
+
+The second command recreates only the Django and Celery containers (they re-read the file). Keep the file at mode 600
+(`ls -l /opt/shoonya/smtp.env`). Variable names read by `settings.py`: `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_USE_TLS`,
+`EMAIL_USE_SSL`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `DEFAULT_FROM_EMAIL`. Gmail rejects a From address other than the
+sending account.
+
+## Owner follow-ups
+
+- Add the Gmail app password to `/opt/shoonya/smtp.env` (see "Turning on email"); until then mail is refused and logged, not delivered.
+- Decide on the third-party calls above (transliteration logs, xlit API, glossary API).
+- Set `REACT_APP_JOIN_EMAIL` at the next frontend build.
+- Enforce the Content-Security-Policy after a trial period (see Architecture).
+- Move to a real domain, add an external uptime monitor and a monthly restore test (off-box encrypted backups are set up: see "Off-box backups").
+- Restrict SSH (port 22) to your own addresses in the Linode cloud firewall; the server cannot do that for you.
+- Plan the Python / Django / Postgres upgrade, and add token refresh to the frontend so access tokens can be short.
+- The deploy user has passwordless sudo and Docker access, which is root-equivalent, so the backup script that root runs
+  from `/opt/shoonya/backend/deploy/linode/` adds no exposure beyond that. Keep the SSH key private.

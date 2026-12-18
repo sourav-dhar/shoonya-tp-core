@@ -1,6 +1,7 @@
 import datetime
 from dateutil.relativedelta import relativedelta
 from celery import shared_task
+from utils.csv_safe import safe_to_csv
 import pandas as pd
 from django.conf import settings
 from django.core.mail import EmailMessage
@@ -23,6 +24,7 @@ from .models import Workspace
 from users.models import User
 from projects.models import Project, ANNOTATION_STAGE, REVIEW_STAGE, SUPERCHECK_STAGE
 from users.utils import get_role_name
+from users.report_recipients import drop_schedules, may_receive_workspace_report
 from projects.utils import (
     convert_seconds_to_hours,
     get_audio_project_types,
@@ -605,6 +607,10 @@ def send_user_reports_mail_ws(
 
     user = User.objects.get(id=user_id)
     workspace = Workspace.objects.get(pk=ws_id)
+    # the person may have been demoted, deactivated or moved since the report was requested or scheduled
+    if not may_receive_workspace_report(user, workspace):
+        drop_schedules(user, workspace_id=workspace.pk)
+        return
     if project_type == "AllAudioProjects":
         proj_objs = Project.objects.filter(
             workspace_id=ws_id,
@@ -724,7 +730,7 @@ def send_user_reports_mail_ws(
     df = pd.DataFrame.from_dict(final_reports)
     df = df.fillna("NA")
 
-    content = df.to_csv(index=False)
+    content = safe_to_csv(df, index=False)
     content_type = "text/csv"
     filename = f"{workspace.workspace_name}_user_analytics.csv"
 
@@ -1123,7 +1129,7 @@ def send_project_analysis_reports_mail_ws(
 
     df = pd.DataFrame.from_dict(final_result)
 
-    content = df.to_csv(index=False)
+    content = safe_to_csv(df, index=False)
     content_type = "text/csv"
     filename = f"{ws.workspace_name}_project_analytics.csv"
 
@@ -2299,7 +2305,7 @@ def send_user_analysis_reports_mail_ws(
 
     df = pd.DataFrame.from_dict(final_reports)
 
-    content = df.to_csv(index=False)
+    content = safe_to_csv(df, index=False)
     content_type = "text/csv"
     filename = f"{ws.workspace_name}_user_analytics.csv"
 

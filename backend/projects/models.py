@@ -1,5 +1,5 @@
 from django.conf import settings
-from django.db import models
+from django.db import IntegrityError, models
 from users.models import User
 from organizations.models import Organization
 from workspaces.models import Workspace
@@ -278,8 +278,13 @@ class Project(models.Model):
     def clear_expired_lock(self):
         self.lock.filter(expires_at__lt=now()).delete()
 
-    def release_lock(self, context):
-        self.lock.filter(lock_context=context).delete()
+    def release_lock(self, context, user=None):
+        """Release the lock of this context; with ``user`` only that person's own lock (a caller must never
+        delete the lock somebody else holds: they would then pull the same tasks at the same time)."""
+        locks = self.lock.filter(lock_context=context)
+        if user is not None:
+            locks = locks.filter(user=user)
+        locks.delete()
 
     def is_locked(self, context):
         self.clear_expired_lock()
@@ -292,12 +297,16 @@ class Project(models.Model):
         Locks the project for an annotator
         """
         if not self.is_locked(context):
-            ProjectTaskRequestLock.objects.create(
-                project=self,
-                user=annotator,
-                lock_context=context,
-                expires_at=now() + timedelta(seconds=settings.PROJECT_LOCK_TTL),
-            )
+            try:
+                ProjectTaskRequestLock.objects.create(
+                    project=self,
+                    user=annotator,
+                    lock_context=context,
+                    expires_at=now() + timedelta(seconds=settings.PROJECT_LOCK_TTL),
+                )
+            except IntegrityError:
+                # somebody else created the lock between the check and the insert (unique constraint)
+                raise Exception("Project already locked")
         else:
             raise Exception("Project already locked")
 
@@ -347,6 +356,15 @@ class ProjectTaskRequestLock(models.Model):
         verbose_name="lock_context",
     )
     expires_at = models.DateTimeField("expires_at")
+
+    class Meta:
+        constraints = [
+            # at most one lock per project and context: the check-then-create of set_lock can no longer
+            # hand the same lock to two requests (review 5, M8)
+            models.UniqueConstraint(
+                fields=["project", "lock_context"], name="one_pull_lock_per_context"
+            )
+        ]
 
 
 class ProjectBookmark(models.Model):

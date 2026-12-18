@@ -2,6 +2,7 @@ import re
 from collections import OrderedDict
 from datetime import datetime
 from time import sleep
+from utils.csv_safe import safe_to_csv
 import pandas as pd
 import ast
 import csv
@@ -16,10 +17,12 @@ import notifications
 from shoonya_backend.pagination import CustomPagination
 from .utils import (
     get_task_ids,
+    assigned_task_ids,
     ocr_word_count,
     get_user_from_query_params,
     get_status_from_query_params,
     get_annotations_for_project,
+    refuse_destroying_downstream_work,
     ocr_word_count,
     process_conversation_tasks,
     process_speech_tasks,
@@ -32,11 +35,13 @@ from django.http import HttpResponse, JsonResponse
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
+from rest_framework.exceptions import ParseError
 from rest_framework.response import Response
 from users.models import LANG_CHOICES
 from users.serializers import UserEmailSerializer
 from dataset.serializers import TaskResultSerializer
 from utils.search import process_search_query
+from filters.lookups import LookupRefused
 from django_celery_results.models import TaskResult
 from drf_yasg import openapi
 from drf_yasg.utils import swagger_auto_schema
@@ -45,6 +50,7 @@ from users.models import User
 import ast
 from projects.serializers import (
     ProjectSerializer,
+    ProjectUpdateSerializer,
     ProjectUsersSerializer,
     ProjectSerializerOptimized,
 )
@@ -71,9 +77,22 @@ from .tasks import (
     export_project_in_place,
     export_project_new_record,
     filter_data_items,
+    check_filter_string,
 )
 
-from shoonya_backend.scope import require_project_view, same_organization
+from shoonya_backend.scope import (
+    ScopedViewSetMixin,
+    bounded_id_filter,
+    dataset_ids_in_scope,
+    parse_plain_id,
+    require_dataset_access,
+    require_org_owner_to_change,
+    require_project_view,
+    same_organization,
+    users_in_organization,
+    visible_projects,
+    visible_users,
+)
 from workspaces.models import Workspace
 from .decorators import (
     PERMISSION_ERROR,
@@ -1190,7 +1209,57 @@ def convert_annotation_result_to_formatted_json(
     return transcribed_json_modified
 
 
-class ProjectViewSet(viewsets.ModelViewSet):
+def parse_num_tasks(value):
+    """``num_tasks`` of the pull routes: a whole number from 1 to 10000, written as a number or as digits;
+    anything else is a 400 (it used to reach ``min()`` as text, a dict or a float and end in a 500)."""
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise ParseError("num_tasks must be a whole number.")
+    if isinstance(value, str):
+        if not (value.isascii() and value.isdigit() and len(value) <= 6):
+            raise ParseError("num_tasks must be a whole number.")
+        value = int(value)
+    if not 1 <= value <= 10000:
+        raise ParseError("num_tasks must be between 1 and 10000.")
+    return value
+
+
+def resolve_project_members(request, project, ids, member_field, refuse_frozen=False):
+    """The users named by ``ids`` (a list of plain ids) who belong to the caller's organisation AND are
+    members of ``project`` in the role ``member_field``. Returns ``(users, None)`` or ``(None, response)``;
+    nothing has been written when a response is returned: a malformed list is a 400, an id that is not such
+    a member (another organisation, not in this project, unknown) is a 404 without telling which, and a
+    person already frozen is a 400."""
+    from shoonya_backend.scope import parse_plain_id, users_in_organization
+
+    if not isinstance(ids, (list, tuple)) or len(ids) > 1000:
+        return None, Response(
+            {"message": "ids must be a list of user ids"},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    wanted = {parse_plain_id(i) for i in ids}
+    if None in wanted:
+        return None, Response(
+            {"message": "ids must be a list of user ids"},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    users = list(
+        users_in_organization(request.user, list(wanted))
+        .filter(pk__in=getattr(project, member_field).values("pk"))
+        .distinct()
+        .order_by("pk")
+    )
+    if {u.pk for u in users} != wanted:
+        return None, Response(
+            {"message": "User does not exist"}, status=status.HTTP_404_NOT_FOUND
+        )
+    if refuse_frozen and project.frozen_users.filter(pk__in=wanted).exists():
+        return None, Response(
+            {"message": "User is already frozen"}, status=status.HTTP_400_BAD_REQUEST
+        )
+    return users, None
+
+
+class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
     """
     Project ViewSet
     """
@@ -1199,16 +1268,17 @@ class ProjectViewSet(viewsets.ModelViewSet):
     serializer_class = ProjectSerializer
     permission_classes = (IsAuthenticated,)
 
-    def initial(self, request, *args, **kwargs):
-        """Every /projects/<id>/... route (about 60 actions) is first checked against project membership:
-        a project of another organisation, or one the caller is not part of, does not exist for them.
-        The per-action role decorators then decide what a member may do."""
-        super().initial(request, *args, **kwargs)
-        pk = self.kwargs.get("pk")
-        if pk is not None and str(pk).isascii() and str(pk).isdigit():
-            project = Project.objects.filter(pk=int(pk)).first()
-            if project is not None:
-                require_project_view(request.user, project)
+    def get_serializer_class(self):
+        if self.action in ("update", "partial_update"):
+            return ProjectUpdateSerializer
+        return ProjectSerializer
+
+    def scoped_objects(self):
+        """Every /projects/<id>/... route (about 60 actions) only exists for the projects the caller may
+        see: another organisation's project, or one the caller is not part of, answers 404 whatever the
+        action, and ``get_object()`` and ``get_queryset()`` are limited to the same set. The per-action
+        role decorators then decide what a member may do."""
+        return visible_projects(self.request.user)
 
     def retrieve(self, request, pk, *args, **kwargs):
         """
@@ -1318,12 +1388,19 @@ class ProjectViewSet(viewsets.ModelViewSet):
                 "sort_type" in request.query_params
                 and request.query_params["sort_type"] == "most_recent_worked_projects"
             ):
-                annotations = Annotation_model.objects.filter(completed_by=request.user)
-                annotations = annotations.order_by("-updated_at")
+                # Only projects the caller can use today (current membership, published, not archived):
+                # `projects` above is that set; the annotation history only orders it (review 4, Minor).
+                allowed_ids = set(projects.values_list("pk", flat=True))
+                annotated_project_ids = (
+                    Annotation_model.objects.filter(
+                        completed_by=request.user, task__project_id__in=allowed_ids
+                    )
+                    .order_by("-updated_at")
+                    .values_list("task__project_id", flat=True)
+                )
                 project_ids = []
                 project_ids_set = set()
-                for annotation in annotations:
-                    project_id = annotation.task.project_id.id
+                for project_id in annotated_project_ids:
                     if project_id not in project_ids_set:
                         project_ids.append(project_id)
                         project_ids_set.add(project_id)
@@ -1333,12 +1410,15 @@ class ProjectViewSet(viewsets.ModelViewSet):
                 )
                 for project in unannotated_projects:
                     project_ids.append(project.id)
-                preserved = Case(
-                    *[When(pk=pk, then=pos) for pos, pk in enumerate(project_ids)]
-                )
-                projects = Project.objects.filter(pk__in=project_ids).order_by(
-                    preserved
-                )
+                if project_ids:
+                    preserved = Case(
+                        *[When(pk=pk, then=pos) for pos, pk in enumerate(project_ids)]
+                    )
+                    projects = Project.objects.filter(pk__in=project_ids).order_by(
+                        preserved
+                    )
+                else:
+                    projects = Project.objects.none()
             else:
                 projects = projects.order_by(F("published_at").desc(nulls_last=True))
 
@@ -1460,12 +1540,19 @@ class ProjectViewSet(viewsets.ModelViewSet):
                 "sort_type" in request.query_params
                 and request.query_params["sort_type"] == "most_recent_worked_projects"
             ):
-                annotations = Annotation_model.objects.filter(completed_by=request.user)
-                annotations = annotations.order_by("-updated_at")
+                # Only projects the caller can use today (current membership, published, not archived):
+                # `projects` above is that set; the annotation history only orders it (review 4, Minor).
+                allowed_ids = set(projects.values_list("pk", flat=True))
+                annotated_project_ids = (
+                    Annotation_model.objects.filter(
+                        completed_by=request.user, task__project_id__in=allowed_ids
+                    )
+                    .order_by("-updated_at")
+                    .values_list("task__project_id", flat=True)
+                )
                 project_ids = []
                 project_ids_set = set()
-                for annotation in annotations:
-                    project_id = annotation.task.project_id.id
+                for project_id in annotated_project_ids:
                     if project_id not in project_ids_set:
                         project_ids.append(project_id)
                         project_ids_set.add(project_id)
@@ -1475,16 +1562,21 @@ class ProjectViewSet(viewsets.ModelViewSet):
                 )
                 for project in unannotated_projects:
                     project_ids.append(project.id)
-                preserved = Case(
-                    *[When(pk=pk, then=pos) for pos, pk in enumerate(project_ids)]
-                )
-                projects = Project.objects.filter(pk__in=project_ids).order_by(
-                    preserved
-                )
+                if project_ids:
+                    preserved = Case(
+                        *[When(pk=pk, then=pos) for pos, pk in enumerate(project_ids)]
+                    )
+                    projects = Project.objects.filter(pk__in=project_ids).order_by(
+                        preserved
+                    )
+                else:
+                    projects = Project.objects.none()
             else:
                 projects = projects.order_by(F("published_at").desc(nulls_last=True))
 
-            projects_json = ProjectSerializerOptimized(projects, many=True)
+            projects_json = ProjectSerializerOptimized(
+                projects, many=True, context={"request": request}
+            )
             return Response(projects_json.data, status=status.HTTP_200_OK)
         except Exception:
             return Response(
@@ -1518,13 +1610,12 @@ class ProjectViewSet(viewsets.ModelViewSet):
                     {"message": "Project does not exist"},
                     status=status.HTTP_404_NOT_FOUND,
                 )
-            for user_id in ids:
-                user = User.objects.get(pk=user_id)
-                if user in project.frozen_users.all():
-                    return Response(
-                        {"message": "User is already frozen"},
-                        status=status.HTTP_400_BAD_REQUEST,
-                    )
+            users, response = resolve_project_members(
+                request, project, ids, "annotators", refuse_frozen=True
+            )
+            if response is not None:
+                return response
+            for user in users:
                 tasks = Task.objects.filter(
                     Q(project_id=project.id) & Q(annotation_users__in=[user])
                 ).filter(Q(task_status="incomplete"))
@@ -1567,7 +1658,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
                 super_checkers_bool=True,
                 project_manager_bool=True,
             )
-            notification_ids.extend(ids)
+            notification_ids.extend(user.pk for user in users)
             notification_ids_set = list(set(notification_ids))
             createNotification(title, notification_type, notification_ids_set, pk)
 
@@ -1658,13 +1749,28 @@ class ProjectViewSet(viewsets.ModelViewSet):
                         status=status.HTTP_400_BAD_REQUEST,
                     )
 
-                project_task_ids = [
-                    id for id in range(project_task_start_id, project_task_end_id + 1)
-                ]
+                # a range is queried, never expanded into a list (review 5, I7)
+                try:
+                    id_filter = bounded_id_filter(
+                        start=project_task_start_id, end=project_task_end_id
+                    )
+                except ValueError as e:
+                    return JsonResponse(
+                        {"message": str(e)}, status=status.HTTP_400_BAD_REQUEST
+                    )
+                project_task_ids = None
+
+            if project_task_ids is not None:
+                try:
+                    id_filter = bounded_id_filter(ids=project_task_ids)
+                except ValueError as e:
+                    return JsonResponse(
+                        {"message": str(e)}, status=status.HTTP_400_BAD_REQUEST
+                    )
 
             project_tasks = (
                 Task.objects.filter(project_id=project)
-                .filter(id__in=project_task_ids)
+                .filter(**id_filter)
                 .order_by("id")
             )
 
@@ -1713,14 +1819,12 @@ class ProjectViewSet(viewsets.ModelViewSet):
                     status=status.HTTP_404_NOT_FOUND,
                 )
 
-            for user_id in ids:
-                user = User.objects.get(pk=user_id)
-                # check if the user is already frozen
-                if user in project.frozen_users.all():
-                    return Response(
-                        {"message": "User is already frozen"},
-                        status=status.HTTP_400_BAD_REQUEST,
-                    )
+            users, response = resolve_project_members(
+                request, project, ids, "annotation_reviewers", refuse_frozen=True
+            )
+            if response is not None:
+                return response
+            for user in users:
                 tasks = (
                     Task.objects.filter(project_id=project.id)
                     .filter(review_user=user)
@@ -1767,7 +1871,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
                 super_checkers_bool=True,
                 project_manager_bool=True,
             )
-            notification_ids.extend(ids)
+            notification_ids.extend(user.pk for user in users)
             notification_ids_set = list(set(notification_ids))
             createNotification(
                 title, notification_type, notification_ids_set, project.id
@@ -1799,14 +1903,12 @@ class ProjectViewSet(viewsets.ModelViewSet):
                     status=status.HTTP_404_NOT_FOUND,
                 )
 
-            for user_id in ids:
-                user = User.objects.get(pk=user_id)
-                # check if the user is already frozen
-                if user in project.frozen_users.all():
-                    return Response(
-                        {"message": "User is already frozen"},
-                        status=status.HTTP_400_BAD_REQUEST,
-                    )
+            users, response = resolve_project_members(
+                request, project, ids, "review_supercheckers", refuse_frozen=True
+            )
+            if response is not None:
+                return response
+            for user in users:
                 tasks = (
                     Task.objects.filter(project_id=project.id)
                     .filter(super_check_user=user)
@@ -1849,7 +1951,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
                 super_checkers_bool=True,
                 project_manager_bool=True,
             )
-            notification_ids.extend(ids)
+            notification_ids.extend(user.pk for user in users)
             notification_ids_set = list(set(notification_ids))
             createNotification(title, notification_type, notification_ids_set, pk)
 
@@ -1862,6 +1964,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
             )
 
     @action(detail=True, methods=["post"], url_name="remove_frozen_user")
+    @is_project_editor
     def remove_frozen_user(self, request, pk=None):
         if "ids" in dict(request.data):
             ids = request.data.get("ids", "")
@@ -1877,8 +1980,12 @@ class ProjectViewSet(viewsets.ModelViewSet):
                     {"message": "Project does not exist"},
                     status=status.HTTP_404_NOT_FOUND,
                 )
-            for user_id in ids:
-                user = User.objects.get(pk=user_id)
+            users, response = resolve_project_members(
+                request, project, ids, "frozen_users"
+            )
+            if response is not None:
+                return response
+            for user in users:
                 project.frozen_users.remove(user)
                 project.save()
             return Response(
@@ -2185,6 +2292,13 @@ class ProjectViewSet(viewsets.ModelViewSet):
             if type(dataset_instance_ids) != list:
                 dataset_instance_ids = [dataset_instance_ids]
             filter_string = request.data.get("filter_string")
+            try:
+                check_filter_string(project_type, filter_string)
+            except LookupRefused as e:
+                return Response(
+                    {"message": "Invalid filter_string: %s" % e},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
             sampling_mode = request.data.get("sampling_mode")
             sampling_parameters = request.data.get("sampling_parameters_json")
             variable_parameters = request.data.get("variable_parameters")
@@ -2235,8 +2349,9 @@ class ProjectViewSet(viewsets.ModelViewSet):
         """
         Update project details
         """
-        # creating notifications
         project = Project.objects.get(pk=pk)
+        require_org_owner_to_change(request.user, project, request.data, ("is_archived",))
+        # creating notifications
         title = f"{project.title}:{project.id} Project has been updated"
         notification_type = "project_update"
         notification_ids = get_userids_from_project_id(
@@ -2252,6 +2367,9 @@ class ProjectViewSet(viewsets.ModelViewSet):
     @is_project_editor
     @project_is_archived
     def partial_update(self, request, pk=None, *args, **kwargs):
+        require_org_owner_to_change(
+            request.user, Project.objects.get(pk=pk), request.data, ("is_archived",)
+        )
         return super().partial_update(request, pk, *args, **kwargs)
 
     @is_project_editor
@@ -2288,7 +2406,9 @@ class ProjectViewSet(viewsets.ModelViewSet):
         ret_status = 0
         try:
             project = Project.objects.get(pk=pk)
-            serializer = ProjectUsersSerializer(project, many=False)
+            serializer = ProjectUsersSerializer(
+                project, many=False, context={"request": request}
+            )
             ret_dict = serializer.data
             ret_status = status.HTTP_200_OK
         except Project.DoesNotExist:
@@ -2312,15 +2432,21 @@ class ProjectViewSet(viewsets.ModelViewSet):
         try:
             # role check
             if (
-                request.user.role == User.ORGANIZATION_OWNER
-                or request.user.role == User.WORKSPACE_MANAGER
+                request.user.role in (User.ORGANIZATION_OWNER, User.ADMIN, User.WORKSPACE_MANAGER)
                 or request.user.is_superuser
             ):
                 tasks = Task.objects.filter(project_id=pk).order_by("id")
-            elif request.user.role == User.ANNOTATOR:
-                tasks = Task.objects.filter(
-                    project_id=pk, annotation_users=request.user
-                ).order_by("id")
+            else:
+                # annotator, reviewer, super checker: the tasks they work on in this project (the
+                # reviewer and super checker roles used to answer 500 here)
+                mine = Q(annotation_users=request.user)
+                if request.user.role in (User.REVIEWER, User.SUPER_CHECKER):
+                    mine |= Q(review_user=request.user)
+                if request.user.role == User.SUPER_CHECKER:
+                    mine |= Q(super_check_user=request.user)
+                tasks = (
+                    Task.objects.filter(project_id=pk).filter(mine).distinct().order_by("id")
+                )
             tasks = tasks.filter(
                 **process_search_query(
                     request.GET, "data", list(tasks.first().data.keys())
@@ -2393,7 +2519,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
         tasks_to_be_assigned = project.max_pending_tasks_per_user - pending_tasks
 
         if "num_tasks" in dict(request.data):
-            task_pull_count = request.data["num_tasks"]
+            task_pull_count = parse_num_tasks(request.data["num_tasks"])
         else:
             task_pull_count = project.tasks_pull_count_per_batch
         tasks_to_be_assigned = min(tasks_to_be_assigned, task_pull_count)
@@ -2421,7 +2547,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
             annotator_count__lt=project.required_annotators_per_task
         ).distinct()
         if not tasks:
-            project.release_lock(ANNOTATION_LOCK)
+            project.release_lock(ANNOTATION_LOCK, cur_user)
             return Response(
                 {"message": "No tasks left for assignment in this project"},
                 status=status.HTTP_404_NOT_FOUND,
@@ -2494,7 +2620,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
                 if cur_user_anno_count == 0:
                     task.annotation_users.remove(cur_user)
                     task.save()
-        project.release_lock(ANNOTATION_LOCK)
+        project.release_lock(ANNOTATION_LOCK, cur_user)
         return Response(
             {"message": "Tasks assigned successfully"}, status=status.HTTP_200_OK
         )
@@ -2520,9 +2646,10 @@ class ProjectViewSet(viewsets.ModelViewSet):
         flag = "annotation_status" in request.query_params
         if flag == False:
             task_ids, response = get_task_ids(request)
-            print(task_ids)
             if response != None:
                 return response
+            if task_ids is not None:
+                task_ids = assigned_task_ids(pk, user, user_type, task_ids)
 
         if flag == False and task_ids == None:
             return Response(
@@ -2532,6 +2659,16 @@ class ProjectViewSet(viewsets.ModelViewSet):
 
         ann, response = get_annotations_for_project(
             flag, pk, user, annotation_status, task_ids, ANNOTATOR_ANNOTATION
+        )
+        if response != None:
+            return response
+        response = refuse_destroying_downstream_work(
+            request,
+            Project.objects.get(pk=pk),
+            "annotator",
+            flag,
+            annotation_status,
+            ann,
         )
         if response != None:
             return response
@@ -2581,9 +2718,20 @@ class ProjectViewSet(viewsets.ModelViewSet):
 
             ann.delete()
 
-            tasks = Task.objects.filter(id__in=task_ids)
+            tasks = Task.objects.filter(project_id=pk, id__in=task_ids)
             if tasks.count() > 0:
                 for task in tasks:
+                    others_work = (
+                        Annotation_model.objects.filter(
+                            task=task, annotation_type=ANNOTATOR_ANNOTATION
+                        )
+                        .exclude(completed_by=user)
+                        .exists()
+                    )
+                    if others_work:
+                        # a co-worker's annotation sits on this task: release only this person
+                        task.annotation_users.remove(user)
+                        continue
                     task.revision_loop_count = {
                         "super_check_count": 0,
                         "review_count": 0,
@@ -2706,14 +2854,14 @@ class ProjectViewSet(viewsets.ModelViewSet):
             .distinct()
         )
         if not tasks:
-            project.release_lock(REVIEW_LOCK)
+            project.release_lock(REVIEW_LOCK, cur_user)
             return Response(
                 {"message": "No tasks available for review in this project"},
                 status=status.HTTP_404_NOT_FOUND,
             )
         task_pull_count = project.tasks_pull_count_per_batch
         if "num_tasks" in dict(request.data):
-            task_pull_count = request.data["num_tasks"]
+            task_pull_count = parse_num_tasks(request.data["num_tasks"])
         # Sort by most recently updated annotation; temporary change
         task_ids = (
             Annotation_model.objects.filter(task__in=tasks)
@@ -2759,7 +2907,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
             else:
                 task.review_user = reviewer_anno[0].completed_by
                 task.save()
-        project.release_lock(REVIEW_LOCK)
+        project.release_lock(REVIEW_LOCK, cur_user)
         return Response(
             {"message": "Tasks assigned successfully"}, status=status.HTTP_200_OK
         )
@@ -2791,6 +2939,8 @@ class ProjectViewSet(viewsets.ModelViewSet):
             task_ids, response = get_task_ids(request)
             if response != None:
                 return response
+            if task_ids is not None:
+                task_ids = assigned_task_ids(pk, user, user_type, task_ids)
 
         if flag == False and task_ids == None:
             return Response(
@@ -2800,6 +2950,16 @@ class ProjectViewSet(viewsets.ModelViewSet):
 
         ann, response = get_annotations_for_project(
             flag, pk, user, review_status, task_ids, REVIEWER_ANNOTATION
+        )
+        if response != None:
+            return response
+        response = refuse_destroying_downstream_work(
+            request,
+            Project.objects.get(pk=pk),
+            "reviewer",
+            flag,
+            review_status,
+            ann,
         )
         if response != None:
             return response
@@ -2836,7 +2996,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
                 an.save()
                 an.delete()
 
-            tasks = Task.objects.filter(id__in=task_ids)
+            tasks = Task.objects.filter(project_id=pk, id__in=task_ids)
             if tasks.count() > 0:
                 tasks.update(review_user=None)
                 tasks.update(revision_loop_count=default_revision_loop_count_value())
@@ -2908,14 +3068,14 @@ class ProjectViewSet(viewsets.ModelViewSet):
             .distinct()
         )
         if not tasks:
-            project.release_lock(SUPERCHECK_LOCK)
+            project.release_lock(SUPERCHECK_LOCK, cur_user)
             return Response(
                 {"message": "No tasks available for supercheck in this project"},
                 status=status.HTTP_404_NOT_FOUND,
             )
         task_pull_count = project.tasks_pull_count_per_batch
         if "num_tasks" in dict(request.data):
-            task_pull_count = request.data["num_tasks"]
+            task_pull_count = parse_num_tasks(request.data["num_tasks"])
 
         sup_exp_rev_tasks_count = (
             Task.objects.filter(project_id=pk)
@@ -2986,7 +3146,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
             else:
                 task.super_check_user = superchecker_anno[0].completed_by
                 task.save()
-        project.release_lock(SUPERCHECK_LOCK)
+        project.release_lock(SUPERCHECK_LOCK, cur_user)
         return Response(
             {"message": "Tasks assigned successfully"}, status=status.HTTP_200_OK
         )
@@ -3018,6 +3178,8 @@ class ProjectViewSet(viewsets.ModelViewSet):
             task_ids, response = get_task_ids(request)
             if response != None:
                 return response
+            if task_ids is not None:
+                task_ids = assigned_task_ids(pk, user, user_type, task_ids)
 
         if flag == False and task_ids == None:
             return Response(
@@ -3029,6 +3191,16 @@ class ProjectViewSet(viewsets.ModelViewSet):
 
         ann, response = get_annotations_for_project(
             flag, pk, user, supercheck_status, task_ids, SUPER_CHECKER_ANNOTATION
+        )
+        if response != None:
+            return response
+        response = refuse_destroying_downstream_work(
+            request,
+            Project.objects.get(pk=pk),
+            "superchecker",
+            flag,
+            supercheck_status,
+            ann,
         )
         if response != None:
             return response
@@ -3047,7 +3219,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
                 an.save()
                 an.delete()
 
-            tasks = Task.objects.filter(id__in=task_ids)
+            tasks = Task.objects.filter(project_id=pk, id__in=task_ids)
             if tasks.count() > 0:
                 tasks.update(super_check_user=None)
                 for task in tasks:
@@ -3489,7 +3661,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
         ret_status = status.HTTP_200_OK
         return Response(final_result, status=ret_status)
 
-    @is_organization_owner_or_workspace_manager
+    @is_project_editor
     @action(
         detail=True,
         methods=["GET"],
@@ -3518,7 +3690,10 @@ class ProjectViewSet(viewsets.ModelViewSet):
 
         tas = Task.objects.filter(project_id=pk)
         tas_id = [ts.id for ts in tas]
-        tas_intext = [ts.data["input_text"] for ts in tas]
+        # a task of another project type has no "input_text": export it as empty instead of answering 500
+        tas_intext = [
+            ts.data.get("input_text") if isinstance(ts.data, dict) else None for ts in tas
+        ]
 
         annotation_text_final = []
         reviewer_text_final = []
@@ -3595,11 +3770,11 @@ class ProjectViewSet(viewsets.ModelViewSet):
         ]
 
         if export_type == "csv" or export_type == "CSV":
-            content = df.to_csv(index=False)
+            content = safe_to_csv(df, index=False)
             content_type = "application/.csv"
             filename = "project_details.csv"
         elif export_type == "tsv" or export_type == "TSV":
-            content = df.to_csv(sep="\t", index=False)
+            content = safe_to_csv(df, sep="\t", index=False)
             content_type = "application/.tsv"
             filename = "project_details.tsv"
         elif export_type == "json" or export_type == "JSON":
@@ -3654,7 +3829,10 @@ class ProjectViewSet(viewsets.ModelViewSet):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             # check the all the ids in the list are valid or not if valid then add them to the project
-            annotators = User.objects.filter(id__in=ids)
+            # only people of the project's own organisation can be added
+            annotators = users_in_organization(request.user, ids).filter(
+                organization_id=project.organization_id_id
+            )
             if not annotators:
                 return Response(
                     {"message": "annotator does not exist"},
@@ -3714,7 +3892,10 @@ class ProjectViewSet(viewsets.ModelViewSet):
                     {"message": "key doesnot match"},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            users = User.objects.filter(id__in=ids)
+            # only people of the project's own organisation can be added
+            users = users_in_organization(request.user, ids).filter(
+                organization_id=project.organization_id_id
+            )
             if not users:
                 return Response(
                     {"message": "user does not exist"}, status=status.HTTP_404_NOT_FOUND
@@ -3779,7 +3960,10 @@ class ProjectViewSet(viewsets.ModelViewSet):
                     {"message": "key doesnot match"},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            users = User.objects.filter(id__in=ids)
+            # only people of the project's own organisation can be added
+            users = users_in_organization(request.user, ids).filter(
+                organization_id=project.organization_id_id
+            )
             if not users:
                 return Response(
                     {"message": "user does not exist"}, status=status.HTTP_404_NOT_FOUND
@@ -4312,6 +4496,15 @@ class ProjectViewSet(viewsets.ModelViewSet):
                     ret_dict = {"message": "export_dataset_instance_id is required!"}
                     ret_status = status.HTTP_400_BAD_REQUEST
                     return Response(ret_dict, status=ret_status)
+                # the data is written into this dataset: it must be one of the project's organisation
+                if not DatasetInstance.objects.filter(
+                    pk=parse_plain_id(export_dataset_instance_id),
+                    organisation_id=project.organization_id_id,
+                ).exists():
+                    return Response(
+                        {"message": "Dataset not found"},
+                        status=status.HTTP_404_NOT_FOUND,
+                    )
 
                 annotation_fields = output_dataset_info["fields"]["annotations"]
                 task_annotation_fields = []
@@ -4458,6 +4651,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
         },
     )
     @action(methods=["GET"], detail=True, name="Get all past instances of celery tasks")
+    @is_project_editor
     def get_async_task_results(self, request, pk):
         """
         View to get all past instances of celery tasks
@@ -4522,7 +4716,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
             serializer.data[i]["status"] = status_list[i]
         return Response(serializer.data)
 
-    @is_organization_owner_or_workspace_manager
+    @is_project_editor
     @action(
         detail=True,
         methods=["GET"],

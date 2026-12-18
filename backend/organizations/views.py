@@ -5,8 +5,11 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.exceptions import NotFound
 from shoonya_backend.scope import (
     MANAGER_ROLES,
+    ScopedViewSetMixin,
     require_org_manager,
     same_organization,
+    users_in_organization,
+    visible_organizations,
     visible_users,
 )
 from rest_framework.decorators import action
@@ -40,6 +43,7 @@ from workspaces.views import (
 from drf_yasg import openapi
 from drf_yasg.utils import swagger_auto_schema
 import csv
+from utils.csv_safe import escape_cell
 from django.http import StreamingHttpResponse
 from tasks.views import SentenceOperationViewSet
 from users.utils import get_role_name
@@ -314,7 +318,7 @@ def get_translation_quality_reports(
     )
 
 
-class OrganizationViewSet(viewsets.ModelViewSet):
+class OrganizationViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
     """
     A viewset for Organization CRUD, access limited only to organization Managers and Superuser.
     """
@@ -323,23 +327,11 @@ class OrganizationViewSet(viewsets.ModelViewSet):
     serializer_class = OrganizationSerializer
     permission_classes = (IsAuthenticated,)
 
-    def get_queryset(self):
-        # Your own organisation only (a superuser sees all). Listing every organisation, with its
-        # creator's email, used to be open to every logged-in user.
-        user = self.request.user
-        if user.is_superuser:
-            return Organization.objects.all()
-        return Organization.objects.filter(pk=user.organization_id)
-
-    def initial(self, request, *args, **kwargs):
-        """Every /organizations/<id>/... route (reports, analytics, user lists) is limited to the
-        caller's own organisation."""
-        super().initial(request, *args, **kwargs)
-        pk = self.kwargs.get("pk")
-        if pk is not None and not same_organization(
-            request.user, int(pk) if str(pk).isascii() and str(pk).isdigit() else -1
-        ):
-            raise NotFound("Not found.")
+    def scoped_objects(self):
+        # Your own organisation only (a superuser sees all): every /organizations/<id>/... route
+        # (reports, analytics, user lists) is limited to it, and listing all organisations with their
+        # creators used to be open to every logged-in user.
+        return visible_organizations(self.request.user)
 
     def create(self, request, pk=None, *args, **kwargs):
         # Organisations are created by the platform operator, not through the API by owners.
@@ -960,7 +952,9 @@ class OrganizationViewSet(viewsets.ModelViewSet):
                     yield writer.writerow(headers)
                     print(list(items[0].keys()))
                     for item in items:
-                        yield writer.writerow(item)
+                        yield writer.writerow(
+                            {k: escape_cell(v) for k, v in item.items()}
+                        )
 
                 response = StreamingHttpResponse(
                     iter_items(final_result, Echo()),
@@ -998,6 +992,11 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         send_mail = request.data.get("send_mail", False)
 
         if send_mail == True:
+            # the report is mailed to this user: only people of the caller's own organisation
+            if users_in_organization(request.user, [user_id]).first() is None:
+                return Response(
+                    {"message": "User not found"}, status=status.HTTP_404_NOT_FOUND
+                )
             send_project_analytics_mail_org.delay(
                 org_id=organization.id,
                 tgt_language=tgt_language,
@@ -2660,9 +2659,9 @@ class OrganizationViewSet(viewsets.ModelViewSet):
             )
 
         user_id = request.data.get("user_id")
-        try:
-            user = User.objects.get(id=user_id)
-        except User.DoesNotExist:
+        # the report is mailed to this user: only people of the caller's own organisation
+        user = users_in_organization(request.user, [user_id]).first()
+        if user is None:
             return Response(
                 {"message": "User not found"}, status=status.HTTP_404_NOT_FOUND
             )
@@ -2711,7 +2710,7 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         )
 
 
-class OrganizationPublicViewSet(viewsets.GenericViewSet):
+class OrganizationPublicViewSet(ScopedViewSetMixin, viewsets.GenericViewSet):
     """
     Public, read-only organisation statistics (outside of an organisation).
 
@@ -2720,6 +2719,12 @@ class OrganizationPublicViewSet(viewsets.GenericViewSet):
     """
 
     queryset = Organization.objects.all()
+
+    def scoped_objects(self):
+        # Public by design (logged-in users only): any organisation's id is accepted, and for an
+        # organisation that is not the caller's own the view counts only the workspaces that opted in
+        # to public analytics.
+        return Organization.objects.all()
 
     @action(
         detail=True,

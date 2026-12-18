@@ -233,7 +233,7 @@ AUTH_USER_MODEL = "users.User"
 
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": (
-        "rest_framework_simplejwt.authentication.JWTAuthentication",
+        "users.authentication.PasswordBoundJWTAuthentication",
         "rest_framework.authentication.SessionAuthentication",
     ),
     # Everything requires a login unless a view opts out explicitly (login, password reset, sign-up
@@ -241,6 +241,8 @@ REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": ("rest_framework.permissions.IsAuthenticated",),
     "DEFAULT_PAGINATION_CLASS": "shoonya_backend.pagination.CustomPagination",
     "EXCEPTION_HANDLER": "shoonya_backend.exceptions.api_exception_handler",
+    # per logged-in account, counted in Redis (rate: USER_THROTTLE_RATE, default 600/min)
+    "DEFAULT_THROTTLE_CLASSES": ("shoonya_backend.throttling.GlobalUserThrottle",),
 }
 
 if PROD_SECURITY:

@@ -2,6 +2,7 @@ import base64
 import os
 from datetime import timezone
 import ast
+from utils.safe_eval import request_literal
 
 import requests
 from django.http import JsonResponse
@@ -31,7 +32,11 @@ from drf_yasg.utils import swagger_auto_schema
 from shoonya_backend.pagination import CustomPagination
 from projects.decorators import is_org_owner
 from shoonya_backend.scope import (
+    ScopedViewSetMixin,
+    bounded_id_filter,
     can_edit_project,
+    can_view_user_activity,
+    parse_plain_id,
     require_project_edit,
     require_superuser,
     visible_annotations,
@@ -44,8 +49,11 @@ from projects.utils import get_ocr_project_types
 from tasks.models import *
 from tasks.serializers import (
     TaskSerializer,
+    TaskUpdateSerializer,
     AnnotationSerializer,
+    AnnotationUpdateSerializer,
     PredictionSerializer,
+    PredictionUpdateSerializer,
     TaskAnnotationSerializer,
 )
 from tasks.utils import query_flower
@@ -68,7 +76,8 @@ from rapidfuzz.distance import Levenshtein
 import sacrebleu
 
 from utils.date_time_conversions import utc_to_ist
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
+from django.db.models import ProtectedError
 
 # Create your views here.
 
@@ -89,7 +98,7 @@ def annotation_result_compare(base_annotation_result, review_annotation_result):
     return is_modified
 
 
-class TaskViewSet(viewsets.ModelViewSet, mixins.ListModelMixin):
+class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMixin):
     """
     Model Viewset for Tasks. All Basic CRUD operations are covered here.
     """
@@ -98,15 +107,31 @@ class TaskViewSet(viewsets.ModelViewSet, mixins.ListModelMixin):
     serializer_class = TaskSerializer
     permission_classes = [IsAuthenticated]
 
-    def get_queryset(self):
+    def scoped_objects(self):
         # Only tasks of projects the caller may see exist for them (404 otherwise).
         return visible_tasks(self.request.user)
+
+    def get_serializer_class(self):
+        if self.action in ("update", "partial_update"):
+            return TaskUpdateSerializer
+        return TaskSerializer
+
+    #: actions whose URL id is a PROJECT id, not a task id (the frontend calls
+    #: /task/<project id>/find_and_replace_words_in_annotation/ and /task/<project id>/delete_project_tasks/)
+    PROJECT_ID_ACTIONS = ("delete_project_tasks", "find_and_replace_words_in_annotation")
+
+    def scoped_id_objects(self):
+        if self.action in self.PROJECT_ID_ACTIONS:
+            return visible_projects(self.request.user)  # this route's id is a project id
+        return super().scoped_id_objects()
 
     def create(self, request, *args, **kwargs):
         """Tasks are created by project editors only, inside a project they may edit."""
         from projects.models import Project
 
-        project = Project.objects.filter(pk=request.data.get("project_id")).first()
+        project = Project.objects.filter(
+            pk=parse_plain_id(request.data.get("project_id"))
+        ).first()
         if project is None:
             return Response(
                 {"message": "Project does not exist!"}, status=status.HTTP_404_NOT_FOUND
@@ -266,7 +291,7 @@ class TaskViewSet(viewsets.ModelViewSet, mixins.ListModelMixin):
 
             if "annotation_status" in dict(request.query_params):
                 ann_status = request.query_params["annotation_status"]
-                ann_status = ast.literal_eval(ann_status)
+                ann_status = request_literal(ann_status, "annotation_status")
 
                 if view == "managerial_view":
                     if not ("req_user" in dict(request.query_params)):
@@ -451,7 +476,7 @@ class TaskViewSet(viewsets.ModelViewSet, mixins.ListModelMixin):
 
             if "review_status" in dict(request.query_params):
                 rew_status = request.query_params["review_status"]
-                rew_status = ast.literal_eval(rew_status)
+                rew_status = request_literal(rew_status, "review_status")
 
                 if view == "managerial_view":
                     if not ("req_user" in dict(request.query_params)):
@@ -695,7 +720,7 @@ class TaskViewSet(viewsets.ModelViewSet, mixins.ListModelMixin):
 
             if "supercheck_status" in dict(request.query_params):
                 supercheck_status = request.query_params["supercheck_status"]
-                supercheck_status = ast.literal_eval(supercheck_status)
+                supercheck_status = request_literal(supercheck_status, "supercheck_status")
 
                 if view == "managerial_view":
                     if not ("req_user" in dict(request.query_params)):
@@ -878,7 +903,7 @@ class TaskViewSet(viewsets.ModelViewSet, mixins.ListModelMixin):
             tas_status = ["incomplete"]
             if "task_status" in dict(request.query_params):
                 tas_status = request.query_params["task_status"]
-                tas_status = ast.literal_eval(tas_status)
+                tas_status = request_literal(tas_status, "task_status")
 
             if (
                 user.role == User.ORGANIZATION_OWNER
@@ -1157,39 +1182,21 @@ class TaskViewSet(viewsets.ModelViewSet, mixins.ListModelMixin):
                     }
                 )
 
-            if "project_task_ids" in request.data:
-                project_task_ids = request.data.get("project_task_ids")
-                if len(project_task_ids) == 0:
-                    return Response(
-                        {
-                            "status": status.HTTP_400_BAD_REQUEST,
-                            "message": "Please enter valid values",
-                        }
+            try:
+                if "project_task_ids" in request.data:
+                    id_filter = bounded_id_filter(ids=request.data.get("project_task_ids"))
+                else:
+                    id_filter = bounded_id_filter(
+                        start=request.data.get("project_task_start_id"),
+                        end=request.data.get("project_task_end_id"),
                     )
-            else:
-                project_task_start_id = request.data.get("project_task_start_id")
-                project_task_end_id = request.data.get("project_task_end_id")
+            except ValueError as error:
+                return Response(
+                    {"status": status.HTTP_400_BAD_REQUEST, "message": str(error)},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
-                if (
-                    project_task_start_id == ""
-                    or project_task_end_id == ""
-                    or project_task_start_id == None
-                    or project_task_end_id == None
-                ):
-                    return Response(
-                        {
-                            "status": status.HTTP_400_BAD_REQUEST,
-                            "message": "Please enter valid values",
-                        }
-                    )
-
-                project_task_ids = [
-                    id for id in range(project_task_start_id, project_task_end_id + 1)
-                ]
-
-            project_tasks = Task.objects.filter(project_id=project).filter(
-                id__in=project_task_ids
-            )
+            project_tasks = Task.objects.filter(project_id=project).filter(**id_filter)
 
             related_annotation_task_ids = [
                 project_task.id for project_task in project_tasks
@@ -1324,11 +1331,17 @@ class TaskViewSet(viewsets.ModelViewSet, mixins.ListModelMixin):
     )
     def get_users_recent_tasks(self, request):
         try:
-            try:
-                user_id = request.query_params.get("user_id")
-                user = User.objects.filter(id=user_id)[0]
-            except Exception as e:
+            user_id = request.query_params.get("user_id")
+            if user_id in (None, ""):
                 user = request.user
+            else:
+                # somebody else's activity: themselves, or a manager of their organisation
+                user = User.objects.filter(id=parse_plain_id(user_id)).first()
+                if user is None or not can_view_user_activity(request.user, user):
+                    return Response(
+                        {"message": "User not found"},
+                        status=status.HTTP_404_NOT_FOUND,
+                    )
 
             task_type = request.query_params.get("task_type", "annotation")
             project_id = request.query_params.get("search_Project ID", "")
@@ -1524,9 +1537,25 @@ class TaskViewSet(viewsets.ModelViewSet, mixins.ListModelMixin):
                 {"message": "Please send a task id or audio url"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        if not os.getenv("MINIO_ENDPOINT"):
+            # No object storage is configured on this server: there is nothing to serve.
+            return Response(
+                {"message": "Audio storage is not configured"},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        if audio_url and not taskid:
+            # A bare key is only served when it is the audio of a task the caller may see, so the
+            # route cannot be used to read arbitrary objects of the bucket.
+            if not visible_tasks(request.user).filter(
+                data__audio_url=audio_url
+            ).exists():
+                return Response(
+                    {"message": "Audio file not found"},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
         if taskid:
             try:
-                task = visible_tasks(request.user).filter(id=taskid)[0]
+                task = visible_tasks(request.user).filter(id=parse_plain_id(taskid))[0]
             except (ObjectDoesNotExist, IndexError) as e:
                 return Response(
                     {"message": f"Task with id {taskid} does not exist: {e}"},
@@ -1604,6 +1633,7 @@ def update_notification(annotation_obj, task):
 
 
 class AnnotationViewSet(
+    ScopedViewSetMixin,
     mixins.CreateModelMixin,
     mixins.UpdateModelMixin,
     mixins.DestroyModelMixin,
@@ -1618,9 +1648,22 @@ class AnnotationViewSet(
     serializer_class = AnnotationSerializer
     permission_classes = [IsAuthenticated]
 
-    def get_queryset(self):
+    def scoped_objects(self):
         # Only annotations of projects the caller may see exist for them (404 otherwise).
         return visible_annotations(self.request.user)
+
+    def get_serializer_class(self):
+        if self.action in ("update", "partial_update"):
+            return AnnotationUpdateSerializer
+        return AnnotationSerializer
+
+    def perform_create(self, serializer):
+        # The author is the caller (the views check that completed_by says so); a plain annotation has
+        # no parent, only a review (mode=review) points at the annotation it reviews.
+        extra = {"completed_by": self.request.user}
+        if self.request.data.get("mode") != "review":
+            extra["parent_annotation"] = None
+        serializer.save(**extra)
 
     def update(self, request, *args, **kwargs):
         # PUT would skip the per-role checks in partial_update; the frontend only uses PATCH.
@@ -1628,8 +1671,24 @@ class AnnotationViewSet(
             raise MethodNotAllowed("PUT")
         return super().update(request, *args, **kwargs)
 
+    def retrieve(self, request, *args, **kwargs):
+        # Review 4: any member of the project could read everybody's annotations by id. Own annotations
+        # always; other people's only for the project's reviewers, super checkers and managers (404 otherwise,
+        # so the id is not confirmed). The frontend reads annotations through /task/<id>/annotations/.
+        annotation = self.get_object()
+        user = request.user
+        project = annotation.task.project_id
+        if not (
+            annotation.completed_by_id == user.id
+            or can_edit_project(user, project)
+            or project.annotation_reviewers.filter(pk=user.pk).exists()
+            or project.review_supercheckers.filter(pk=user.pk).exists()
+        ):
+            return Response({"message": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(self.get_serializer(annotation).data)
+
     def create(self, request):
-        task = visible_tasks(request.user).filter(pk=request.data.get("task")).first()
+        task = visible_tasks(request.user).filter(pk=parse_plain_id(request.data.get("task"))).first()
         if task is None:
             return Response(
                 {"message": "Task does not exist"}, status=status.HTTP_404_NOT_FOUND
@@ -1834,6 +1893,23 @@ class AnnotationViewSet(
             else False
         )
 
+        # Who may write this annotation is settled before anything is changed (the language / domain
+        # update below used to run first, for any member of the project).
+        if annotation_obj.annotation_type == ANNOTATOR_ANNOTATION:
+            author_ok = (
+                request.user in task.annotation_users.all()
+                and annotation_obj.completed_by_id == request.user.id
+            )
+        elif annotation_obj.annotation_type == REVIEWER_ANNOTATION:
+            author_ok = request.user == task.review_user
+        else:
+            author_ok = request.user == task.super_check_user
+        if not author_ok:
+            return Response(
+                {"message": "You are trying to impersonate another user :("},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         is_ocr_sc_or_sce = (
             True
             if annotation_obj.task.project_id.project_type
@@ -1850,7 +1926,12 @@ class AnnotationViewSet(
             )
         # Base annotation update
         if annotation_obj.annotation_type == ANNOTATOR_ANNOTATION:
-            if request.user not in task.annotation_users.all():
+            # only the assigned person who wrote it (a second annotator of the same task may not
+            # overwrite the first one's work)
+            if (
+                request.user not in task.annotation_users.all()
+                or annotation_obj.completed_by_id != request.user.id
+            ):
                 ret_dict = {"message": "You are trying to impersonate another user :("}
                 ret_status = status.HTTP_403_FORBIDDEN
                 return Response(ret_dict, status=ret_status)
@@ -2424,13 +2505,46 @@ class AnnotationViewSet(
             request.user, instance.task.project_id
         ):
             raise PermissionDenied("You may only delete your own annotations.")
-        annotation_id = instance.id
-        annotation = Annotation.objects.get(pk=annotation_id)
-        task = annotation.task
-        task.task_status = INCOMPLETE
-        task.save()
-
-        annotation_response = super().destroy(request)
+        task = instance.task
+        editor = can_edit_project(request.user, task.project_id)
+        # Work other people built on (a review of an annotation, a super check of a review) is never
+        # deleted from here: it would either fail halfway or silently drop their work. A project editor
+        # uses the unassign routes, which remove the whole chain deliberately.
+        if Annotation.objects.filter(parent_annotation=instance).exists():
+            return Response(
+                {
+                    "message": "This annotation has been reviewed or built upon and cannot be deleted."
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+        if not editor and task.task_status in (
+            REVIEWED,
+            SUPER_CHECKED,
+            EXPORTED,
+            FREEZED,
+        ):
+            return Response(
+                {"message": "The task is past this stage; ask a project manager."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        # the task goes back to the stage the deleted work belonged to, and only if the delete succeeded
+        previous_status = {
+            REVIEWER_ANNOTATION: ANNOTATED,
+            SUPER_CHECKER_ANNOTATION: REVIEWED,
+        }.get(instance.annotation_type, INCOMPLETE)
+        try:
+            with transaction.atomic():
+                instance.delete()
+                # an UPDATE of the one column: ``task`` still holds the deleted annotation as
+                # ``correct_annotation`` and saving the whole row would write that stale id back
+                Task.objects.filter(pk=task.pk).update(task_status=previous_status)
+        except ProtectedError:
+            return Response(
+                {
+                    "message": "This annotation has been reviewed or built upon and cannot be deleted."
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
 
         return Response({"message": "Annotation Deleted"}, status=status.HTTP_200_OK)
 
@@ -2575,7 +2689,10 @@ class AnnotationViewSet(
 
 
 class PredictionViewSet(
-    mixins.CreateModelMixin, mixins.UpdateModelMixin, viewsets.GenericViewSet
+    ScopedViewSetMixin,
+    mixins.CreateModelMixin,
+    mixins.UpdateModelMixin,
+    viewsets.GenericViewSet,
 ):
     """
     Prediction Viewset with create and update operations.
@@ -2585,8 +2702,13 @@ class PredictionViewSet(
     serializer_class = PredictionSerializer
     permission_classes = [IsAuthenticated]
 
-    def get_queryset(self):
+    def scoped_objects(self):
         return visible_predictions(self.request.user)
+
+    def get_serializer_class(self):
+        if self.action in ("update", "partial_update"):
+            return PredictionUpdateSerializer
+        return PredictionSerializer
 
     def update(self, request, *args, **kwargs):
         if not kwargs.get("partial"):
@@ -2597,7 +2719,7 @@ class PredictionViewSet(
 
     def create(self, request):
         # Predictions are machine output written by project editors; annotators never create them.
-        task = visible_tasks(request.user).filter(pk=request.data.get("task")).first()
+        task = visible_tasks(request.user).filter(pk=parse_plain_id(request.data.get("task"))).first()
         if task is None:
             return Response(
                 {"message": "Task does not exist"}, status=status.HTTP_404_NOT_FOUND
@@ -2607,7 +2729,7 @@ class PredictionViewSet(
         return prediction_response
 
 
-class SentenceOperationViewSet(viewsets.ViewSet):
+class SentenceOperationViewSet(ScopedViewSetMixin, viewsets.ViewSet):
     permission_classes = (IsAuthenticated,)
 
     @swagger_auto_schema(

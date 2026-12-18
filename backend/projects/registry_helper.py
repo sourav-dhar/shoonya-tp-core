@@ -3,6 +3,7 @@ import lxml.etree as etree
 import os
 
 from label_studio.core.label_config import validate_label_config
+from projects.label_config_policy import check_label_config
 from dataset import models
 
 PROJECTS_PATH = os.path.dirname(__file__)
@@ -128,6 +129,8 @@ class ProjectRegistry:
         with open(label_studio_jsx_path) as f:
             jsx_payload = f.read()
             validate_label_config(jsx_payload)
+            # the template reaches every annotator's browser: no HyperText, scripts or handlers
+            check_label_config(jsx_payload)
 
         # Check if all mentioned references are valid dataset fields
         doc = etree.parse(label_studio_jsx_path)

@@ -14,6 +14,7 @@ from users.utils import (
 )
 
 from tasks.models import *
+from filters.lookups import LookupRefused, parse_filter_string
 
 from .tasks import (
     conversation_data_machine_translation,
@@ -32,41 +33,64 @@ from .utils import (
 from dotenv import load_dotenv
 import os
 from rest_framework.exceptions import NotFound
-from shoonya_backend.scope import require_org_manager, require_project_edit
+from shoonya_backend.scope import (
+    parse_plain_id,
+    require_dataset_access,
+    require_org_manager,
+    require_project_edit,
+    require_workspace_manage,
+)
+
+
+def _refuse_bad_filter(filter_string):
+    """400 when ``filter_string`` uses anything but whitelisted lookups on dataset columns (review 4, I1).
+    The job repeats the check against the exact model when it runs."""
+    try:
+        parse_filter_string(filter_string, None, keep_blank_values=True)
+    except LookupRefused as e:
+        return Response(
+            {"message": "Invalid filter_string: %s" % e},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    return None
 
 
 def _require_scope_access(user, wid=None, oid=None, did=None):
-    """The workspace, organisation or dataset a report or download refers to must belong to the
-    caller's organisation, and the caller must be a manager there."""
-    from workspaces.models import Workspace
-
+    """The workspace, organisation or dataset a report or download refers to must be in the caller's
+    organisation, and the caller must run it: owner/Admin of the organisation, or the manager of that
+    workspace (a manager of another workspace of the same organisation is refused)."""
     if wid:
-        workspace = Workspace.objects.filter(pk=wid).first()
-        if workspace is None:
+        wid = parse_plain_id(wid)
+        if wid is None:
             raise NotFound("Workspace not found")
-        require_org_manager(user, workspace.organization_id)
+        require_workspace_manage(user, wid)
     if oid:
-        require_org_manager(user, int(oid) if str(oid).isdigit() else -1)
+        require_org_manager(user, parse_plain_id(oid) or -1)
     if did:
-        dataset = dataset_models.DatasetInstance.objects.filter(pk=did).first()
-        if dataset is None:
+        did = parse_plain_id(did)
+        if did is None:
             raise NotFound("Dataset not found")
-        require_org_manager(user, dataset.organisation_id)
+        require_dataset_access(user, did)
 
 
 def _project_and_dataset_for_copy(request):
     """Shared checks of the copy_from_* functions: an editor of the project, and a target dataset of
-    the same organisation."""
-    project = Project.objects.filter(pk=request.data["project_id"]).first()
+    the project's own organisation (ids must be plain digits)."""
+    project = Project.objects.filter(
+        pk=parse_plain_id(request.data["project_id"])
+    ).first()
     if project is None:
         raise NotFound("Project not found")
     require_project_edit(request.user, project)
     dataset = dataset_models.DatasetInstance.objects.filter(
-        instance_id__exact=request.data["export_dataset_instance_id"]
+        instance_id=parse_plain_id(request.data["export_dataset_instance_id"]),
+        organisation_id=project.organization_id_id,
     ).first()
     if dataset is None:
         raise NotFound("Dataset not found")
     require_org_manager(request.user, dataset.organisation_id)
+    # inside the organisation a manager writes only into datasets shared with them
+    require_dataset_access(request.user, dataset.pk)
     return project, dataset
 
 
@@ -312,6 +336,10 @@ def schedule_sentence_text_translate_job(request):
         "automate_missing_data_items", "true"
     )
     filter_string = request.data.get("filter_string", None)
+    refusal = _refuse_bad_filter(filter_string)
+    if refusal is not None:
+        return refusal
+
     sampling_mode = request.data.get("sampling_mode", None)
     sampling_parameters = request.data.get("sampling_parameters_json", None)
     variable_parameters = request.data.get("variable_parameters", None)
@@ -323,7 +351,7 @@ def schedule_sentence_text_translate_job(request):
     automate_missing_data_items = automate_missing_data_items.lower() == "true"
 
     # Convert string list to a list
-    languages = ast.literal_eval(languages)
+    languages = request_literal(languages, "languages")
 
     # Perform checks on the input and output dataset instances
     dataset_instance_check_status = check_translation_function_inputs(
@@ -467,7 +495,7 @@ def schedule_conversation_translation_job(request):
     api_type = request.data["api_type"]
 
     # Convert string list to a list
-    languages = ast.literal_eval(languages)
+    languages = request_literal(languages, "languages")
 
     # Set the batch size based on the api_type
     batch_size = TRANSLATOR_BATCH_SIZES.get(api_type, 75)
@@ -583,6 +611,10 @@ def schedule_ocr_prediction_json_population(request):
         automate_missing_data_items = True
 
     filter_string = request.data.get("filter_string")
+    refusal = _refuse_bad_filter(filter_string)
+    if refusal is not None:
+        return refusal
+
     sampling_mode = request.data.get("sampling_mode")
     sampling_parameters = request.data.get("sampling_parameters_json")
     variable_parameters = request.data.get("variable_parameters")
@@ -627,6 +659,10 @@ def schedule_draft_data_json_population(request):
 
     uid = request.user.id
     filter_string = request.data.get("filter_string")
+    refusal = _refuse_bad_filter(filter_string)
+    if refusal is not None:
+        return refusal
+
     sampling_mode = request.data.get("sampling_mode")
     sampling_parameters = request.data.get("sampling_parameters_json")
     variable_parameters = request.data.get("variable_parameters")
@@ -689,6 +725,10 @@ def schedule_asr_prediction_json_population(request):
         automate_missing_data_items = True
 
     filter_string = request.data.get("filter_string")
+    refusal = _refuse_bad_filter(filter_string)
+    if refusal is not None:
+        return refusal
+
     sampling_mode = request.data.get("sampling_mode")
     sampling_parameters = request.data.get("sampling_parameters_json")
     variable_parameters = request.data.get("variable_parameters")

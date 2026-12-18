@@ -7,7 +7,7 @@ import re
 import nltk
 from rest_framework.response import Response
 from rest_framework import status
-from tasks.models import Annotation
+from tasks.models import Annotation, Task
 from .models import Project
 from tasks.models import Annotation as Annotation_model
 from users.models import User
@@ -278,54 +278,168 @@ def ocr_word_count(annotation_result):
     return word_count
 
 
+#: for each unassign route: the project member list the person must be on, and the Task field that
+#: links the person to a task ("annotation_users" is many-to-many, the others are foreign keys)
+UNASSIGN_ROLES = {
+    "annotator": ("annotators", "annotation_users"),
+    "reviewer": ("annotation_reviewers", "review_user"),
+    "superchecker": ("review_supercheckers", "super_check_user"),
+}
+
+
 def get_user_from_query_params(
     request,
     user_type,
     pk,
 ):
+    """The person whose work the unassign routes act on, or an error response.
+
+    * without ``<user_type>_id``: the caller themselves, who must be a member of the project in that role
+      (annotators unassign their own annotator work, reviewers their own reviews, and so on);
+    * with ``<user_type>_id``: somebody else; the caller must be allowed to edit the project (workspace
+      manager of its workspace, organisation owner/Admin, superuser) and the person must be a member of
+      the project in that role.
+    """
+    from shoonya_backend.scope import can_edit_project, parse_plain_id
+
+    member_field = UNASSIGN_ROLES[user_type][0]
+    project = Project.objects.get(pk=pk)
     user_id_key = user_type + "_id"
     if user_id_key in dict(request.query_params).keys():
-        user_id = request.query_params[user_id_key]
-        project = Project.objects.get(pk=pk)
-        user = User.objects.get(pk=user_id)
-        workspace = project.workspace_id
-        if request.user in workspace.managers.all():
-            return user, None
-        else:
-            response = Response(
+        is_manager = (
+            request.user in project.workspace_id.managers.all()
+            or can_edit_project(request.user, project)
+        )
+        if not is_manager:
+            return None, Response(
                 {
                     "message": f"Only workspace managers can unassign tasks from other {user_type}s."
                 },
                 status=status.HTTP_403_FORBIDDEN,
             )
-            return None, response
-    else:
-        user = request.user
+        user_id = parse_plain_id(request.query_params[user_id_key])
+        user = getattr(project, member_field).filter(pk=user_id).first()
+        if user is None:
+            return None, Response(
+                {"message": f"No such {user_type} in this project."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
         return user, None
+    if not getattr(project, member_field).filter(pk=request.user.pk).exists():
+        return None, Response(
+            {"message": f"You are not a {user_type} of this project."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    return request.user, None
 
 
 def get_status_from_query_params(request, status_type):
     status_key = status_type + "_status"
     if status_key in dict(request.query_params).keys():
         status_value = request.query_params[status_key]
-        return ast.literal_eval(status_value)
+        try:
+            parsed = ast.literal_eval(status_value)
+        except (ValueError, SyntaxError, MemoryError, RecursionError, TypeError):
+            parsed = None
+        if not isinstance(parsed, (list, tuple)) or not all(
+            isinstance(item, str) for item in parsed
+        ):
+            return []
+        return list(parsed)
     return None
 
 
 def get_task_ids(request):
+    """The ``task_ids`` of the body as a list of plain integers (None when absent). Whether the person
+    may touch those tasks is decided later by ``assigned_task_ids``."""
+    from shoonya_backend.scope import parse_plain_id
+
     try:
         task_ids = request.data.get("task_ids", None)
-        return task_ids, None
     except Exception as e:
         return None, Response(
             {"message": f"Failed to get the task ids : {e}"},
             status=status.HTTP_400_BAD_REQUEST,
         )
+    if task_ids is None:
+        return None, None
+    if not isinstance(task_ids, (list, tuple)) or len(task_ids) > 100000:
+        return None, Response(
+            {"message": "task_ids must be a list of task ids"},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    clean = [parse_plain_id(i) for i in task_ids]
+    return [i for i in clean if i is not None], None
+
+
+def assigned_task_ids(project_pk, user, user_type, task_ids):
+    """Of ``task_ids`` only the tasks of THIS project that ``user`` is assigned to in that role; ids of
+    other projects or organisations, and tasks of other people, are dropped."""
+    link = UNASSIGN_ROLES[user_type][1]
+    return list(
+        Task.objects.filter(project_id=project_pk, id__in=task_ids, **{link: user})
+        .values_list("id", flat=True)
+        .distinct()
+    )
+
+
+#: Statuses of work that has not been submitted: only these may be given back by the person who did
+#: them (the frontend offers de-allocation for ``unlabeled``, ``unreviewed`` and ``unvalidated`` only).
+SELF_UNASSIGN_STATUSES = frozenset(
+    ["unlabeled", "draft", "skipped", "unreviewed", "unvalidated"]
+)
+#: Task statuses past which a person may no longer withdraw their own work, per unassign route.
+SELF_UNASSIGN_BLOCKED_TASK_STATUS = {
+    "annotator": frozenset(["reviewed", "super_checked", "exported", "freezed"]),
+    "reviewer": frozenset(["super_checked", "exported", "freezed"]),
+    "superchecker": frozenset(["exported", "freezed"]),
+}
+
+
+def caller_edits_project(request, project):
+    """True for the people who may unassign other people's (and finished) work: workspace manager,
+    organisation owner/Admin, superuser."""
+    from shoonya_backend.scope import can_edit_project
+
+    return can_edit_project(request.user, project) or (
+        project.workspace_id_id is not None
+        and project.workspace_id.managers.filter(pk=request.user.pk).exists()
+    )
+
+
+def refuse_destroying_downstream_work(request, project, user_type, flag, status_value, ann):
+    """A response (403) when a person who is NOT a project editor would give back submitted work, work
+    that has child annotations (the reviewer's / super checker's work built on it) or a task that is
+    already past their stage; None when the request is a legitimate withdrawal of unsubmitted work.
+    Project editors are not limited (they may reset finished work, which also removes what depends on it)."""
+    if caller_edits_project(request, project):
+        return None
+    refusal = Response(
+        {
+            "message": "Only unsubmitted work (unlabeled, draft or skipped) that nobody has built on can be "
+            "unassigned by the person who did it; ask a project manager to reset finished work."
+        },
+        status=status.HTTP_403_FORBIDDEN,
+    )
+    if flag and any(s not in SELF_UNASSIGN_STATUSES for s in (status_value or [])):
+        return refusal
+    if ann.exclude(annotation_status__in=SELF_UNASSIGN_STATUSES).exists():
+        return refusal
+    if Annotation_model.objects.filter(parent_annotation__in=ann).exists():
+        return refusal
+    blocked = SELF_UNASSIGN_BLOCKED_TASK_STATUS[user_type]
+    if Task.objects.filter(
+        id__in=ann.values_list("task_id", flat=True), task_status__in=blocked
+    ).exists():
+        return refusal
+    return None
 
 
 def get_annotations_for_project(
     flag, pk, user, status_value, task_ids, annotation_type
 ):
+    """Annotations of the given type that ``user`` wrote in project ``pk``: those with the given status
+    (``flag``) or on the given tasks. Never anybody else's annotations."""
     project_id = pk
     if project_id:
         try:
@@ -338,12 +452,10 @@ def get_annotations_for_project(
             ann = Annotation_model.objects.filter(
                 task__project_id=project_id,
                 annotation_type=annotation_type,
+                completed_by=user.id,
             )
             if flag == True:
-                ann = ann.filter(
-                    completed_by=user.id,
-                    annotation_status__in=status_value,
-                )
+                ann = ann.filter(annotation_status__in=status_value)
             elif task_ids != None:
                 ann = ann.filter(task__id__in=task_ids)
 

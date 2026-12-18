@@ -4,10 +4,10 @@ from unittest import mock
 
 from django.test import TestCase
 from rest_framework.test import APIClient
-from rest_framework_simplejwt.tokens import RefreshToken
 
 from organizations.models import Organization
 from shoonya_backend import throttling
+from users.authentication import tokens_for
 from users.models import User
 
 PASSWORD = "Correct-Horse-Battery-9"
@@ -26,6 +26,10 @@ class SecurityTestCase(TestCase):
         )
         patcher.start()
         self.addCleanup(patcher.stop)
+        # the global per-account throttle is tested on its own; sweeps make thousands of calls
+        rate = mock.patch.object(throttling.GlobalUserThrottle, "rate", "1000000/min")
+        rate.start()
+        self.addCleanup(rate.stop)
 
         self.org = Organization.objects.create(title="Org A")
         self.other_org = Organization.objects.create(title="Org B")
@@ -67,7 +71,7 @@ class SecurityTestCase(TestCase):
             False  # a 500 is a failed assertion, not a crash
         )
         if user is not None:
-            token = RefreshToken.for_user(user).access_token
+            token = tokens_for(user).access_token
             client.credentials(HTTP_AUTHORIZATION="JWT " + str(token))
         return client
 

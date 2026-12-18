@@ -2,7 +2,14 @@ from rest_framework import viewsets, status
 from rest_framework.response import Response
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
-from shoonya_backend.scope import WorkspaceOrgGuardMixin
+from shoonya_backend.scope import (
+    ScopedViewSetMixin,
+    parse_plain_id,
+    require_org_owner_to_change,
+    require_workspace_manage,
+    users_in_organization,
+    visible_workspaces,
+)
 from projects.serializers import ProjectSerializer
 from drf_yasg.utils import swagger_auto_schema
 from drf_yasg import openapi
@@ -44,6 +51,7 @@ from .serializers import (
     UnAssignManagerSerializer,
     WorkspaceManagerSerializer,
     WorkspaceSerializer,
+    WorkspaceUpdateSerializer,
     WorkspaceNameSerializer,
 )
 from .models import Workspace
@@ -123,10 +131,36 @@ def get_annotated_tasks_project_analytics(proj_id, status_list, start_date, end_
     return annotated_labeled_tasks
 
 
-class WorkspaceViewSet(WorkspaceOrgGuardMixin, viewsets.ModelViewSet):
+class WorkspaceScopeMixin(ScopedViewSetMixin):
+    """A workspace of another organisation does not exist for the caller. The per-action
+    decorators (workspaces/decorators.py) then decide what a member of the organisation may do."""
+
+    #: actions that report on or list the people of a workspace: only for the people who run it
+    #: (organisation owner / Admin, or the workspace's own managers), not for any member of the organisation.
+    manager_only_actions = ()
+
+    def scoped_objects(self):
+        return visible_workspaces(self.request.user)
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if "pk" in self.kwargs and self.action in self.manager_only_actions:
+            require_workspace_manage(request.user, parse_plain_id(self.kwargs["pk"]))
+
+
+#: Settings only an organisation owner / Admin may change (the archive route is owner-only too).
+OWNER_ONLY_FIELDS = ("public_analytics", "is_archived")
+
+
+class WorkspaceViewSet(WorkspaceScopeMixin, viewsets.ModelViewSet):
     queryset = Workspace.objects.all()
     serializer_class = WorkspaceSerializer
     permission_classes = (IsAuthenticated,)
+
+    def get_serializer_class(self):
+        if self.action in ("update", "partial_update"):
+            return WorkspaceUpdateSerializer
+        return WorkspaceSerializer
 
     def list(self, request, *args, **kwargs):
         if int(request.user.role) == User.WORKSPACE_MANAGER:
@@ -187,12 +221,19 @@ class WorkspaceViewSet(WorkspaceOrgGuardMixin, viewsets.ModelViewSet):
     @is_particular_workspace_manager
     @workspace_is_archived
     def update(self, request, pk=None, *args, **kwargs):
+        require_org_owner_to_change(
+            request.user, self.get_object(), request.data, OWNER_ONLY_FIELDS
+        )
         return super().update(request, *args, **kwargs)
 
     @is_particular_workspace_manager
     @workspace_is_archived
     def partial_update(self, request, pk=None, *args, **kwargs):
-        return super().partial_update(request, *args, **kwargs)
+        # pk is passed on: the decorators of update() need it (PATCH used to answer 500)
+        require_org_owner_to_change(
+            request.user, self.get_object(), request.data, OWNER_ONLY_FIELDS
+        )
+        return super().partial_update(request, pk, *args, **kwargs)
 
     def destroy(self, request, pk=None, *args, **kwargs):
         return Response(
@@ -201,7 +242,18 @@ class WorkspaceViewSet(WorkspaceOrgGuardMixin, viewsets.ModelViewSet):
         )
 
 
-class WorkspaceCustomViewSet(WorkspaceOrgGuardMixin, viewsets.ViewSet):
+class WorkspaceCustomViewSet(WorkspaceScopeMixin, viewsets.ViewSet):
+    manager_only_actions = (
+        "members",
+        "get_projects",
+        "project_analytics",
+        "user_analytics",
+        "cumulative_tasks_count_all",
+        "cumulative_tasks_count",
+        "performance_analytics_data",
+        "periodical_tasks_count",
+        "send_user_analytics",
+    )
     permission_classes = (IsAuthenticated,)
 
     @swagger_auto_schema(responses={200: UserProfileSerializer})
@@ -281,8 +333,11 @@ class WorkspaceCustomViewSet(WorkspaceOrgGuardMixin, viewsets.ViewSet):
             )
         for id1 in ids:
             try:
-                user = User.objects.get(id=id1)
-            except User.DoesNotExist:
+                # only people of the workspace's own organisation can become its managers
+                user = users_in_organization(request.user, [id1]).get(
+                    organization_id=Workspace.objects.get(pk=pk).organization_id
+                )
+            except (User.DoesNotExist, Workspace.DoesNotExist):
                 return Response(
                     {"message": "User with such id does not exist!"},
                     status=status.HTTP_404_NOT_FOUND,
@@ -402,7 +457,9 @@ class WorkspaceCustomViewSet(WorkspaceOrgGuardMixin, viewsets.ViewSet):
             projects = Project.objects.filter(workspace_id=workspace)
         if only_active == True:
             projects = projects.filter(is_archived=False)
-        serializer = ProjectSerializer(projects, many=True)
+        serializer = ProjectSerializer(
+            projects, many=True, context={"request": request}
+        )
         return Response(serializer.data, status=status.HTTP_200_OK)
 
     @action(
@@ -3204,9 +3261,9 @@ class WorkspaceCustomViewSet(WorkspaceOrgGuardMixin, viewsets.ViewSet):
             )
 
         user_id = request.data.get("user_id")
-        try:
-            user = User.objects.get(id=user_id)
-        except User.DoesNotExist:
+        # the report is mailed to this user: only people of the caller's own organisation
+        user = users_in_organization(request.user, [user_id]).first()
+        if user is None:
             return Response(
                 {"message": "User not found"}, status=status.HTTP_404_NOT_FOUND
             )
@@ -3257,7 +3314,8 @@ class WorkspaceCustomViewSet(WorkspaceOrgGuardMixin, viewsets.ViewSet):
         )
 
 
-class WorkspaceusersViewSet(WorkspaceOrgGuardMixin, viewsets.ViewSet):
+class WorkspaceusersViewSet(WorkspaceScopeMixin, viewsets.ViewSet):
+    manager_only_actions = ("list_managers",)
     permission_classes = (IsAuthenticated,)
 
     @swagger_auto_schema(
@@ -3312,11 +3370,15 @@ class WorkspaceusersViewSet(WorkspaceOrgGuardMixin, viewsets.ViewSet):
                 return Response(
                     {"message": "Not authorized!"}, status=status.HTTP_403_FORBIDDEN
                 )
-            user_ids = user_id.split(",")
+            user_ids = [part.strip() for part in str(user_id).split(",")]
             invalid_user_ids = []
             for user_id in user_ids:
                 try:
-                    user = User.objects.get(pk=user_id)
+                    plain_id = parse_plain_id(user_id)
+                    if plain_id is None:
+                        invalid_user_ids.append(user_id)
+                        continue
+                    user = User.objects.get(pk=plain_id)
                     if (user.organization) == (workspace.organization):
                         workspace.members.add(user)
                     else:
@@ -3416,7 +3478,7 @@ class WorkspaceusersViewSet(WorkspaceOrgGuardMixin, viewsets.ViewSet):
                     ]  # 'ids' key is used in remove_annotator and remove_reviewer functions
 
                     annotation_projects = Project.objects.filter(
-                        annotators__in=[user_id]
+                        workspace_id=workspace, annotators__in=[user_id]
                     )
                     for annotation_project in annotation_projects:
                         pk = annotation_project.id
@@ -3425,7 +3487,7 @@ class WorkspaceusersViewSet(WorkspaceOrgGuardMixin, viewsets.ViewSet):
                         )
 
                     reviewer_projects = Project.objects.filter(
-                        annotation_reviewers__in=[user_id]
+                        workspace_id=workspace, annotation_reviewers__in=[user_id]
                     )
                     for reviewer_project in reviewer_projects:
                         pk = reviewer_project.id
@@ -3434,7 +3496,7 @@ class WorkspaceusersViewSet(WorkspaceOrgGuardMixin, viewsets.ViewSet):
                         )
 
                     superchecker_projects = Project.objects.filter(
-                        review_supercheckers__in=[user_id]
+                        workspace_id=workspace, review_supercheckers__in=[user_id]
                     )
                     for superchecker_project in superchecker_projects:
                         pk = superchecker_project.id
@@ -3467,10 +3529,9 @@ class WorkspaceusersViewSet(WorkspaceOrgGuardMixin, viewsets.ViewSet):
             return Response(
                 {"message": "Workspace not found"}, status=status.HTTP_404_NOT_FOUND
             )
-        except ValueError:
+        except (ValueError, TypeError):
             return Response(
-                {"message": "Server Error occured"},
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                {"message": "Invalid user id"}, status=status.HTTP_400_BAD_REQUEST
             )
 
     @swagger_auto_schema(

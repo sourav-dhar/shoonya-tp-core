@@ -8,6 +8,7 @@ from google.cloud import translate_v2 as translate
 from google.oauth2 import service_account
 from rest_framework import status
 from organizations.models import Organization
+from shoonya_backend.scope import parse_plain_id
 from users.models import User
 from users.utils import (
     DEFAULT_ULCA_INDIC_TO_INDIC_MODEL_ID,
@@ -27,6 +28,15 @@ except:
 
 
 ### Utility Functions
+#: request fields that name a dataset instance
+DATASET_PARAMETERS = (
+    "dataset_instance_id",
+    "input_dataset_instance_id",
+    "output_dataset_instance_id",
+    "export_dataset_instance_id",
+)
+
+
 def check_if_particular_organization_owner(request):
     if request.user.role != User.ORGANIZATION_OWNER and not request.user.is_superuser:
         return {
@@ -34,9 +44,12 @@ def check_if_particular_organization_owner(request):
             "status": status.HTTP_403_FORBIDDEN,
         }
 
-    organization = Organization.objects.filter(
-        pk=request.data["organization_id"]
-    ).first()
+    organization_id = parse_plain_id(request.data.get("organization_id"))
+    organization = (
+        Organization.objects.filter(pk=organization_id).first()
+        if organization_id is not None
+        else None
+    )
 
     if not organization:
         return {"error": "Organization not found", "status": status.HTTP_404_NOT_FOUND}
@@ -46,6 +59,23 @@ def check_if_particular_organization_owner(request):
             "error": "You are not the owner of this organization!",
             "status": status.HTTP_403_FORBIDDEN,
         }
+
+    # Every dataset the job reads or writes must belong to that same organisation (the five schedule_*
+    # jobs share this check; before, a dataset id of another organisation was accepted).
+    for key in DATASET_PARAMETERS:
+        if key not in request.data:
+            continue
+        dataset_id = parse_plain_id(request.data[key])
+        if (
+            dataset_id is None
+            or not dataset_models.DatasetInstance.objects.filter(
+                pk=dataset_id, organisation_id=organization
+            ).exists()
+        ):
+            return {
+                "error": "Dataset not found",
+                "status": status.HTTP_404_NOT_FOUND,
+            }
 
     return {"status": status.HTTP_200_OK}
 
