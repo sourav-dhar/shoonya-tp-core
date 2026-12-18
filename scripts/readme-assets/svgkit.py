@@ -62,7 +62,7 @@ text{{font-family:{SANS};fill:{T['ink']}}}
 """
 
 
-def frame(T, w, h, sheet, name, body, extra_css="", title="", desc="", defs="", chrome=True):
+def frame(T, w, h, sheet, name, body, extra_css="", title="", desc="", defs="", chrome=True, narrow=False):
     """Survey-sheet frame: paper, hairline grid, border, title block, grid references along the edges."""
     cols = "ABCDEFGHIJKL"
     refs = []
@@ -75,7 +75,13 @@ def frame(T, w, h, sheet, name, body, extra_css="", title="", desc="", defs="", 
     for j in range(rows):
         y = 84 + j * 60
         refs.append(f'<text x="24" y="{y+3}" font-size="10" text-anchor="middle" class="m s2" opacity=".55">{j+1}</text>')
-    head = (f'<text x="32" y="40" font-size="12" class="m b s2" letter-spacing="2">SHOONYA TP CORE / BACKEND</text>'
+    if narrow:
+        head = (f'<text x="20" y="38" font-size="12" class="m b s2" letter-spacing="1.2">SHEET {esc(sheet)} / {esc(name.upper())}</text>'
+                f'<path d="M20 48H{w-20}" stroke="{T["line"]}" stroke-opacity=".4"/>')
+        refs = []
+    else:
+        head = None
+    head = head or (f'<text x="32" y="40" font-size="12" class="m b s2" letter-spacing="2">SHOONYA TP CORE / BACKEND</text>'
             f'<text x="{w-32}" y="40" font-size="12" text-anchor="end" class="m b s2" letter-spacing="1.5">SHEET {esc(sheet)} / {esc(name.upper())}</text>'
             f'<path d="M32 50H{w-32}" stroke="{T["line"]}" stroke-opacity=".4"/>')
     return f"""<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 {w} {h}" width="{w}" height="{h}" role="img" aria-labelledby="ttl dsc">

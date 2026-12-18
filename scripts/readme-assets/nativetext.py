@@ -3,7 +3,7 @@
 Why: an SVG shown through <img> on GitHub cannot load web fonts, and most viewers have no Chakma font at all.
 Outlining the few native-script names in the artwork makes them render identically everywhere.
 Fonts (SIL Open Font License 1.1, outlines may be embedded): Anek Bangla (Bengali) and Noto Sans Chakma, taken from the
-@fontsource packages in a sibling frontend checkout's node_modules (set FONT_DIR to use another location).
+@fontsource packages (npm install @fontsource-variable/anek-bangla @fontsource/noto-sans-chakma); call configure(path to node_modules).
 Needs: pip install fonttools uharfbuzz brotli
 """
 import io
@@ -15,15 +15,21 @@ from fontTools.pens.transformPen import TransformPen
 from fontTools.ttLib import TTFont
 from fontTools.varLib import instancer
 
-# default: a sibling checkout of the frontend repository next to this one
-FONT_DIR = os.environ.get(
-    "FONT_DIR",
-    os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "frontend-repo", "node_modules"),
-)
-FONTS = {
-    "bengali": FONT_DIR + "/@fontsource-variable/anek-bangla/files/anek-bangla-bengali-wght-normal.woff2",
-    "chakma": FONT_DIR + "/@fontsource/noto-sans-chakma/files/noto-sans-chakma-chakma-400-normal.woff",
-}
+FONT_DIR = os.environ.get("FONT_DIR")
+FONTS = {}
+
+
+def configure(font_dir=None):
+    """Point at a node_modules directory that holds the two @fontsource packages (also: FONT_DIR environment variable)."""
+    global FONT_DIR
+    FONT_DIR = font_dir or FONT_DIR
+    if not FONT_DIR:
+        raise SystemExit("Pass --font-dir (or set FONT_DIR) to a node_modules directory containing "
+                         "@fontsource-variable/anek-bangla and @fontsource/noto-sans-chakma.")
+    FONTS["bengali"] = FONT_DIR + "/@fontsource-variable/anek-bangla/files/anek-bangla-bengali-wght-normal.woff2"
+    FONTS["chakma"] = FONT_DIR + "/@fontsource/noto-sans-chakma/files/noto-sans-chakma-chakma-400-normal.woff"
+
+
 _cache = {}
 
 
@@ -71,6 +77,7 @@ def text_path(text, kind, size, x=0.0, y=0.0, weight=700, anchor="start"):
 
 
 if __name__ == "__main__":
+    configure()
     for t, k in (("ককবরক", "bengali"), ("𑄌𑄋𑄴𑄟𑄳𑄦", "chakma"), ("বিষ্ণুপ্রিয়া", "bengali")):
         d, w = text_path(t, k, 40)
         print(t, round(w, 1), len(d))
