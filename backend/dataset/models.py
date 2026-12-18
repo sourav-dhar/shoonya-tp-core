@@ -166,6 +166,44 @@ class DatasetInstance(models.Model):
         return str(self.instance_name)
 
 
+class DatasetUploadLog(models.Model):
+    """One row per file content that was imported into a dataset instance (see ``upload`` in the views).
+
+    Written only when an import succeeds. The unique (instance, sha256) pair is what stops the same file from
+    being imported twice into one instance (every upload creates new rows, there is no lookup)."""
+
+    instance = models.ForeignKey(
+        DatasetInstance, on_delete=models.CASCADE, related_name="upload_logs"
+    )
+    sha256 = models.CharField(max_length=64, help_text="SHA-256 of the uploaded file's bytes")
+    filename = models.CharField(max_length=100, help_text="Sanitised, length-capped file name")
+    rows_imported = models.PositiveIntegerField()
+    uploaded_by = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    repeat_count = models.PositiveIntegerField(
+        default=0, help_text="Times the owner forced the same content in again"
+    )
+
+    class Meta:
+        db_table = "dataset_upload_log"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["instance", "sha256"], name="uniq_dataset_upload_per_instance"
+            )
+        ]
+
+    def already_uploaded_message(self):
+        """What the owner is told when the same content is uploaded again (route and task say the same)."""
+        return (
+            "This file was already uploaded to this dataset on %s UTC (%d rows imported). "
+            "Nothing was imported. Uploading it again would duplicate every row; if that is really "
+            "intended, send the upload again with force_duplicate=true."
+            % (self.created_at.strftime("%Y-%m-%d %H:%M"), self.rows_imported)
+        )
+
+
 class DatasetBase(models.Model):
     """
     Abstract class for all datasets

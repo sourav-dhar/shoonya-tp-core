@@ -1,3 +1,4 @@
+import hashlib
 import os
 import ast
 import json
@@ -165,7 +166,12 @@ def get_dataset_upload_status(dataset_instance_pk):
 
         # Convert task result
         if "exc_message" in task_result:
-            task_result = ast.literal_eval(task_result)["exc_message"]
+            # The result is JSON: ``literal_eval`` turned the surrogate pairs that JSON uses for characters above
+            # U+FFFF (Chakma, emoji) into lone surrogates, and the response could not be encoded (HTTP 500)
+            try:
+                task_result = json.loads(task_result)["exc_message"]
+            except (ValueError, KeyError, TypeError):
+                pass
 
         # Remove quotes from the status if it is present in the string
         if '"' in task_status:
@@ -198,6 +204,13 @@ def get_dataset_upload_status(dataset_instance_pk):
         task_result = "None"
 
     return task_status, task_date, task_time, task_result
+
+
+def sanitize_upload_filename(name):
+    """A file name that is safe to store and to show: base name only, plain characters, at most 100 long."""
+    base = os.path.basename(str(name or "").replace("\\", "/"))
+    base = re.sub(r"[^A-Za-z0-9._() -]", "_", base)[:100].strip(" .")
+    return base or "upload"
 
 
 # Create your views here.
@@ -410,11 +423,13 @@ class DatasetInstanceViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
 
         # Read the dataset as a string from the dataset pointer
         try:
+            raw_bytes = dataset.read()
+            file_sha256 = hashlib.sha256(raw_bytes).hexdigest()
             if content_type in ["xls", "xlsx"]:
                 # xls and xlsx files cannot be decoded as a string
-                dataset_string = b64encode(dataset.read()).decode()
+                dataset_string = b64encode(raw_bytes).decode()
             else:
-                dataset_string = dataset.read().decode()
+                dataset_string = raw_bytes.decode("utf-8-sig")  # Excel adds a BOM
         except Exception as e:
             return Response(
                 {
@@ -424,13 +439,30 @@ class DatasetInstanceViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # Uplod the dataset to the dataset instance
+        # The same file content is never imported twice into one instance (every upload creates new rows): the
+        # owner has to say so. The task checks again under a lock, for two uploads that are queued together.
+        force_duplicate = request.POST.get("force_duplicate", "false").lower() == "true"
+        previous = DatasetUploadLog.objects.filter(
+            instance_id=pk, sha256=file_sha256
+        ).first()
+        if previous is not None and not force_duplicate:
+            return Response(
+                {"message": previous.already_uploaded_message()},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        # Uplod the dataset to the dataset instance (``pk`` stays the first keyword: the upload status of the
+        # instance page finds its task by the start of the stored keyword arguments)
         upload_data_to_data_instance.delay(
             pk=pk,
             dataset_type=dataset_type,
             dataset_string=dataset_string,
             content_type=content_type,
             deduplicate=if_deduplicate,
+            file_sha256=file_sha256,
+            filename=sanitize_upload_filename(dataset.name),
+            uploaded_by=request.user.pk,
+            force_duplicate=force_duplicate,
         )
 
         # Get name of the dataset instance
@@ -440,6 +472,30 @@ class DatasetInstanceViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
                 "message": f"Uploading {dataset_type} data to Dataset Instance: {dataset_name}",
             },
             status=status.HTTP_201_CREATED,
+        )
+
+    @is_organization_owner
+    @action(methods=["GET"], detail=True, name="Upload history of a Dataset")
+    def upload_history(self, request, pk):
+        """
+        View to list the files that were imported into a dataset (newest first, at most 200)
+        URL: /data/instances/<instance-id>/upload_history/
+        Accepted methods: GET
+        """
+        logs = DatasetUploadLog.objects.filter(instance_id=pk).order_by("-created_at", "-id")[
+            :200
+        ]
+        return Response(
+            [
+                {
+                    "sha256": log.sha256,
+                    "filename": log.filename,
+                    "rows_imported": log.rows_imported,
+                    "repeat_count": log.repeat_count,
+                    "created_at": log.created_at,
+                }
+                for log in logs
+            ]
         )
 
     @is_organization_owner
@@ -1471,6 +1527,9 @@ class DatasetItemsViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
             for related_annotation in related_annotations:
                 related_annotation.delete()
             data_items.delete()
+            # An emptied instance can take its files again: forget what was imported into it
+            if not dataset_model.objects.filter(instance_id=dataset_instance).exists():
+                DatasetUploadLog.objects.filter(instance=dataset_instance).delete()
 
             return Response(
                 {

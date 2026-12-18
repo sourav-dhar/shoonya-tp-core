@@ -1,5 +1,6 @@
 import json
 import random
+import re
 from copy import deepcopy
 from collections import OrderedDict
 from urllib.parse import parse_qsl
@@ -270,6 +271,19 @@ def create_tasks_from_dataitems(items, project):
     return tasks
 
 
+#: Largest sampling seed (an integer) the create-project route accepts; a text seed is at most 64 characters.
+MAX_SAMPLING_SEED = 2**63 - 1
+
+
+def valid_sampling_seed(seed):
+    """True for an integer 0..2**63-1 (not a bool) or a non-empty text of at most 64 characters."""
+    if isinstance(seed, bool):
+        return False
+    if isinstance(seed, int):
+        return 0 <= seed <= MAX_SAMPLING_SEED
+    return isinstance(seed, str) and 0 < len(seed) <= 64
+
+
 def check_filter_string(project_type, filter_string):
     """Raise ``LookupRefused`` unless ``filter_string`` only uses whitelisted lookups on the item model of
     ``project_type`` (the model itself when the type is unknown to the registry: key syntax only)."""
@@ -369,7 +383,16 @@ def create_parameters_for_task_creation(
         except KeyError:
             sampling_fraction = sampling_parameters["fraction"]
             sampling_count = int(sampling_fraction * len(filtered_items))
-        sampled_items = random.sample(filtered_items, k=sampling_count)
+        # Seeded, so that the sample can be drawn again: the seed is the one the caller gave, else the project id,
+        # and it is stored in the project's sampling parameters either way. The global random state is not touched.
+        sampling_seed = (sampling_parameters or {}).get("sampling_seed")
+        if sampling_seed is None:
+            sampling_seed = project_id
+        elif isinstance(sampling_seed, str) and re.fullmatch(r"[0-9]{1,18}", sampling_seed):
+            sampling_seed = int(sampling_seed)  # the text "5" and the integer 5 are one seed
+        sampled_items = random.Random(sampling_seed).sample(
+            filtered_items, k=sampling_count
+        )
     elif sampling_mode == BATCH:
         batch_size = sampling_parameters["batch_size"]
         try:
@@ -387,6 +410,10 @@ def create_parameters_for_task_creation(
         sampled_items = filtered_items
     # Load the project object using the project id
     project = Project.objects.get(pk=project_id)
+    if sampling_mode == RANDOM:
+        stored = dict(project.sampling_parameters_json or {})
+        stored["sampling_seed"] = sampling_seed
+        project.sampling_parameters_json = stored
 
     # Set the labelstudio label config
     registry_helper = ProjectRegistry.get_instance()
