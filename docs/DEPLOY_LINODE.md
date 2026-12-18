@@ -49,7 +49,9 @@ Internet --80/443--> Caddy (TLS, compression, security headers)
   `INVITE_THROTTLE_HOUR`). Over the limit the API answers
   `429` with a `Retry-After` header. Every other route is limited per logged-in account to 600 requests per minute
   (`USER_THROTTLE_RATE`; a route that has its own throttles keeps those instead). A page of a list holds at most 200 rows
-  (`records`), and the bulk id lists and ranges are bounded (100,000 ids, a range of 1,000,000). Override with `LOGIN_THROTTLE_MINUTE`, `LOGIN_THROTTLE_HOUR`,
+  (`records` of the generic lists and of `GET /task/`, `page_size` of the Celery and dataset-task listings;
+  `clamp_records` / `CustomPagination.max_page_size`; a value that is not plain digits gives the default page of 10;
+  `test_wave6_page_size`), and the bulk id lists and ranges are bounded (100,000 ids, a range of 1,000,000). Override with `LOGIN_THROTTLE_MINUTE`, `LOGIN_THROTTLE_HOUR`,
   `RESET_THROTTLE_MINUTE`, `RESET_THROTTLE_HOUR`, `SIGNUP_THROTTLE_MINUTE` in `.env.prod` (for example `30/min`
   when many annotators sign in from one office network).
 - Scheduled report mails (payment reports) re-check the recipient every time they run (active, owner/Admin of the
@@ -362,6 +364,9 @@ Run them before every deploy. What they guard:
   to the third organisation's rows or a new link to them, a 500 answer, or a route the sweep never reached.
 - `test_wave3_route_sweep` also lists every route that is not a ViewSet (all of `functions/*` one by one, no prefix
   exemption) and asserts the literal `[0-9]+` id pattern.
+- `test_wave6_profile`, `test_wave6_patch_guard`, `test_wave6_deallocate`, `test_wave6_mutation_gaps`,
+  `test_wave6_page_size`: regression tests for the sixth review (profile record, rewriting finished work, deallocation by
+  task ids and the editor test, the three mutants that survived wave 5, page sizes).
 - `test_wave5_downstream`, `test_wave5_members`, `test_wave5_member_privacy`, `test_wave5_label_config`,
   `test_wave5_layers`, `test_wave5_availability`, `test_wave5_minor`: regression tests for the fifth review (finished
   work and annotation delete, the `remove_*` ids, slim member records, the label config policy, one test per layer of the
@@ -403,12 +408,24 @@ All rules live in `backend/shoonya_backend/scope.py`; views use it instead of re
   work they have not submitted (`unlabeled`, `draft`, `skipped`; `unreviewed` / `unvalidated` for reviewers and super
   checkers) that nobody has built on and that is not past their stage: finished work is reset only by a project editor
   (workspace manager of the project, owner, Admin), and an annotation that has a review under it cannot be deleted
-  through `DELETE /annotation/<id>/` by anybody (`test_wave5_downstream`); analytics and recent
+  through `DELETE /annotation/<id>/` by anybody (`test_wave5_downstream`). The same rule covers rewriting: `PATCH
+  /annotation/<id>/` (also with `auto_save`) and the find-and-replace route answer 403 to a person who does not edit the
+  project when the task is already past the annotation's stage (annotator work: `reviewed` and later; review: `super_checked`
+  and later; super check: `exported` and `freezed`) or, for an annotator, when a review that is not `to_be_revised` is built
+  on it; revising after `to_be_revised`, re-reviewing after a super check rejection and autosave while working still work
+  (`test_wave6_patch_guard`). "Edits the project" means workspace manager *by role* of the project's workspace, owner, Admin
+  or superuser: a manager who was demoted but is still listed in the workspace is not one (`test_wave6_deallocate`).
+  A project editor deallocates tasks by id (`{"task_ids": [...]}` without naming a person: the tasks of whoever holds them
+  in that project); anybody else only their own. Analytics and recent
   tasks of another user are refused (`test_wave3_scope`). Search and filter keys are limited to the fields of the data
   (`test_wave4_lookups`), so a search cannot be used to probe other tables. Reading what other members of the *same
   project* do (task lists) is allowed: they work on the same tasks. Of the other members of a project they get only the
   id, user name and first and last name (no e-mail, phone, pending e-mail, role or active flag); the people who run
-  the project get the full record (`test_wave5_member_privacy`).
+  the project get the full record (`test_wave5_member_privacy`). The profile route `GET /users/account/<id>/fetch/` follows
+  the same rule: the full record (phone, e-mail, pending e-mail, role, active flag) goes only to the person, a superuser,
+  the owner/Admin of the organisation and the workspace manager of a workspace the person belongs to or of a project of
+  such a workspace they work in; everybody else gets name, photo, languages, participation type and the organisation
+  title (`can_view_contact_details`, `test_wave6_profile`).
 - **Every ViewSet uses `ScopedViewSetMixin`** (`scope.py`). Its URL id must be plain digits (`lookup_value_regex =
   "[0-9]+"`, and the id is re-checked in `initial()`), and before any action runs the id is looked up in the objects
   the caller may see (`scoped_objects()`: visible projects, tasks of those projects, the caller's own organisation,
