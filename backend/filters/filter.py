@@ -1,3 +1,6 @@
+from filters.lookups import clean_lookups
+
+
 def filter_using_request_and_model(request, model=None):
     """
     Filter from model and return queryset.
@@ -33,6 +36,9 @@ def filter_using_dict_and_model(query_params, model=None):
     if model is None:
         raise Exception("model is None. Please specify a model to apply the filter on.")
 
+    # only whitelisted lookups ever reach the ORM (filters/lookups.py); a refusal is not swallowed below
+    query_params = clean_lookups(query_params, model)
+
     # Filter the model to get the queryset
     try:
         return model.objects.filter(**query_params)
@@ -60,6 +66,9 @@ def filter_using_dict_and_queryset(query_params, queryset=None):
         raise Exception(
             "Queryset is None. Please specify a queryset to apply the filter on."
         )
+
+    # only whitelisted lookups ever reach the ORM (filters/lookups.py); a refusal is not swallowed below
+    query_params = clean_lookups(query_params, queryset.model)
 
     # Filter the model to get the queryset
     try:

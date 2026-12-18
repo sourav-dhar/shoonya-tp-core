@@ -9,6 +9,7 @@ from celery.utils.log import get_task_logger
 from dataset import models as dataset_models
 from django.forms.models import model_to_dict
 from filters import filter
+from filters.lookups import parse_filter_string
 from users.models import User
 
 from tasks.models import Annotation as Annotation_model
@@ -269,6 +270,18 @@ def create_tasks_from_dataitems(items, project):
     return tasks
 
 
+def check_filter_string(project_type, filter_string):
+    """Raise ``LookupRefused`` unless ``filter_string`` only uses whitelisted lookups on the item model of
+    ``project_type`` (the model itself when the type is unknown to the registry: key syntax only)."""
+    model = None
+    try:
+        info = ProjectRegistry.get_instance().get_input_dataset_and_fields(project_type)
+        model = getattr(dataset_models, info["dataset_type"])
+    except Exception:
+        model = None
+    parse_filter_string(filter_string, model, keep_blank_values=True)
+
+
 def filter_data_items(
     project_type, dataset_instance_ids, filter_string, ids_to_exclude=None
 ):
@@ -293,7 +306,9 @@ def filter_data_items(
     ).order_by("id")
 
     # Apply filtering
-    query_params = dict(parse_qsl(filter_string, keep_blank_values=True))
+    query_params = parse_filter_string(
+        filter_string, dataset_model, keep_blank_values=True
+    )
     query_params = filter.fix_booleans_in_dict(query_params)
     filtered_items = filter.filter_using_dict_and_queryset(query_params, data_items)
 

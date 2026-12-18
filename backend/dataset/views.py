@@ -11,6 +11,12 @@ from django.shortcuts import get_object_or_404
 from django_celery_results.models import TaskResult
 from users.serializers import UserFetchSerializer
 from filters import filter
+from filters.lookups import (
+    LookupRefused,
+    clean_lookup_value,
+    filterable_fields,
+    parse_filter_string,
+)
 from projects.serializers import ProjectSerializer
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -325,7 +331,8 @@ class DatasetInstanceViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
 
         dataset_model = apps.get_model("dataset", dataset_instance.dataset_type)
         data_items = dataset_model.objects.filter(instance_id=pk)
-        field_names = set([field.name for field in dataset_model._meta.get_fields()])
+        # plain columns only: no foreign keys or reverse relations
+        field_names = set(filterable_fields(dataset_model))
         for key, value in request.GET.items():
             if key in field_names:
                 kwargs = {f"{key}__icontains": value}
@@ -1265,7 +1272,15 @@ class DatasetItemsViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
 
             if "search_keys" in request.data:
                 search_dict = {}
-                for key, value in request.data["search_keys"].items():
+                search_keys = request.data["search_keys"]
+                if not isinstance(search_keys, dict):
+                    raise LookupRefused("search_keys must be a mapping")
+                # a key is a plain column of this dataset's item model: no relations, no "__" lookups
+                allowed_columns = filterable_fields(dataset_model)
+                for key, value in search_keys.items():
+                    if key not in allowed_columns:
+                        raise LookupRefused("Unknown search column.")
+                    clean_lookup_value(value)
                     field_type = str(
                         dataset_model._meta.get_field(key).get_internal_type()
                     )
@@ -1280,7 +1295,7 @@ class DatasetItemsViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
 
                 data_items = data_items.filter(**search_dict)
 
-            query_params = dict(parse_qsl(filter_string))
+            query_params = parse_filter_string(filter_string, dataset_model)
             query_params = filter.fix_booleans_in_dict(query_params)
             filtered_set = filter.filter_using_dict_and_queryset(
                 query_params, data_items
@@ -1313,6 +1328,11 @@ class DatasetItemsViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
                     "status": status.HTTP_400_BAD_REQUEST,
                     "message": "Error fetching data items!",
                 }
+            )
+        except LookupRefused as e:
+            return Response(
+                {"message": "Invalid filter: %s" % e},
+                status=status.HTTP_400_BAD_REQUEST,
             )
         except:
             return Response(

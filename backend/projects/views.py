@@ -38,6 +38,7 @@ from users.models import LANG_CHOICES
 from users.serializers import UserEmailSerializer
 from dataset.serializers import TaskResultSerializer
 from utils.search import process_search_query
+from filters.lookups import LookupRefused
 from django_celery_results.models import TaskResult
 from drf_yasg import openapi
 from drf_yasg.utils import swagger_auto_schema
@@ -73,6 +74,7 @@ from .tasks import (
     export_project_in_place,
     export_project_new_record,
     filter_data_items,
+    check_filter_string,
 )
 
 from shoonya_backend.scope import (
@@ -2199,6 +2201,13 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
             if type(dataset_instance_ids) != list:
                 dataset_instance_ids = [dataset_instance_ids]
             filter_string = request.data.get("filter_string")
+            try:
+                check_filter_string(project_type, filter_string)
+            except LookupRefused as e:
+                return Response(
+                    {"message": "Invalid filter_string: %s" % e},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
             sampling_mode = request.data.get("sampling_mode")
             sampling_parameters = request.data.get("sampling_parameters_json")
             variable_parameters = request.data.get("variable_parameters")
