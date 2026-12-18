@@ -84,6 +84,7 @@ from .tasks import (
 from shoonya_backend.scope import (
     ScopedViewSetMixin,
     bounded_id_filter,
+    can_edit_project,
     dataset_ids_in_scope,
     parse_plain_id,
     require_dataset_access,
@@ -2432,10 +2433,7 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
         ret_status = 0
         try:
             # role check
-            if (
-                request.user.role in (User.ORGANIZATION_OWNER, User.ADMIN, User.WORKSPACE_MANAGER)
-                or request.user.is_superuser
-            ):
+            if can_edit_project(request.user, Project.objects.get(pk=pk)):
                 tasks = Task.objects.filter(project_id=pk).order_by("id")
             else:
                 # annotator, reviewer, super checker: the tasks they work on in this project (the
@@ -3343,11 +3341,7 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
                 reviewer_names_list = proj_obj.annotation_reviewers.all()
                 reviewer_ids = [name.id for name in reviewer_names_list]
                 final_reports = []
-                if (
-                    request.user.role == User.ORGANIZATION_OWNER
-                    or request.user.role == User.WORKSPACE_MANAGER
-                    or request.user.is_superuser
-                ):
+                if can_edit_project(request.user, proj_obj):
                     for id in reviewer_ids:
                         result = get_review_reports(pk, id, start_date, end_date)
                         final_reports.append(result)
@@ -3367,11 +3361,7 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
                 superchecker_names_list = proj_obj.review_supercheckers.all()
                 superchecker_ids = [name.id for name in superchecker_names_list]
                 final_reports = []
-                if (
-                    request.user.role == User.ORGANIZATION_OWNER
-                    or request.user.role == User.WORKSPACE_MANAGER
-                    or request.user.is_superuser
-                ):
+                if can_edit_project(request.user, proj_obj):
                     for id in superchecker_ids:
                         result = get_supercheck_reports(pk, id, start_date, end_date)
                         final_reports.append(result)
@@ -3395,21 +3385,15 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
         users_ids = []
         user_mails = []
         user_names = []
-        if (
-            request.user.role == User.ORGANIZATION_OWNER
-            or request.user.role == User.WORKSPACE_MANAGER
-            or request.user.is_superuser
-        ):
+        # everybody's report (with e-mail addresses) is for the people who edit THIS project; a member gets their
+        # own, whatever their role (a manager of another workspace who is a plain member is a member)
+        if can_edit_project(request.user, proj_obj):
             users_ids = [obj.id for obj in proj_obj.annotators.all()]
             user_mails = [
                 annotator.get_username() for annotator in proj_obj.annotators.all()
             ]
             user_names = [annotator.username for annotator in proj_obj.annotators.all()]
-        elif (
-            (request.user.role == User.ANNOTATOR)
-            or (request.user.role == User.REVIEWER)
-            or (request.user.role == User.SUPER_CHECKER)
-        ):
+        else:
             users_ids = [request.user.id]
             user_names = [request.user.username]
             user_mails = [request.user.email]
