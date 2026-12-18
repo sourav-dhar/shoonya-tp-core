@@ -495,10 +495,15 @@ def refuse_rewriting_finished_work(request, project, annotation, task):
     return None
 
 
-def refuse_destroying_downstream_work(request, project, user_type, flag, status_value, ann):
+def refuse_destroying_downstream_work(
+    request, project, user_type, flag, status_value, ann, held_task_ids=None
+):
     """A response (403) when a person who is NOT a project editor would give back submitted work, work
     that has child annotations (the reviewer's / super checker's work built on it) or a task that is
     already past their stage; None when the request is a legitimate withdrawal of unsubmitted work.
+    ``held_task_ids`` are the tasks the caller holds (``assigned_task_ids``) and the route resets whether or not the
+    caller has an annotation on them: they must not be past the caller's stage either (review 7, M-3: a task held
+    without an annotation, e.g. after a project manager deleted the super check, was sent back from ``exported``).
     Project editors are not limited (they may reset finished work, which also removes what depends on it)."""
     if caller_edits_project(request, project):
         return None
@@ -518,6 +523,10 @@ def refuse_destroying_downstream_work(request, project, user_type, flag, status_
     blocked = SELF_UNASSIGN_BLOCKED_TASK_STATUS[user_type]
     if Task.objects.filter(
         id__in=ann.values_list("task_id", flat=True), task_status__in=blocked
+    ).exists():
+        return refusal
+    if held_task_ids and Task.objects.filter(
+        project_id=project.pk, id__in=held_task_ids, task_status__in=blocked
     ).exists():
         return refusal
     return None

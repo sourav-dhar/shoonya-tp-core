@@ -2670,6 +2670,7 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
             flag,
             annotation_status,
             ann,
+            task_ids,
         )
         if response != None:
             return response
@@ -2963,6 +2964,7 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
             flag,
             review_status,
             ann,
+            task_ids,
         )
         if response != None:
             return response
@@ -3206,6 +3208,7 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
             flag,
             supercheck_status,
             ann,
+            task_ids,
         )
         if response != None:
             return response
