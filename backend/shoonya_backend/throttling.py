@@ -110,3 +110,27 @@ class PasswordResetHourThrottle(_IPRateThrottle):
 class SignUpMinuteThrottle(_IPRateThrottle):
     scope = "signup_minute"
     rate = os.getenv("SIGNUP_THROTTLE_MINUTE", "10/min")
+
+
+class _UserRateThrottle(SimpleRateThrottle):
+    """Per logged-in user (not per address): password guessing must not get a fresh budget per IP."""
+
+    cache = store
+
+    def get_cache_key(self, request, view):
+        ident = (
+            request.user.pk
+            if request.user and request.user.is_authenticated
+            else self.get_ident(request)
+        )
+        return self.cache_format % {"scope": self.scope, "ident": ident}
+
+
+class PasswordChangeMinuteThrottle(_UserRateThrottle):
+    scope = "pwchange_minute"
+    rate = os.getenv("PASSWORD_CHANGE_THROTTLE_MINUTE", "5/min")
+
+
+class PasswordChangeHourThrottle(_UserRateThrottle):
+    scope = "pwchange_hour"
+    rate = os.getenv("PASSWORD_CHANGE_THROTTLE_HOUR", "20/hour")
