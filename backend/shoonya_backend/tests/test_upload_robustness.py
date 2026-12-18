@@ -508,3 +508,208 @@ class ConcurrentUploadTests(TransactionTestCase):
         )
         self.assertEqual(SentenceText.objects.filter(instance_id=ds).count(), 300)
         self.assertEqual(DatasetUploadLog.objects.filter(instance=ds).count(), 1)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Review of PR 16
+# ---------------------------------------------------------------------------------------------------------------
+CHAKMA = "\U00011107\U0001112c"  # U+11100 block: outside the BMP, JSON stores it as a surrogate pair
+EMOJI = "\U0001F600"
+
+
+def stored_failure(ds, exc_message, task_id="t-nonbmp"):
+    """A TaskResult row like django-celery-results writes it for a failed upload (JSON, non-BMP as \\ud8xx pairs)."""
+    return TaskResult.objects.create(
+        task_id=task_id,
+        task_name=TASK,
+        task_kwargs="{'pk': '%d', 'x': 1}" % ds.pk,
+        status="FAILURE",
+        task_args="()",
+        result=json.dumps(
+            {"exc_type": "DatasetUploadError", "exc_message": [exc_message], "exc_module": "dataset.tasks"}
+        ),
+    )
+
+
+class NonBmpFailureTests(TenantTestCase):
+    """C1: a failure whose message holds a character above U+FFFF must not break the instance pages."""
+
+    def setUp(self):
+        super().setUp()
+        self.ds = DatasetInstance.objects.create(
+            instance_name="target", organisation_id=self.org, dataset_type="SentenceText"
+        )
+
+    def assert_pages_work(self):
+        client = self.client_for(self.owner)
+        for url in (
+            "/data/instances/%d/" % self.ds.pk,
+            "/data/instances/",
+            "/data/instances/%d/get_async_task_results/?task_name=%s" % (self.ds.pk, TASK),
+        ):
+            response = client.get(url)
+            self.assertEqual(response.status_code, 200, (url, response.content[:200]))
+
+    def test_a_stored_failure_with_surrogate_pairs_does_not_break_the_pages(self):
+        stored_failure(self.ds, "row 2, column language: Value '%s' is not a valid choice." % CHAKMA)
+        self.assert_pages_work()
+        detail = self.client_for(self.owner).get("/data/instances/%d/" % self.ds.pk).json()
+        self.assertIn(CHAKMA, json.dumps(detail["last_upload_result"], ensure_ascii=False))
+
+    def test_a_failed_upload_with_chakma_and_emoji_values_is_clean_everywhere(self):
+        from dataset.tasks import DatasetUploadError
+
+        for bad in (
+            GOOD.replace("Bengali", CHAKMA),
+            "language,text,domain\nEnglish,x,%s\n" % EMOJI,
+        ):
+            error = failure_of(self.ds, bad)
+            self.assertIsInstance(error, DatasetUploadError)
+            text = str(error)
+            self.assertTrue(all(ord(c) <= 0xFFFF for c in text), text)
+            text.encode("utf-8")  # no lone surrogate
+            stored_failure(self.ds, text, task_id="t-%d" % len(text))
+        self.assert_pages_work()
+
+    def test_chakma_digits_in_a_numeric_field(self):
+        from dataset.models import TranslationPair
+
+        ds = DatasetInstance.objects.create(
+            instance_name="pairs", organisation_id=self.org, dataset_type="TranslationPair"
+        )
+        bad = (
+            "input_language,output_language,input_text,rating\n"
+            "English,Hindi,hello,%s\n" % (CHAKMA + "x")
+        )
+        error = failure_of(ds, bad)
+        self.assertTrue(all(ord(c) <= 0xFFFF for c in str(error)), str(error))
+        self.assertEqual(TranslationPair.objects.filter(instance_id=ds).count(), 0)
+        stored_failure(ds, str(error))
+        client = self.client_for(self.owner)
+        self.assertEqual(client.get("/data/instances/%d/" % ds.pk).status_code, 200)
+        self.assertEqual(client.get("/data/instances/").status_code, 200)
+
+    def test_clip_replaces_non_bmp_and_lone_surrogates(self):
+        from dataset.tasks import _clip
+
+        self.assertEqual(_clip("a%sb\ud83dc" % CHAKMA), "a??b?c")
+
+
+class FileReadingTests(TenantTestCase):
+    def setUp(self):
+        super().setUp()
+        self.ds = DatasetInstance.objects.create(
+            instance_name="target", organisation_id=self.org, dataset_type="SentenceText"
+        )
+
+    def post_bytes(self, data, **fields):
+        body = {"dataset": SimpleUploadedFile("data.csv", data, content_type="text/csv")}
+        body.update(fields)
+        seen = {}
+
+        def inline(**kwargs):
+            from dataset.tasks import upload_data_to_data_instance
+
+            seen["result"] = upload_data_to_data_instance(**kwargs)
+
+        with mock.patch("dataset.views.upload_data_to_data_instance.delay", side_effect=inline):
+            response = self.client_for(self.owner).post(
+                "/data/instances/%d/upload/" % self.ds.pk, body, format="multipart"
+            )
+        return response, seen
+
+    def count(self):
+        return SentenceText.objects.filter(instance_id=self.ds).count()
+
+    def test_a_utf8_bom_csv_imports(self):
+        # I1: Excel's "CSV UTF-8"
+        response, seen = self.post_bytes(b"\xef\xbb\xbf" + GOOD.encode())
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertEqual(seen["result"], "All 3 rows uploaded together.")
+        self.assertEqual(self.count(), 3)
+        self.assertEqual(SentenceText.objects.filter(instance_id=self.ds, language="English").count(), 1)
+
+    def test_a_leading_bom_in_the_task_is_stripped_too(self):
+        run_task(self.ds, "﻿" + GOOD)
+        self.assertEqual(self.count(), 3)
+
+    def test_deduplicate_keeps_the_original_row_numbers(self):
+        # I2
+        rows = "language,text\nEnglish,dup\nEnglish,dup\nEnglish,dup\nEnglish,ok\nKlingon,bad\n"
+        reports = {}
+        for flag in (False, True):
+            ds = DatasetInstance.objects.create(
+                instance_name="d%s" % flag, organisation_id=self.org, dataset_type="SentenceText"
+            )
+            try:
+                from dataset.tasks import upload_data_to_data_instance
+
+                upload_data_to_data_instance(
+                    pk=ds.pk, dataset_type="SentenceText", dataset_string=rows, content_type="csv",
+                    deduplicate=flag,
+                )
+            except Exception as error:  # noqa: BLE001
+                reports[flag] = error
+        for flag in (False, True):
+            self.assertIn("row 5, column language", str(reports[flag]), flag)
+        self.assertEqual(reports[True].errors[0]["row"], 5)
+
+    def test_deduplicate_still_removes_identical_rows(self):
+        run_task_dedupe = None
+        from dataset.tasks import upload_data_to_data_instance
+
+        upload_data_to_data_instance(
+            pk=self.ds.pk, dataset_type="SentenceText",
+            dataset_string="language,text\nEnglish,dup\nEnglish,dup\nEnglish,ok\n",
+            content_type="csv", deduplicate=True,
+        )
+        self.assertEqual(self.count(), 2)
+
+    def test_an_extra_cell_in_a_row_says_what_is_wrong(self):
+        # M1
+        error = failure_of(self.ds, "language,text\nEnglish,a\nEnglish,b,extra\n")
+        self.assertIn("InvalidDimensions", str(error))
+
+    def test_emptying_the_instance_forgets_the_upload_log(self):
+        # M3
+        from dataset.models import DatasetUploadLog
+
+        run_task(self.ds, GOOD, file_sha256=sha(GOOD), filename="f.csv")
+        self.assertEqual(DatasetUploadLog.objects.filter(instance=self.ds).count(), 1)
+        ids = list(SentenceText.objects.filter(instance_id=self.ds).values_list("pk", flat=True))
+        client = self.client_for(self.owner)
+        url = "/data/dataitems/%d/delete_data_items/" % self.ds.pk
+        client.post(url, {"data_item_ids": ids[:1]}, format="json")
+        self.assertEqual(DatasetUploadLog.objects.filter(instance=self.ds).count(), 1)  # not empty yet
+        client.post(url, {"data_item_ids": ids[1:]}, format="json")
+        self.assertEqual(self.count(), 0)
+        self.assertEqual(DatasetUploadLog.objects.filter(instance=self.ds).count(), 0)
+        response, _ = self.post_bytes(GOOD.encode())
+        self.assertEqual(response.status_code, 201)  # the same file is accepted again
+        self.assertEqual(self.count(), 3)
+
+
+class AdvisoryLockKeyTests(TransactionTestCase):
+    def test_two_instances_do_not_serialise_but_one_instance_does(self):
+        from django.db import transaction
+        from dataset.tasks import UPLOAD_LOCK_NAMESPACE, _lock_instance_uploads
+
+        results = {}
+
+        def other(pk, name):
+            try:
+                with transaction.atomic(), connection.cursor() as cursor:
+                    cursor.execute(
+                        "SELECT pg_try_advisory_xact_lock(%s, %s)", [UPLOAD_LOCK_NAMESPACE, pk]
+                    )
+                    results[name] = cursor.fetchone()[0]
+            finally:
+                connection.close()
+
+        with transaction.atomic():
+            _lock_instance_uploads(41)
+            for pk, name in ((42, "different"), (41, "same")):
+                t = threading.Thread(target=other, args=(pk, name))
+                t.start()
+                t.join(30)
+        self.assertEqual(results, {"different": True, "same": False})

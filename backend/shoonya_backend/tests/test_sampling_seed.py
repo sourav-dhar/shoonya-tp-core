@@ -151,3 +151,16 @@ class SamplingSeedRouteTests(TenantTestCase):
             self.assertEqual(response.status_code, 400, repr(bad))
             job.assert_not_called()
         self.assertFalse(Project.objects.filter(title="seeded").exists())
+
+
+class NumericTextSeedTests(SamplingSeedTests):
+    """M5: the text "5" and the integer 5 are the same seed."""
+
+    def test_a_numeric_text_seed_equals_the_integer(self):
+        a = self.make_project({"count": 20, "sampling_seed": 5})
+        b = self.make_project({"count": 20, "sampling_seed": "5"})
+        ids = self.run_creation(a)
+        self.assertEqual(ids, self.run_creation(b))
+        self.assertEqual(b.sampling_parameters_json["sampling_seed"], 5)
+        c = self.make_project({"count": 20, "sampling_seed": "05"})  # not a plain number: its own text seed
+        self.assertNotEqual(ids, self.run_creation(c))
