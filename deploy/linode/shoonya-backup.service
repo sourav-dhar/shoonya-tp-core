@@ -1,5 +1,5 @@
 [Unit]
-Description=Shoonya nightly Postgres backup
+Description=Shoonya nightly Postgres backup (local dump, then encrypted upload to Google Cloud Storage)
 After=docker.service
 Requires=docker.service
 OnFailure=shoonya-backup-failed.service
@@ -7,5 +7,6 @@ OnFailure=shoonya-backup-failed.service
 [Service]
 Type=oneshot
 ExecStart=/opt/shoonya/backend/deploy/linode/backup.sh
+TimeoutStartSec=1h
 Nice=10
 IOSchedulingClass=idle
