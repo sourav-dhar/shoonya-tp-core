@@ -42,6 +42,17 @@ _JSON_KEY = re.compile(r"^[A-Za-z0-9_\- ]{1,50}$")
 _FIELD_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 
 
+def _reserved_json_lookups():
+    """Names Django would run as a LOOKUP when they come last in a JSON key path (``regex``, ``in``, ``has_key``,
+    ``contained_by``, ...). The operators of ALLOWED_OPERATORS are handled before this check."""
+    from django.db.models import JSONField
+    from django.db.models.fields.json import KeyTransform
+
+    names = set(JSONField.get_lookups()) | set(KeyTransform.get_lookups())
+    names |= {"in", "range", "regex", "iregex", "has_key", "has_keys", "has_any_keys", "search"}
+    return frozenset(names - ALLOWED_OPERATORS)
+
+
 class LookupRefused(ValueError):
     """A lookup key or value that is not on the whitelist."""
 
@@ -90,6 +101,9 @@ def clean_lookup_key(key, fields):
     for part in rest:
         if not _JSON_KEY.match(part):
             raise LookupRefused("Filter key not allowed: %s" % key[:60])
+    # a trailing ``regex`` / ``in`` / ``range`` / ``has_key`` would not be read as a key but run as a lookup
+    if rest[-1] in _reserved_json_lookups():
+        raise LookupRefused("Filter key not allowed: %s" % key[:60])
     return key
 
 

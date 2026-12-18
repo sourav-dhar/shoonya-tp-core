@@ -158,11 +158,20 @@ class ProjectSerializer(
                 raise serializers.ValidationError(
                     {"workspace_id": "This workspace belongs to another organisation."}
                 )
+            request = self.context.get("request")
             for dataset in attrs.get("dataset_id") or []:
                 if org is not None and dataset.organisation_id_id != org.pk:
                     raise serializers.ValidationError(
                         {"dataset_id": "This dataset belongs to another organisation."}
                     )
+                # inside the organisation a manager may use only the datasets shared with them
+                if request is not None and getattr(request, "user", None) is not None:
+                    from shoonya_backend.scope import visible_datasets
+
+                    if not visible_datasets(request.user).filter(pk=dataset.pk).exists():
+                        raise serializers.ValidationError(
+                            {"dataset_id": "This dataset is not available to you."}
+                        )
         return attrs
 
 

@@ -2,6 +2,7 @@ import base64
 import os
 from datetime import timezone
 import ast
+from utils.safe_eval import request_literal
 
 import requests
 from django.http import JsonResponse
@@ -290,7 +291,7 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
 
             if "annotation_status" in dict(request.query_params):
                 ann_status = request.query_params["annotation_status"]
-                ann_status = ast.literal_eval(ann_status)
+                ann_status = request_literal(ann_status, "annotation_status")
 
                 if view == "managerial_view":
                     if not ("req_user" in dict(request.query_params)):
@@ -475,7 +476,7 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
 
             if "review_status" in dict(request.query_params):
                 rew_status = request.query_params["review_status"]
-                rew_status = ast.literal_eval(rew_status)
+                rew_status = request_literal(rew_status, "review_status")
 
                 if view == "managerial_view":
                     if not ("req_user" in dict(request.query_params)):
@@ -719,7 +720,7 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
 
             if "supercheck_status" in dict(request.query_params):
                 supercheck_status = request.query_params["supercheck_status"]
-                supercheck_status = ast.literal_eval(supercheck_status)
+                supercheck_status = request_literal(supercheck_status, "supercheck_status")
 
                 if view == "managerial_view":
                     if not ("req_user" in dict(request.query_params)):
@@ -902,7 +903,7 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
             tas_status = ["incomplete"]
             if "task_status" in dict(request.query_params):
                 tas_status = request.query_params["task_status"]
-                tas_status = ast.literal_eval(tas_status)
+                tas_status = request_literal(tas_status, "task_status")
 
             if (
                 user.role == User.ORGANIZATION_OWNER

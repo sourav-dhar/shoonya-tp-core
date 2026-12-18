@@ -339,7 +339,7 @@ def get_status_from_query_params(request, status_type):
         status_value = request.query_params[status_key]
         try:
             parsed = ast.literal_eval(status_value)
-        except (ValueError, SyntaxError):
+        except (ValueError, SyntaxError, MemoryError, RecursionError, TypeError):
             parsed = None
         if not isinstance(parsed, (list, tuple)) or not all(
             isinstance(item, str) for item in parsed

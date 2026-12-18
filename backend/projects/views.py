@@ -2,6 +2,7 @@ import re
 from collections import OrderedDict
 from datetime import datetime
 from time import sleep
+from utils.csv_safe import safe_to_csv
 import pandas as pd
 import ast
 import csv
@@ -34,6 +35,7 @@ from django.http import HttpResponse, JsonResponse
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
+from rest_framework.exceptions import ParseError
 from rest_framework.response import Response
 from users.models import LANG_CHOICES
 from users.serializers import UserEmailSerializer
@@ -80,6 +82,7 @@ from .tasks import (
 
 from shoonya_backend.scope import (
     ScopedViewSetMixin,
+    bounded_id_filter,
     dataset_ids_in_scope,
     parse_plain_id,
     require_dataset_access,
@@ -1206,6 +1209,20 @@ def convert_annotation_result_to_formatted_json(
     return transcribed_json_modified
 
 
+def parse_num_tasks(value):
+    """``num_tasks`` of the pull routes: a whole number from 1 to 10000, written as a number or as digits;
+    anything else is a 400 (it used to reach ``min()`` as text, a dict or a float and end in a 500)."""
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise ParseError("num_tasks must be a whole number.")
+    if isinstance(value, str):
+        if not (value.isascii() and value.isdigit() and len(value) <= 6):
+            raise ParseError("num_tasks must be a whole number.")
+        value = int(value)
+    if not 1 <= value <= 10000:
+        raise ParseError("num_tasks must be between 1 and 10000.")
+    return value
+
+
 def resolve_project_members(request, project, ids, member_field, refuse_frozen=False):
     """The users named by ``ids`` (a list of plain ids) who belong to the caller's organisation AND are
     members of ``project`` in the role ``member_field``. Returns ``(users, None)`` or ``(None, response)``;
@@ -1732,13 +1749,28 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
                         status=status.HTTP_400_BAD_REQUEST,
                     )
 
-                project_task_ids = [
-                    id for id in range(project_task_start_id, project_task_end_id + 1)
-                ]
+                # a range is queried, never expanded into a list (review 5, I7)
+                try:
+                    id_filter = bounded_id_filter(
+                        start=project_task_start_id, end=project_task_end_id
+                    )
+                except ValueError as e:
+                    return JsonResponse(
+                        {"message": str(e)}, status=status.HTTP_400_BAD_REQUEST
+                    )
+                project_task_ids = None
+
+            if project_task_ids is not None:
+                try:
+                    id_filter = bounded_id_filter(ids=project_task_ids)
+                except ValueError as e:
+                    return JsonResponse(
+                        {"message": str(e)}, status=status.HTTP_400_BAD_REQUEST
+                    )
 
             project_tasks = (
                 Task.objects.filter(project_id=project)
-                .filter(id__in=project_task_ids)
+                .filter(**id_filter)
                 .order_by("id")
             )
 
@@ -2487,7 +2519,7 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
         tasks_to_be_assigned = project.max_pending_tasks_per_user - pending_tasks
 
         if "num_tasks" in dict(request.data):
-            task_pull_count = request.data["num_tasks"]
+            task_pull_count = parse_num_tasks(request.data["num_tasks"])
         else:
             task_pull_count = project.tasks_pull_count_per_batch
         tasks_to_be_assigned = min(tasks_to_be_assigned, task_pull_count)
@@ -2515,7 +2547,7 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
             annotator_count__lt=project.required_annotators_per_task
         ).distinct()
         if not tasks:
-            project.release_lock(ANNOTATION_LOCK)
+            project.release_lock(ANNOTATION_LOCK, cur_user)
             return Response(
                 {"message": "No tasks left for assignment in this project"},
                 status=status.HTTP_404_NOT_FOUND,
@@ -2588,7 +2620,7 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
                 if cur_user_anno_count == 0:
                     task.annotation_users.remove(cur_user)
                     task.save()
-        project.release_lock(ANNOTATION_LOCK)
+        project.release_lock(ANNOTATION_LOCK, cur_user)
         return Response(
             {"message": "Tasks assigned successfully"}, status=status.HTTP_200_OK
         )
@@ -2822,14 +2854,14 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
             .distinct()
         )
         if not tasks:
-            project.release_lock(REVIEW_LOCK)
+            project.release_lock(REVIEW_LOCK, cur_user)
             return Response(
                 {"message": "No tasks available for review in this project"},
                 status=status.HTTP_404_NOT_FOUND,
             )
         task_pull_count = project.tasks_pull_count_per_batch
         if "num_tasks" in dict(request.data):
-            task_pull_count = request.data["num_tasks"]
+            task_pull_count = parse_num_tasks(request.data["num_tasks"])
         # Sort by most recently updated annotation; temporary change
         task_ids = (
             Annotation_model.objects.filter(task__in=tasks)
@@ -2875,7 +2907,7 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
             else:
                 task.review_user = reviewer_anno[0].completed_by
                 task.save()
-        project.release_lock(REVIEW_LOCK)
+        project.release_lock(REVIEW_LOCK, cur_user)
         return Response(
             {"message": "Tasks assigned successfully"}, status=status.HTTP_200_OK
         )
@@ -3036,14 +3068,14 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
             .distinct()
         )
         if not tasks:
-            project.release_lock(SUPERCHECK_LOCK)
+            project.release_lock(SUPERCHECK_LOCK, cur_user)
             return Response(
                 {"message": "No tasks available for supercheck in this project"},
                 status=status.HTTP_404_NOT_FOUND,
             )
         task_pull_count = project.tasks_pull_count_per_batch
         if "num_tasks" in dict(request.data):
-            task_pull_count = request.data["num_tasks"]
+            task_pull_count = parse_num_tasks(request.data["num_tasks"])
 
         sup_exp_rev_tasks_count = (
             Task.objects.filter(project_id=pk)
@@ -3114,7 +3146,7 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
             else:
                 task.super_check_user = superchecker_anno[0].completed_by
                 task.save()
-        project.release_lock(SUPERCHECK_LOCK)
+        project.release_lock(SUPERCHECK_LOCK, cur_user)
         return Response(
             {"message": "Tasks assigned successfully"}, status=status.HTTP_200_OK
         )
@@ -3629,7 +3661,7 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
         ret_status = status.HTTP_200_OK
         return Response(final_result, status=ret_status)
 
-    @is_organization_owner_or_workspace_manager
+    @is_project_editor
     @action(
         detail=True,
         methods=["GET"],
@@ -3738,11 +3770,11 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
         ]
 
         if export_type == "csv" or export_type == "CSV":
-            content = df.to_csv(index=False)
+            content = safe_to_csv(df, index=False)
             content_type = "application/.csv"
             filename = "project_details.csv"
         elif export_type == "tsv" or export_type == "TSV":
-            content = df.to_csv(sep="\t", index=False)
+            content = safe_to_csv(df, sep="\t", index=False)
             content_type = "application/.tsv"
             filename = "project_details.tsv"
         elif export_type == "json" or export_type == "JSON":
@@ -4619,6 +4651,7 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
         },
     )
     @action(methods=["GET"], detail=True, name="Get all past instances of celery tasks")
+    @is_project_editor
     def get_async_task_results(self, request, pk):
         """
         View to get all past instances of celery tasks
@@ -4683,7 +4716,7 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
             serializer.data[i]["status"] = status_list[i]
         return Response(serializer.data)
 
-    @is_organization_owner_or_workspace_manager
+    @is_project_editor
     @action(
         detail=True,
         methods=["GET"],

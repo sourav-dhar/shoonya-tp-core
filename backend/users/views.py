@@ -1029,16 +1029,17 @@ class UserViewSet(ActionAccessMixin, ScopedViewSetMixin, viewsets.ViewSet):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        try:
-            user = User.objects.get(id=requested_id)
-        except User.DoesNotExist:
+        # only people of the caller's own organisation are looked up, so an id of another organisation
+        # answers exactly like an id nobody has (it must not reveal who exists elsewhere)
+        user = visible_users(request.user).filter(
+            pk=parse_plain_id(requested_id) or -1
+        ).first()
+        if user is None:
             return Response(
                 {"message": "User not found"}, status=status.HTTP_404_NOT_FOUND
             )
 
-        requested_id = request.data.get("user_id")
-
-        if requested_id == request.user.id or (
+        if user.id == request.user.id or (
             request.user.role == User.ORGANIZATION_OWNER
             and request.user.organization == user.organization
         ):
@@ -1275,8 +1276,16 @@ class UserViewSet(ActionAccessMixin, ScopedViewSetMixin, viewsets.ViewSet):
             )
 
         user = serializer.save(user, request.data)
+        # the password changed, so every earlier token is dead: hand the caller fresh ones (same
+        # fields as login) so the frontend can store them instead of ending up on the start page
+        refresh = tokens_for(user)
         return Response(
-            {"message": "User password changed."}, status=status.HTTP_200_OK
+            {
+                "message": "User password changed.",
+                "refresh": str(refresh),
+                "access": str(refresh.access_token),
+            },
+            status=status.HTTP_200_OK,
         )
 
     @action(

@@ -3478,7 +3478,7 @@ class WorkspaceusersViewSet(WorkspaceScopeMixin, viewsets.ViewSet):
                     ]  # 'ids' key is used in remove_annotator and remove_reviewer functions
 
                     annotation_projects = Project.objects.filter(
-                        annotators__in=[user_id]
+                        workspace_id=workspace, annotators__in=[user_id]
                     )
                     for annotation_project in annotation_projects:
                         pk = annotation_project.id
@@ -3487,7 +3487,7 @@ class WorkspaceusersViewSet(WorkspaceScopeMixin, viewsets.ViewSet):
                         )
 
                     reviewer_projects = Project.objects.filter(
-                        annotation_reviewers__in=[user_id]
+                        workspace_id=workspace, annotation_reviewers__in=[user_id]
                     )
                     for reviewer_project in reviewer_projects:
                         pk = reviewer_project.id
@@ -3496,7 +3496,7 @@ class WorkspaceusersViewSet(WorkspaceScopeMixin, viewsets.ViewSet):
                         )
 
                     superchecker_projects = Project.objects.filter(
-                        review_supercheckers__in=[user_id]
+                        workspace_id=workspace, review_supercheckers__in=[user_id]
                     )
                     for superchecker_project in superchecker_projects:
                         pk = superchecker_project.id
@@ -3529,10 +3529,9 @@ class WorkspaceusersViewSet(WorkspaceScopeMixin, viewsets.ViewSet):
             return Response(
                 {"message": "Workspace not found"}, status=status.HTTP_404_NOT_FOUND
             )
-        except ValueError:
+        except (ValueError, TypeError):
             return Response(
-                {"message": "Server Error occured"},
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                {"message": "Invalid user id"}, status=status.HTTP_400_BAD_REQUEST
             )
 
     @swagger_auto_schema(

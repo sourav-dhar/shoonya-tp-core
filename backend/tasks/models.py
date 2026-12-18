@@ -1,4 +1,5 @@
 import hashlib
+from utils.csv_safe import escape_csv_file
 import os
 import shutil
 from copy import deepcopy
@@ -471,6 +472,12 @@ class DataExport(object):
                     except OSError:
                         pass
             files = get_all_files_from_dir(tmp_dir)
+            # spreadsheet programs run cells that start with = + - @ as formulae (review 5, M7)
+            for exported in files:
+                if exported.lower().endswith(".csv"):
+                    escape_csv_file(exported, ",")
+                elif exported.lower().endswith(".tsv"):
+                    escape_csv_file(exported, "\t")
             # if only one file is exported - no need to create archive
             if len(os.listdir(tmp_dir)) == 1:
                 output_file = files[0]
