@@ -1825,6 +1825,12 @@ class AnnotationViewSet(
             ret_dict = {"message": "Task is already reviewed and accepted!"}
             ret_status = status.HTTP_403_FORBIDDEN
             return Response(ret_dict, status=ret_status)
+        # a review is started on a task the annotator has submitted; on a task still with the annotator or already
+        # past the review (super checked, exported, freezed) it would reset the task and hang a review on finished work
+        if task.task_status != ANNOTATED:
+            ret_dict = {"message": "Only an annotated task can be reviewed!"}
+            ret_status = status.HTTP_403_FORBIDDEN
+            return Response(ret_dict, status=ret_status)
 
         parent_annotation_id = request.data["parent_annotation"]
         parent_annotation = Annotation.objects.get(pk=parent_annotation_id)
@@ -1898,17 +1904,15 @@ class AnnotationViewSet(
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
-        if annotation_obj.annotation_type == REVIEWER_ANNOTATION:
-            is_revised = False
-            if annotation_obj.annotation_status == TO_BE_REVISED:
-                update_notification(annotation_obj, task)
-                is_revised = True
-
-        elif annotation_obj.annotation_type == SUPER_CHECKER_ANNOTATION:
-            is_rejected = False
-            if annotation_obj.annotation_type == REJECTED:
-                update_notification(annotation_obj, task)
-                is_rejected = True
+        # The notification ("sent back for revision") is sent after the author and the finished-work checks below
+        # (review 7, M-8: it used to go out before them, so anybody in the project could trigger it by patching somebody
+        # else's review). ``is_rejected`` stays False: the old test compared the annotation TYPE with a status string, so
+        # it never held and never sent anything.
+        is_revised = (
+            annotation_obj.annotation_type == REVIEWER_ANNOTATION
+            and annotation_obj.annotation_status == TO_BE_REVISED
+        )
+        is_rejected = False
 
         is_acoustic_project_type = (
             True
@@ -1949,6 +1953,8 @@ class AnnotationViewSet(
         )
         if refusal is not None:
             return refusal
+        if is_revised:
+            update_notification(annotation_obj, task)
 
         is_ocr_sc_or_sce = (
             True

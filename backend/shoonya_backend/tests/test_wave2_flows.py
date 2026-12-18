@@ -114,9 +114,12 @@ class ReviewerFlowTests(TenantTestCase):
     def setUp(self):
         super().setUp()
         self.client = self.client_for(self.reviewer)
-        # the annotator's finished annotation that the reviewer reviews
+        # the annotator's finished annotation that the reviewer reviews (the task is "annotated": a review is only
+        # started on such a task, wave 7 M-2)
         self.annotation_a.annotation_status = "labeled"
         self.annotation_a.save()
+        self.task_a.task_status = "annotated"
+        self.task_a.save()
 
     def test_review_screen_loads(self):
         for url in (
@@ -202,6 +205,10 @@ class SuperCheckerFlowTests(TenantTestCase):
             annotation_type=SUPER_CHECKER_ANNOTATION,
             annotation_status="unvalidated",
         )
+        # the reviewer accepted and the super checker pulled the task: it is "reviewed" (a super checker writes on
+        # such a task only, wave 7 M-1)
+        self.task_a.task_status = "reviewed"
+        self.task_a.save()
         client = self.client_for(self.checker)
         for url in (
             f"/projects/{self.project_a.id}/",
