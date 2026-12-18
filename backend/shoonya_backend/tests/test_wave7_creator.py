@@ -111,6 +111,19 @@ class OrganisationCreatorIsFullForTheOwnerAdminAndSuperuser(OrgCreatorBase):
         self.assertEqual(r.json()["created_by"]["email"], "owner@b.test")
         self.assertEqual(self.client_for(self.other_owner).get(f"/organizations/{self.org.id}/").status_code, 404)
 
+    def test_the_serializer_itself_checks_the_organisation(self):
+        # defence in depth: no route puts another organisation's record in front of an owner, but a serializer that is
+        # handed one must not give its creator away (the owner role alone is not enough)
+        from types import SimpleNamespace
+
+        from organizations.serializers import OrganizationSerializer
+
+        for who, expected in ((self.other_owner, SLIM_CREATOR), (self.owner, {"id", "username", "email", "first_name",
+                                                                              "last_name", "role"})):
+            data = OrganizationSerializer(self.org, context={"request": SimpleNamespace(user=who)}).data
+            self.assertEqual(set(data["created_by"]), expected, who.email)
+        self.assertEqual(set(OrganizationSerializer(self.org).data["created_by"]), SLIM_CREATOR)  # no request
+
     def test_a_demoted_owner_gets_the_slim_record(self):
         demoted = self.make_user("demoted@a.test", User.ANNOTATOR)
         r = self.client_for(demoted).get("/users/account/me/fetch/")
