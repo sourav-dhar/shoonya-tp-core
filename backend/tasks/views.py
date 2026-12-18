@@ -2954,7 +2954,7 @@ def get_celery_tasks(request):
     if "error" in filtered_tasks:
         return JsonResponse({"message": filtered_tasks["error"]}, status=503)
     page_number = request.GET.get("page")
-    page_size = int(request.GET.get("page_size", 10))
+    page_size = clamp_records(request.GET.get("page_size", 10))
     data = paginate_queryset(filtered_tasks, page_number, page_size)
     return JsonResponse(data["results"], safe=False)
 

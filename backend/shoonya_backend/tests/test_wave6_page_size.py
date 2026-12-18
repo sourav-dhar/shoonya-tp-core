@@ -61,3 +61,15 @@ class DataItemsPageSize(TenantTestCase):
             self.assertLessEqual(len(rows), 200)
             seen |= {x["id"] for x in rows}
         self.assertEqual(len(seen), 450)
+
+
+class ClampRecords(TenantTestCase):
+    def test_values(self):
+        from shoonya_backend.pagination import clamp_records
+
+        self.assertEqual(
+            [clamp_records(v) for v in ("1", "10", "200", "201", 5000, 25, "abc", "", "0", "-1", "+5", " 5", "5.0",
+                                        "\uff15", "9" * 30, None, True)],
+            [1, 10, 200, 200, 200, 25, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10],
+        )
+        self.assertEqual(clamp_records("x", default=50), 50)
