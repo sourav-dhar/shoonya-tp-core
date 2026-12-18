@@ -306,10 +306,7 @@ def get_user_from_query_params(
     project = Project.objects.get(pk=pk)
     user_id_key = user_type + "_id"
     if user_id_key in dict(request.query_params).keys():
-        is_manager = (
-            request.user in project.workspace_id.managers.all()
-            or can_edit_project(request.user, project)
-        )
+        is_manager = can_edit_project(request.user, project)
         if not is_manager:
             return None, Response(
                 {
@@ -397,14 +394,44 @@ SELF_UNASSIGN_BLOCKED_TASK_STATUS = {
 
 
 def caller_edits_project(request, project):
-    """True for the people who may unassign other people's (and finished) work: workspace manager,
-    organisation owner/Admin, superuser."""
+    """True for the people who may unassign other people's (and finished) work: workspace manager (by role,
+    not just by the ``managers`` list), organisation owner/Admin, superuser. A manager who was demoted but is
+    still listed in the workspace is none of those (review 6)."""
     from shoonya_backend.scope import can_edit_project
 
-    return can_edit_project(request.user, project) or (
-        project.workspace_id_id is not None
-        and project.workspace_id.managers.filter(pk=request.user.pk).exists()
+    return can_edit_project(request.user, project)
+
+
+#: Annotation type -> the key of ``SELF_UNASSIGN_BLOCKED_TASK_STATUS`` (the stage that annotation belongs to).
+ANNOTATION_TYPE_STAGE = {1: "annotator", 2: "reviewer", 3: "superchecker"}
+
+
+def refuse_rewriting_finished_work(request, project, annotation, task):
+    """A response (403) when a person who is NOT a project editor would rewrite an annotation of theirs (PATCH,
+    find and replace) after the task moved past its stage, or, for an annotator, work a review has been built on
+    (a review that is not ``to_be_revised``); None otherwise. The loops that exist on purpose (revising after
+    ``to_be_revised``, re-reviewing after a super check rejection, autosave while working) never meet these
+    conditions. Project editors are not limited."""
+    if caller_edits_project(request, project):
+        return None
+    refusal = Response(
+        {
+            "message": "This work is finished and later stages are built on it; ask a project manager "
+            "to reset it."
+        },
+        status=status.HTTP_403_FORBIDDEN,
     )
+    stage = ANNOTATION_TYPE_STAGE.get(annotation.annotation_type)
+    if stage is None or task.task_status in SELF_UNASSIGN_BLOCKED_TASK_STATUS[stage]:
+        return refusal
+    if (
+        stage == "annotator"
+        and Annotation_model.objects.filter(parent_annotation=annotation)
+        .exclude(annotation_status="to_be_revised")
+        .exists()
+    ):
+        return refusal
+    return None
 
 
 def refuse_destroying_downstream_work(request, project, user_type, flag, status_value, ann):

@@ -45,7 +45,7 @@ from shoonya_backend.scope import (
     visible_tasks,
 )
 from rest_framework.exceptions import MethodNotAllowed, PermissionDenied
-from projects.utils import get_ocr_project_types
+from projects.utils import get_ocr_project_types, refuse_rewriting_finished_work
 from tasks.models import *
 from tasks.serializers import (
     TaskSerializer,
@@ -1491,6 +1491,15 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
             find_words = request.data.get("find_words")
             replace_words = request.data.get("replace_words")
 
+            # Finished work is not rewritten here either (review 6, I-B / M9): one annotation that is past its
+            # stage, or that a review is built on, refuses the request for everybody who does not run the project.
+            for annotation in task_annotations.select_related("task"):
+                refusal = refuse_rewriting_finished_work(
+                    request, project, annotation, annotation.task
+                )
+                if refusal is not None:
+                    return refusal
+
             num_annotations_modified = 0
             for annotation in task_annotations:
                 text = annotation.result[0]["value"]["text"][0]
@@ -1909,6 +1918,13 @@ class AnnotationViewSet(
                 {"message": "You are trying to impersonate another user :("},
                 status=status.HTTP_403_FORBIDDEN,
             )
+        # Finished work is not rewritten by the person who did it (a PATCH to draft / labeled / to_be_revised would
+        # send the task back and overwrite what the later stages are built on); project editors may.
+        refusal = refuse_rewriting_finished_work(
+            request, task.project_id, annotation_obj, task
+        )
+        if refusal is not None:
+            return refusal
 
         is_ocr_sc_or_sce = (
             True

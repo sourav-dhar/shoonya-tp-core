@@ -32,6 +32,11 @@ class FinishedChain(TenantTestCase):
             task_status=task_status, correct_annotation=self.supercheck or self.review
         )
 
+    def reset_chain(self):
+        """drop the review and super check of a previous ``chain()`` (children first: the parent link is protected)"""
+        Annotation.objects.filter(task=self.task_a, annotation_type=3).delete()
+        Annotation.objects.filter(task=self.task_a, annotation_type=2).delete()
+
     def patch(self, user, annotation, status, result=None, **extra):
         body = {"task_id": self.task_a.id, "annotation_status": status, "result": result or [{"v": "overwritten"}],
                 "lead_time": 1}
@@ -79,7 +84,7 @@ class PatchRefusedOnFinishedWork(FinishedChain):
                    2: ("super_checked", "exported", "freezed"), 3: ("exported", "freezed")}
         for ann_type, statuses in blocked.items():
             for task_status in statuses:
-                Annotation.objects.filter(task=self.task_a).exclude(pk=self.annotation_a.pk).delete()
+                self.reset_chain()
                 self.chain(task_status)
                 ann = {1: self.annotation_a, 2: self.review, 3: self.supercheck}[ann_type]
                 user = {1: self.annotator, 2: self.reviewer, 3: self.checker}[ann_type]
@@ -92,7 +97,7 @@ class PatchRefusedOnFinishedWork(FinishedChain):
     def test_annotator_cannot_change_work_that_a_review_is_built_on(self):
         # task still "annotated" but a review (not to_be_revised) exists under the annotation
         for review_status in ("unreviewed", "draft", "accepted", "skipped"):
-            Annotation.objects.filter(task=self.task_a).exclude(pk=self.annotation_a.pk).delete()
+            self.reset_chain()
             self.chain("annotated", review_status=review_status, check_status=None)
             before = self.snapshot()
             r = self.patch(self.annotator, self.annotation_a, "labeled", [{"v": "late edit"}])
@@ -102,7 +107,15 @@ class PatchRefusedOnFinishedWork(FinishedChain):
         self.chain("exported")
         before = self.snapshot()
         r = self.patch(self.annotator, self.annotation_a, "draft", auto_save=False)
-        self.assertRefused(r, before)  # any value of ``auto_save`` switches the autosave branch on
+        # any value of ``auto_save`` switches the autosave branch on; finished work is refused there as well
+        self.assertIn(r.status_code, (400, 403))
+        self.assertEqual(self.snapshot(), before)
+        # ... and an annotator whose annotation is still a draft cannot autosave over a task that moved on
+        Annotation.objects.filter(pk=self.annotation_a.pk).update(annotation_status="draft")
+        before = self.snapshot()
+        r = self.patch(self.annotator, self.annotation_a, "draft", auto_save=True)
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(self.snapshot(), before)
 
     def test_other_body_variants_do_not_slip_past(self):
         self.chain("exported")
@@ -203,8 +216,10 @@ class PatchLoopsStillWork(FinishedChain):
         Annotation.objects.filter(pk=self.review.pk).update(completed_by=self.manager)
         User.objects.filter(pk=self.manager.pk).update(role=User.REVIEWER)  # still in ws_a.managers
         self.manager.refresh_from_db()
+        before = self.snapshot()
         r = self.patch(self.manager, self.review, "draft", parent_annotation=self.annotation_a.id)
-        self.assertEqual(r.status_code, 403)
+        self.assertIn(r.status_code, (403, 404))  # 404: no longer a member, the project is not visible to them
+        self.assertEqual(self.snapshot(), before)
 
 
 class FindAndReplaceGuard(FinishedChain):
@@ -232,7 +247,7 @@ class FindAndReplaceGuard(FinishedChain):
 
     def test_annotator_cannot_rewrite_work_on_a_task_past_their_stage(self):
         for task_status in ("reviewed", "super_checked", "exported", "freezed"):
-            Annotation.objects.filter(task=self.task_a).exclude(pk=self.annotation_a.pk).delete()
+            self.reset_chain()
             self.chain_with_text(task_status)
             before = self.texts()
             r = self.replace(self.annotator, task_status)
