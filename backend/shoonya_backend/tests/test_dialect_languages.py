@@ -29,7 +29,7 @@ DIALECTS = [
     "Mymensingh",
     "Dhakaiya",
 ]
-# Bengali script sentence (Unicode escapes keep the file readable on any terminal): "ami bhat khai"
+# A short Bengali-script sentence ("ami bhat khai") and a Devanagari one, written out in the source
 BENGALI_TEXT = "আমি ভাত খাই"
 DEVANAGARI_TEXT = "आमी भात"
 EXISTING = ["English", "Bengali", "Kokborok", "Halam", "Bishnupriya", "Uchai", "Hindi", "Urdu"]
