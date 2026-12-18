@@ -16,6 +16,7 @@ import notifications
 from shoonya_backend.pagination import CustomPagination
 from .utils import (
     get_task_ids,
+    assigned_task_ids,
     ocr_word_count,
     get_user_from_query_params,
     get_status_from_query_params,
@@ -2533,9 +2534,10 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
         flag = "annotation_status" in request.query_params
         if flag == False:
             task_ids, response = get_task_ids(request)
-            print(task_ids)
             if response != None:
                 return response
+            if task_ids is not None:
+                task_ids = assigned_task_ids(pk, user, user_type, task_ids)
 
         if flag == False and task_ids == None:
             return Response(
@@ -2594,9 +2596,20 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
 
             ann.delete()
 
-            tasks = Task.objects.filter(id__in=task_ids)
+            tasks = Task.objects.filter(project_id=pk, id__in=task_ids)
             if tasks.count() > 0:
                 for task in tasks:
+                    others_work = (
+                        Annotation_model.objects.filter(
+                            task=task, annotation_type=ANNOTATOR_ANNOTATION
+                        )
+                        .exclude(completed_by=user)
+                        .exists()
+                    )
+                    if others_work:
+                        # a co-worker's annotation sits on this task: release only this person
+                        task.annotation_users.remove(user)
+                        continue
                     task.revision_loop_count = {
                         "super_check_count": 0,
                         "review_count": 0,
@@ -2804,6 +2817,8 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
             task_ids, response = get_task_ids(request)
             if response != None:
                 return response
+            if task_ids is not None:
+                task_ids = assigned_task_ids(pk, user, user_type, task_ids)
 
         if flag == False and task_ids == None:
             return Response(
@@ -2849,7 +2864,7 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
                 an.save()
                 an.delete()
 
-            tasks = Task.objects.filter(id__in=task_ids)
+            tasks = Task.objects.filter(project_id=pk, id__in=task_ids)
             if tasks.count() > 0:
                 tasks.update(review_user=None)
                 tasks.update(revision_loop_count=default_revision_loop_count_value())
@@ -3031,6 +3046,8 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
             task_ids, response = get_task_ids(request)
             if response != None:
                 return response
+            if task_ids is not None:
+                task_ids = assigned_task_ids(pk, user, user_type, task_ids)
 
         if flag == False and task_ids == None:
             return Response(
@@ -3060,7 +3077,7 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
                 an.save()
                 an.delete()
 
-            tasks = Task.objects.filter(id__in=task_ids)
+            tasks = Task.objects.filter(project_id=pk, id__in=task_ids)
             if tasks.count() > 0:
                 tasks.update(super_check_user=None)
                 for task in tasks:
