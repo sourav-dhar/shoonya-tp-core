@@ -2,7 +2,7 @@
 
 Spike, 2026-12-18. Measurements only: nothing in the application changed. Anonymous requests (no token, a generic
 User-Agent), nothing uploaded, nothing that identifies the project in any request. Scripts: `docs/pipeline/p0-2/scripts/`;
-recorded public responses (trimmed): `docs/pipeline/p0-2/fixtures/` (sources and licences: `SOURCES.md`).
+recorded public responses (34 JSON files, row text replaced by synthetic placeholders): `docs/pipeline/p0-2/fixtures/` (sources and licences: `SOURCES.md`; the untrimmed copy is kept outside the repository).
 
 ## Method and limits of the evidence
 

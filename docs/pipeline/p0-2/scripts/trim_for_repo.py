@@ -5,8 +5,25 @@
 import json, os, sys
 
 
+def synth(key, value, index):
+    if isinstance(value, str) and key == "text":
+        return f"Synthetic placeholder text for row {index} ({len(value)} characters in the original)."
+    if isinstance(value, str) and key == "url":
+        return f"https://example.invalid/row/{index}"
+    if isinstance(value, str) and key == "file_path":
+        return f"s3://commoncrawl/<path redacted, row {index}>"
+    return value
+
+
 def trim(obj, in_rows=False):
     if isinstance(obj, dict):
+        if in_rows and isinstance(obj.get("row"), dict):
+            obj = {
+                **obj,
+                "row": {
+                    k: synth(k, v, obj.get("row_idx", 0)) for k, v in obj["row"].items()
+                },
+            }
         out = {}
         for k, v in obj.items():
             if isinstance(v, list) and len(v) > 20:
@@ -18,7 +35,7 @@ def trim(obj, in_rows=False):
     if isinstance(obj, list):
         return [trim(x, in_rows) for x in obj]
     if isinstance(obj, str) and in_rows and len(obj) > 160:
-        return obj[:160]
+        return obj[:160]  # any other long cell inside rows
     return obj
 
 

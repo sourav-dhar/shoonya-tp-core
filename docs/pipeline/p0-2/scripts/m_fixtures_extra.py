@@ -25,10 +25,9 @@ def redact(h):
     h = dict(h)
     if "location" in h:
         u = urllib.parse.urlsplit(h["location"])
+        base = f"{u.scheme}://{u.netloc}{u.path}" if u.netloc else u.path
         h["location"] = (
-            f"{u.scheme}://{u.netloc}{u.path}?<query redacted: signed address>"
-            if u.query
-            else h["location"]
+            f"{base}?<query redacted: signed address>" if u.query else h["location"]
         )
     return h
 

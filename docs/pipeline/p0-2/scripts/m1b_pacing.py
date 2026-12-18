@@ -1,3 +1,7 @@
+"""DELIBERATELY TRIPS the dataset viewer's rate limit (bursts until the first HTTP 429, then polls). Do not re-run casually:
+it is the measurement of where the limit is (card P0-2), and repeating it only loads a public service.
+"""
+
 import os
 import json, random, sys, time
 
