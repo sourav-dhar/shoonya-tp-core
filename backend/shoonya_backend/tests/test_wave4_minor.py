@@ -225,3 +225,44 @@ class BulkDeleteLimitTests(TenantTestCase):
         )
         for url, body in bad:
             self.assertEqual(self.post(url, body).status_code, 400, (url, str(body)[:60]))
+
+
+class UploadCapTests(TenantTestCase):
+    """The dataset upload goes through the Celery broker: files above the cap are refused with 413."""
+
+    def upload(self, size_bytes, user=None):
+        from unittest import mock
+
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from dataset.models import DatasetInstance
+
+        ds = DatasetInstance.objects.create(
+            instance_name="upload target", organisation_id=self.org, dataset_type="SentenceText"
+        )
+        payload = (b"text\n" + b"x" * size_bytes)
+        with mock.patch("dataset.views.upload_data_to_data_instance.delay") as delay:
+            response = self.client_for(user or self.owner).post(
+                f"/data/instances/{ds.pk}/upload/",
+                {"dataset": SimpleUploadedFile("data.csv", payload, content_type="text/csv")},
+                format="multipart",
+            )
+        return response, delay
+
+    def test_a_small_file_is_queued(self):
+        response, delay = self.upload(200)
+        self.assertEqual(response.status_code, 201, response.content)
+        delay.assert_called_once()
+
+    def test_a_file_above_the_cap_is_refused_and_not_queued(self):
+        from unittest import mock
+
+        with mock.patch("dataset.views.MAX_DATASET_UPLOAD_BYTES", 1000):
+            response, delay = self.upload(5000)
+        self.assertEqual(response.status_code, 413, response.content)
+        delay.assert_not_called()
+
+    def test_the_cap_is_below_the_broker_and_the_proxy_limits(self):
+        from dataset.views import MAX_DATASET_UPLOAD_BYTES
+
+        # Redis holds 200 MB for every queued job, the proxy accepts 100 MB bodies
+        self.assertLessEqual(MAX_DATASET_UPLOAD_BYTES * 4 // 3, 40 * 1024 * 1024)

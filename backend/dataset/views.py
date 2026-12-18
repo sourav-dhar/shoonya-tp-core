@@ -1,3 +1,4 @@
+import os
 import ast
 import json
 import re
@@ -199,6 +200,10 @@ def get_dataset_upload_status(dataset_instance_pk):
 
 
 # Create your views here.
+#: Largest dataset file the upload route accepts (see the comment in `upload`).
+MAX_DATASET_UPLOAD_BYTES = int(os.getenv("DATASET_UPLOAD_MAX_MB", "25")) * 1024 * 1024
+
+
 class DatasetInstanceViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
     """
     ViewSet for Dataset Instance
@@ -377,6 +382,17 @@ class DatasetInstanceViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
             )
         dataset = request.FILES["dataset"]
         content_type = dataset.name.split(".")[-1]
+
+        # The file travels through the Celery broker (Redis, 200 MB in total, shared with every other job), as a
+        # string that is a third bigger for spreadsheets: accept far less than the proxy's 100 MB (review 4, Minor).
+        if dataset.size > MAX_DATASET_UPLOAD_BYTES:
+            return Response(
+                {
+                    "message": "The file is too large: at most %d MB per upload. Split it and upload the parts."
+                    % (MAX_DATASET_UPLOAD_BYTES // (1024 * 1024)),
+                },
+                status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            )
 
         # Get the deduplicate option and convert to bool
         deduplicate = request.POST.get("deduplicate", "false")
