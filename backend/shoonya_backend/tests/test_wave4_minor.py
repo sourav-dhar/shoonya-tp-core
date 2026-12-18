@@ -102,3 +102,52 @@ class TokenLifetimeTests(TenantTestCase):
         other = self.login(self.reviewer.email)
         self.assertEqual(self.call(other["access"]), 200)
         self.assertEqual(self.call(tokens["access"]), 200)
+
+
+class MostRecentWorkedProjectsTests(TenantTestCase):
+    """sort_type=most_recent_worked_projects only lists projects the caller can use today."""
+
+    def project_with_annotation(self, title, **extra):
+        from projects.models import Project
+        from tasks.models import Task
+
+        project = Project.objects.create(
+            title=title, organization_id=self.org, workspace_id=self.ws_a,
+            created_by=self.owner, is_published=True, **extra,
+        )
+        project.annotators.add(self.annotator)
+        task = Task.objects.create(project_id=project, data={"text": title})
+        task.annotation_users.add(self.annotator)
+        Annotation.objects.create(task=task, result=[], completed_by=self.annotator)
+        return project
+
+    def titles(self, url):
+        response = self.client_for(self.annotator).get(url)
+        self.assertEqual(response.status_code, 200, response.content)
+        return [p["title"] for p in response.json()]
+
+    def test_removed_archived_and_unpublished_projects_are_not_listed(self):
+        removed = self.project_with_annotation("removed")
+        archived = self.project_with_annotation("archived")
+        unpublished = self.project_with_annotation("unpublished")
+        kept = self.project_with_annotation("kept")
+        removed.annotators.remove(self.annotator)
+        archived.is_archived = True
+        archived.save()
+        unpublished.is_published = False
+        unpublished.save()
+        for url in (
+            "/projects/?sort_type=most_recent_worked_projects",
+            "/projects/projects_list/optimized/?sort_type=most_recent_worked_projects",
+        ):
+            titles = self.titles(url)
+            for gone in ("removed", "archived", "unpublished"):
+                self.assertNotIn(gone, titles, url)
+            self.assertEqual(titles[0], "kept", url)
+            self.assertIn("Project A", titles, url)
+
+    def test_most_recent_comes_first(self):
+        first = self.project_with_annotation("first")
+        second = self.project_with_annotation("second")
+        titles = self.titles("/projects/?sort_type=most_recent_worked_projects")
+        self.assertEqual(titles[:2], ["second", "first"])
