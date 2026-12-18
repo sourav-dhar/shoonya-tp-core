@@ -14,7 +14,11 @@ and merge from it periodically.
 - **Bengali dialects** added to `LANG_CHOICES` (migrations `dataset/0054`, `projects/0061`, `users/0037`) for written-Bengali to dialect
   datasets: Khas Bangla (the Agartala variety), Sylheti, Noakhali, Chittagonian, Cumilla, Mymensingh, Dhakaiya (stored exactly as
   written here, all within the 15-character cap). `EXPECTED_SCRIPTS` accepts only Bengali script for each. No MT/ASR service
-  supports them, so annotation is manual. `scripts/create_language_projects.py --dialects` creates one project per dialect.
+  supports them, so annotation is manual. `scripts/create_language_projects.py --dialects` creates one project per dialect: on
+  rows tagged with the dialect (TextAuditing, QuestionAnswerEditing, ...) it filters on `language=<dialect>`; for written-Bengali to
+  dialect translation (`TranslationEditing`, `ContextualTranslationEditing`, `MonolingualTranslation`) it sets `src_language=Bengali`
+  and `tgt_language=<dialect>` and selects `input_language=Bengali&output_language=<dialect>` pairs (or the `language=Bengali`
+  sentences, with `variable_parameters.output_language=<dialect>`, for `MonolingualTranslation`).
 - **Question-answer and summarization editing** (new task types; migrations `dataset/0051`, `projects/0058`):
   - `QuestionAnswerEditing`: annotators review/edit a question-answer pair (dataset type `QuestionAnswer`: `language`,
     `question`, `answer`, optional `context`; outputs `corrected_question`, `corrected_answer`, `quality_status`).
@@ -54,4 +58,5 @@ Shoonya's `TranslationPair` / `SentenceText` fields, writes an import CSV, and c
   and `Summarization` (`--text-col/--summary-col`) data. Deduplicates on upload.
 - `scripts/create_language_projects.py` creates one project per language from a mixed-language dataset using the
   `language=<Language>` filter (`--tripura` for the default Tripura list, `--dialects` for the seven Bengali dialects,
-  `--dry-run` to preview).
+  `--dry-run` to preview). Translation project types are built as `--src-language` (default Bengali) to the language: they set
+  the project's source and target language and filter on `input_language`/`output_language` instead (see the script's docstring).

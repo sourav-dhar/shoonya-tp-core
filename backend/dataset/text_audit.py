@@ -9,7 +9,8 @@ that is stored on `TextAudit.auto_flags` and shown to the auditor. It looks for:
   zero-width spaces, long runs of one symbol, and typical mojibake such as "à¦¬".
 
 Which scripts are acceptable per language is configured in `EXPECTED_SCRIPTS`. The Bengali dialects (Khas Bangla,
-Sylheti, ...) are written in Bengali script only. Kokborok is written in both Bengali and Latin script, so both are allowed; tighten the entry once you standardise on one script.
+Sylheti, ...) are written in Bengali script only. Kokborok is written in both Bengali and Latin script, so both
+are allowed; tighten the entry once you standardise on one script.
 Languages missing from the table are checked for junk and digits only.
 """
 import re
