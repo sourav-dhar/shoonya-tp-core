@@ -134,3 +134,15 @@ class PasswordChangeMinuteThrottle(_UserRateThrottle):
 class PasswordChangeHourThrottle(_UserRateThrottle):
     scope = "pwchange_hour"
     rate = os.getenv("PASSWORD_CHANGE_THROTTLE_HOUR", "20/hour")
+
+
+class EmailChangeMinuteThrottle(_UserRateThrottle):
+    """update_email mails a code to the current address and to any address the caller names."""
+
+    scope = "emailchange_minute"
+    rate = os.getenv("EMAIL_CHANGE_THROTTLE_MINUTE", "3/min")
+
+
+class EmailChangeHourThrottle(_UserRateThrottle):
+    scope = "emailchange_hour"
+    rate = os.getenv("EMAIL_CHANGE_THROTTLE_HOUR", "10/hour")
