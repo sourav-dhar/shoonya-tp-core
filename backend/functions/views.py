@@ -32,37 +32,45 @@ from .utils import (
 from dotenv import load_dotenv
 import os
 from rest_framework.exceptions import NotFound
-from shoonya_backend.scope import require_org_manager, require_project_edit
+from shoonya_backend.scope import (
+    parse_plain_id,
+    require_dataset_access,
+    require_org_manager,
+    require_project_edit,
+    require_workspace_manage,
+)
 
 
 def _require_scope_access(user, wid=None, oid=None, did=None):
-    """The workspace, organisation or dataset a report or download refers to must belong to the
-    caller's organisation, and the caller must be a manager there."""
-    from workspaces.models import Workspace
-
+    """The workspace, organisation or dataset a report or download refers to must be in the caller's
+    organisation, and the caller must run it: owner/Admin of the organisation, or the manager of that
+    workspace (a manager of another workspace of the same organisation is refused)."""
     if wid:
-        workspace = Workspace.objects.filter(pk=wid).first()
-        if workspace is None:
+        wid = parse_plain_id(wid)
+        if wid is None:
             raise NotFound("Workspace not found")
-        require_org_manager(user, workspace.organization_id)
+        require_workspace_manage(user, wid)
     if oid:
-        require_org_manager(user, int(oid) if str(oid).isdigit() else -1)
+        require_org_manager(user, parse_plain_id(oid) or -1)
     if did:
-        dataset = dataset_models.DatasetInstance.objects.filter(pk=did).first()
-        if dataset is None:
+        did = parse_plain_id(did)
+        if did is None:
             raise NotFound("Dataset not found")
-        require_org_manager(user, dataset.organisation_id)
+        require_dataset_access(user, did)
 
 
 def _project_and_dataset_for_copy(request):
     """Shared checks of the copy_from_* functions: an editor of the project, and a target dataset of
-    the same organisation."""
-    project = Project.objects.filter(pk=request.data["project_id"]).first()
+    the project's own organisation (ids must be plain digits)."""
+    project = Project.objects.filter(
+        pk=parse_plain_id(request.data["project_id"])
+    ).first()
     if project is None:
         raise NotFound("Project not found")
     require_project_edit(request.user, project)
     dataset = dataset_models.DatasetInstance.objects.filter(
-        instance_id__exact=request.data["export_dataset_instance_id"]
+        instance_id=parse_plain_id(request.data["export_dataset_instance_id"]),
+        organisation_id=project.organization_id_id,
     ).first()
     if dataset is None:
         raise NotFound("Dataset not found")

@@ -26,6 +26,12 @@ from drf_yasg.utils import swagger_auto_schema
 from drf_yasg import openapi
 from rest_framework.permissions import IsAuthenticated
 from users.models import User
+from shoonya_backend.scope import (
+    ScopedViewSetMixin,
+    dataset_ids_in_scope,
+    parse_plain_id,
+    visible_datasets,
+)
 from projects.models import ANNOTATION_STAGE, REVIEW_STAGE
 from projects.utils import (
     convert_seconds_to_hours,
@@ -186,13 +192,18 @@ def get_dataset_upload_status(dataset_instance_pk):
 
 
 # Create your views here.
-class DatasetInstanceViewSet(viewsets.ModelViewSet):
+class DatasetInstanceViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
     """
     ViewSet for Dataset Instance
     """
 
     queryset = DatasetInstance.objects.all()
     permission_classes = (DatasetInstancePermission,)
+
+    def scoped_objects(self):
+        # A dataset of another organisation (or, for a manager, one they were not added to and that is
+        # not public to managers) does not exist for the caller, whichever action is called.
+        return visible_datasets(self.request.user)
 
     # Define list of accepted file formats for file upload
     ACCEPTED_FILETYPES = ["csv", "tsv", "json", "yaml", "xls", "xlsx"]
@@ -663,7 +674,11 @@ class DatasetInstanceViewSet(viewsets.ModelViewSet):
         try:
             dataset = DatasetInstance.objects.get(pk=pk)
             for user_id in ids:
-                user = User.objects.get(id=user_id)
+                # only people of the dataset's own organisation
+                user = User.objects.get(
+                    id=parse_plain_id(user_id),
+                    organization_id=dataset.organisation_id_id,
+                )
                 if user.role == 2:
                     if user in dataset.users.all():
                         return Response(
@@ -1188,7 +1203,7 @@ class DatasetInstanceViewSet(viewsets.ModelViewSet):
         return Response(final_result, status=ret_status)
 
 
-class DatasetItemsViewSet(viewsets.ModelViewSet):
+class DatasetItemsViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
     """
     ViewSet for Dataset Items
     """
@@ -1200,21 +1215,23 @@ class DatasetItemsViewSet(viewsets.ModelViewSet):
         DatasetInstancePermission,
     )
 
-    def get_queryset(self):
-        # Items of datasets of the caller's own organisation only.
-        user = self.request.user
-        if user.is_superuser:
-            return DatasetBase.objects.all()
+    def scoped_objects(self):
+        # Items of datasets the caller may use.
         return DatasetBase.objects.filter(
-            instance_id__organisation_id=user.organization_id
+            instance_id__in=visible_datasets(self.request.user).values("pk")
         )
+
+    def scoped_id_objects(self):
+        if self.action == "delete_data_items":
+            return visible_datasets(self.request.user)  # this route's id is a dataset instance id
+        return super().scoped_id_objects()
 
     @is_organization_owner
     def list(self, request):
-        dataset_instances = DatasetInstance.objects.filter(
-            instance_id__in=self.queryset.distinct("instance_id").values_list(
-                "instance_id"
-            )
+        dataset_instances = visible_datasets(request.user).filter(
+            instance_id__in=self.get_queryset()
+            .distinct("instance_id")
+            .values_list("instance_id")
         ).values("instance_id", "dataset_type")
         return Response(data=dataset_instances, status=status.HTTP_200_OK)
 
@@ -1226,6 +1243,15 @@ class DatasetItemsViewSet(viewsets.ModelViewSet):
             dataset_type = request.data.get("dataset_type", "")
             if type(dataset_instance_ids) != list:
                 dataset_instance_ids = [dataset_instance_ids]
+            # only datasets of the caller's own organisation (that they may use)
+            dataset_instance_ids = dataset_ids_in_scope(
+                request.user, dataset_instance_ids
+            )
+            if not dataset_instance_ids:
+                return Response(
+                    {"message": "Dataset not found."},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
             filter_string = request.data.get("filter_string")
             #  Get dataset type from first dataset instance if dataset_type not passed in json data from frontend
             if dataset_type == "":

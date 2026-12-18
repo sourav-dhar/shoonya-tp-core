@@ -87,7 +87,10 @@ def mark_seen(request):
     except KeyError:
         return Response(MISSING_REQUEST_PARAMETERS, status=status.HTTP_400_BAD_REQUEST)
     try:
-        notification = Notification.objects.filter(id__in=notif_id_arr)
+        # only the caller's own notifications
+        notification = Notification.objects.filter(
+            id__in=notif_id_arr, reciever_user_id=user.id
+        )
     except Exception as e:
         return Response(FETCH_NOTIFICATION_ERROR, status=status.HTTP_400_BAD_REQUEST)
     for notif in notification:

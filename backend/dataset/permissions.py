@@ -1,5 +1,6 @@
 from rest_framework import permissions
 from users.models import User
+from .models import DatasetBase
 
 
 class DatasetInstancePermission(permissions.BasePermission):
@@ -18,6 +19,9 @@ class DatasetInstancePermission(permissions.BasePermission):
 
     # Permissions for the retrieve(), update(), partial_update(), destroy(), download(), upload() and projects() views
     def has_object_permission(self, request, view, obj):
+        # A data item is judged by the dataset it sits in (it used to crash: items have no `users`).
+        if isinstance(obj, DatasetBase):
+            obj = obj.instance_id
         # Check if user is present in list of instance users, if user is org owner or superuser
 
         bool_check = request.user.is_authenticated and (
