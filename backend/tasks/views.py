@@ -32,6 +32,7 @@ from shoonya_backend.pagination import CustomPagination
 from projects.decorators import is_org_owner
 from shoonya_backend.scope import (
     ScopedViewSetMixin,
+    bounded_id_filter,
     can_edit_project,
     can_view_user_activity,
     parse_plain_id,
@@ -1179,39 +1180,21 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
                     }
                 )
 
-            if "project_task_ids" in request.data:
-                project_task_ids = request.data.get("project_task_ids")
-                if len(project_task_ids) == 0:
-                    return Response(
-                        {
-                            "status": status.HTTP_400_BAD_REQUEST,
-                            "message": "Please enter valid values",
-                        }
+            try:
+                if "project_task_ids" in request.data:
+                    id_filter = bounded_id_filter(ids=request.data.get("project_task_ids"))
+                else:
+                    id_filter = bounded_id_filter(
+                        start=request.data.get("project_task_start_id"),
+                        end=request.data.get("project_task_end_id"),
                     )
-            else:
-                project_task_start_id = request.data.get("project_task_start_id")
-                project_task_end_id = request.data.get("project_task_end_id")
+            except ValueError as error:
+                return Response(
+                    {"status": status.HTTP_400_BAD_REQUEST, "message": str(error)},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
-                if (
-                    project_task_start_id == ""
-                    or project_task_end_id == ""
-                    or project_task_start_id == None
-                    or project_task_end_id == None
-                ):
-                    return Response(
-                        {
-                            "status": status.HTTP_400_BAD_REQUEST,
-                            "message": "Please enter valid values",
-                        }
-                    )
-
-                project_task_ids = [
-                    id for id in range(project_task_start_id, project_task_end_id + 1)
-                ]
-
-            project_tasks = Task.objects.filter(project_id=project).filter(
-                id__in=project_task_ids
-            )
+            project_tasks = Task.objects.filter(project_id=project).filter(**id_filter)
 
             related_annotation_task_ids = [
                 project_task.id for project_task in project_tasks

@@ -165,6 +165,36 @@ def parse_plain_id(value):
     return int(text)
 
 
+#: Largest id list / id range the bulk-delete routes accept (review 4, Minor: ``range(1, 10**12)`` allocated a list
+#: the size of the range and ``id__in`` with it).
+MAX_ID_LIST = 100000
+MAX_ID_RANGE = 1000000
+
+
+def bounded_id_filter(ids=None, start=None, end=None):
+    """Queryset filter kwargs (``id__in`` / ``id__gte``+``id__lte``) for a bulk action, or ValueError.
+
+    ``ids`` is a list of ids; otherwise ``start`` and ``end`` give an inclusive range. Ids must be plain
+    ASCII-digit integers, a list may hold at most MAX_ID_LIST of them and a range may span at most MAX_ID_RANGE
+    ids. A range is never expanded into a list."""
+    if ids is not None:
+        if not isinstance(ids, (list, tuple)) or not ids:
+            raise ValueError("Please enter valid values")
+        if len(ids) > MAX_ID_LIST:
+            raise ValueError("At most %d ids at a time" % MAX_ID_LIST)
+        parsed = [parse_plain_id(i) if not isinstance(i, bool) else None for i in ids]
+        if any(i is None for i in parsed):
+            raise ValueError("Please enter valid values")
+        return {"id__in": parsed}
+    first = parse_plain_id(start) if not isinstance(start, bool) and start is not None else None
+    last = parse_plain_id(end) if not isinstance(end, bool) and end is not None else None
+    if first is None or last is None or last < first:
+        raise ValueError("Please enter valid values")
+    if last - first + 1 > MAX_ID_RANGE:
+        raise ValueError("The range may span at most %d ids" % MAX_ID_RANGE)
+    return {"id__gte": first, "id__lte": last}
+
+
 def visible_organizations(user):
     from organizations.models import Organization
 

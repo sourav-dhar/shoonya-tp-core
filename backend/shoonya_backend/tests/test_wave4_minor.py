@@ -151,3 +151,77 @@ class MostRecentWorkedProjectsTests(TenantTestCase):
         second = self.project_with_annotation("second")
         titles = self.titles("/projects/?sort_type=most_recent_worked_projects")
         self.assertEqual(titles[:2], ["second", "first"])
+
+
+class BulkDeleteLimitTests(TenantTestCase):
+    """delete_project_tasks / delete_data_items: bounded ids and ranges, still working for normal use."""
+
+    def setUp(self):
+        super().setUp()
+        from dataset.models import DatasetInstance, SentenceText
+        from tasks.models import Task
+
+        self.extra_tasks = [
+            Task.objects.create(project_id=self.project_a, data={"text": "extra %d" % i}) for i in range(3)
+        ]
+        self.ds = DatasetInstance.objects.create(
+            instance_name="A data", organisation_id=self.org, dataset_type="SentenceText"
+        )
+        self.items = [
+            SentenceText.objects.create(instance_id=self.ds, language="English", text="item %d" % i)
+            for i in range(3)
+        ]
+
+    def tasks_url(self):
+        return f"/task/{self.project_a.pk}/delete_project_tasks/"
+
+    def items_url(self):
+        return f"/data/dataitems/{self.ds.pk}/delete_data_items/"
+
+    def post(self, url, body):
+        return self.client_for(self.owner).post(url, body, format="json")
+
+    def test_a_normal_range_and_list_still_delete(self):
+        from tasks.models import Task
+        from dataset.models import SentenceText
+
+        first, last = self.extra_tasks[0].pk, self.extra_tasks[1].pk
+        response = self.post(self.tasks_url(), {"project_task_start_id": first, "project_task_end_id": last})
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(Task.objects.filter(pk__in=[first, last]).count(), 0)
+        self.assertTrue(Task.objects.filter(pk=self.extra_tasks[2].pk).exists())
+        response = self.post(self.items_url(), {"data_item_ids": [self.items[0].pk]})
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertFalse(SentenceText.objects.filter(pk=self.items[0].pk).exists())
+        response = self.post(self.items_url(), {"data_item_start_id": self.items[1].pk, "data_item_end_id": self.items[2].pk})
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(SentenceText.objects.filter(instance_id=self.ds).count(), 0)
+
+    def test_huge_ranges_are_refused_without_allocating_them(self):
+        from tasks.models import Task
+        from dataset.models import SentenceText
+
+        for url, body in (
+            (self.tasks_url(), {"project_task_start_id": 1, "project_task_end_id": 10 ** 7}),
+            (self.items_url(), {"data_item_start_id": 1, "data_item_end_id": 10 ** 7}),
+        ):
+            response = self.post(url, body)
+            self.assertEqual(response.status_code, 400, (url, body))
+        self.assertEqual(Task.objects.filter(project_id=self.project_a).count(), 4)
+        self.assertEqual(SentenceText.objects.filter(instance_id=self.ds).count(), 3)
+
+    def test_oversized_lists_and_odd_values_are_refused(self):
+        too_many = list(range(1, 100002))
+        bad = (
+            (self.tasks_url(), {"project_task_ids": too_many}),
+            (self.items_url(), {"data_item_ids": too_many}),
+            (self.tasks_url(), {"project_task_ids": ["1; drop", 2]}),
+            (self.tasks_url(), {"project_task_ids": [True]}),
+            (self.tasks_url(), {"project_task_ids": 5}),
+            (self.tasks_url(), {"project_task_start_id": 5, "project_task_end_id": 1}),
+            (self.tasks_url(), {"project_task_start_id": -5, "project_task_end_id": 1}),
+            (self.tasks_url(), {"project_task_start_id": "a", "project_task_end_id": 1}),
+            (self.items_url(), {"data_item_start_id": 1.5, "data_item_end_id": 3}),
+        )
+        for url, body in bad:
+            self.assertEqual(self.post(url, body).status_code, 400, (url, str(body)[:60]))

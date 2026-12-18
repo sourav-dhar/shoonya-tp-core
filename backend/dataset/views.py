@@ -34,6 +34,7 @@ from rest_framework.permissions import IsAuthenticated
 from users.models import User
 from shoonya_backend.scope import (
     ScopedViewSetMixin,
+    bounded_id_filter,
     dataset_ids_in_scope,
     parse_plain_id,
     visible_datasets,
@@ -1400,38 +1401,23 @@ class DatasetItemsViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
             dataset_type = dataset_instance.dataset_type
             dataset_model = apps.get_model("dataset", dataset_type)
 
-            if "data_item_ids" in request.data:
-                data_item_ids = request.data.get("data_item_ids")
-                if len(data_item_ids) == 0:
-                    return Response(
-                        {
-                            "status": status.HTTP_400_BAD_REQUEST,
-                            "message": "Please enter valid values",
-                        }
+            try:
+                if "data_item_ids" in request.data:
+                    id_filter = bounded_id_filter(ids=request.data.get("data_item_ids"))
+                else:
+                    id_filter = bounded_id_filter(
+                        start=request.data.get("data_item_start_id"),
+                        end=request.data.get("data_item_end_id"),
                     )
-            else:
-                data_item_start_id = request.data.get("data_item_start_id")
-                data_item_end_id = request.data.get("data_item_end_id")
-                if (
-                    data_item_start_id == ""
-                    or data_item_end_id == ""
-                    or data_item_start_id == None
-                    or data_item_end_id == None
-                ):
-                    return Response(
-                        {
-                            "status": status.HTTP_400_BAD_REQUEST,
-                            "message": "Please enter valid values",
-                        }
-                    )
-
-                data_item_ids = [
-                    id for id in range(data_item_start_id, data_item_end_id + 1)
-                ]
+            except ValueError as error:
+                return Response(
+                    {"status": status.HTTP_400_BAD_REQUEST, "message": str(error)},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
             data_items = dataset_model.objects.filter(
                 instance_id=dataset_instance
-            ).filter(id__in=data_item_ids)
+            ).filter(**id_filter)
             num_data_items = len(data_items)
 
             related_tasks_input_data_ids = [data_item.id for data_item in data_items]
