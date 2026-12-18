@@ -525,7 +525,15 @@ docker compose -f docker-compose-test.yml run --rm web python manage.py test sho
 docker compose -f docker-compose-test.yml down
 ```
 
-Run them before every deploy. What they guard:
+Run them before every deploy. **CI:** the `backend-tests` workflow (`.github/workflows/backend-tests.yml`) runs exactly
+this stack on every pull request and on pushes to `master`: it builds the image, runs
+`manage.py test shoonya_backend --noinput`, runs `makemigrations --check --dry-run` (a model change without its migration
+fails the job) and removes the stack (`down -v`); no secret is used. A second step runs the inherited app tests outside
+the gate (`users`, `workspaces` and the apps whose `tests.py` is empty) and compares what fails with
+`scripts/ci/known-failures.txt`: four tests fail on `master` today (`users.tests.UserTestcase` `test_invite_users` and
+`test_sign_up_user`, `workspaces.tests.UserTestcase` `test_archive` and `test_assign_manager`). They are listed, not skipped:
+a new failure, or a listed test that starts to pass, turns the job red (delete its line when you fix it). The inherited
+`tests.yml` of the upstream project was removed because it could not pass. What they guard:
 
 - `test_authorization`: an anonymous sweep over every URL; it fails if a route outside the short public list answers
   an anonymous request (catches the "decorator on a ViewSet method is ignored" mistake).
