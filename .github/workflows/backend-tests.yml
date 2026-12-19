@@ -22,7 +22,7 @@ concurrency:
 
 env:
   # Keep in step with the matrix `index` list below (a mismatch leaves a report missing, which fails `backend-tests`).
-  SHARD_COUNT: "3"
+  SHARD_COUNT: "4"
 
 jobs:
   shard:
@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        index: [0, 1, 2]
+        index: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

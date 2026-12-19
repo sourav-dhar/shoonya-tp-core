@@ -603,7 +603,7 @@ docker compose -f docker-compose-test.yml down
 
 Run them before every deploy. **CI:** the `backend-tests` workflow (`.github/workflows/backend-tests.yml`) runs exactly
 this stack on every pull request and on pushes to `master`, in parallel jobs, each with its own stack, and no secret is used:
-three `backend-tests-shard (N)` jobs build the image and each run a third of `manage.py test shoonya_backend --noinput
+four `backend-tests-shard (N)` jobs build the image and each run a quarter of `manage.py test shoonya_backend --noinput
 --verbosity 2` (whole test modules, balanced by `scripts/ci/shard-weights.txt`, through the test runner
 `scripts/ci/ci_runner.py`); one `backend-tests-checks` job runs `makemigrations --check --dry-run` (a model change without
 its migration fails the build) and the inherited app tests (below); the job named **`backend-tests`**, the required check,
