@@ -21,7 +21,7 @@ id fpuller >/dev/null 2>&1 || { echo "FAIL the test user fpuller does not exist 
 # throwaway keys: k1 is trusted, k2 is not. They live in a temp dir and never leave it.
 KEYS=$(mktemp -d)
 ALL_TMP=("$KEYS")
-trap 'rm -rf "${ALL_TMP[@]}"' EXIT
+trap 'stop_tls; rm -rf "${ALL_TMP[@]}"' EXIT
 ssh-keygen -q -t ed25519 -N "" -f "$KEYS/k1" -C test </dev/null
 ssh-keygen -q -t ed25519 -N "" -f "$KEYS/k2" -C test </dev/null
 ALLOWED_LINE="frontend-release namespaces=\"shoonya-frontend-release\" $(cut -d' ' -f1,2 "$KEYS/k1.pub")"
@@ -41,6 +41,7 @@ assert_exists() { [ -e "$1" ] || [ -L "$1" ] || fail "missing: ${1#"$T"/}"; }
 assert_absent() { { [ ! -e "$1" ] && [ ! -L "$1" ]; } || fail "should not exist: ${1#"$T"/}"; }
 
 new_case() {
+  stop_tls
   T=$(mktemp -d); ALL_TMP+=("$T")
   mkdir -p "$T/r/releases" "$T/s" "$T/rel" "$T/home"
   printf '%s\n' "$ALLOWED_LINE" > "$T/allowed"
@@ -1083,6 +1084,152 @@ test_history_stays_bounded() {
   local i; for i in $(seq 1 300); do printf '%s\n' "$TA"; done > "$T/s/history"; chown fpuller "$T/s/history"
   puller prune; assert_rc 0
   assert_eq "$(wc -l < "$T/s/history" | tr -d ' ')" 200 "history lines"
+}
+
+# ---- 3.0-8a2: the post-swap check ---------------------------------------------------------------------------
+
+# The check asks the web server (Caddy, in production) for the index and the main bundle and compares them with the
+# files of the release that was just switched in. In most cases here the "web server" is a script that serves
+# whatever `current` points at (so the check only passes when it runs AFTER the switch); two cases use a real
+# local HTTPS server on the loopback port 443.
+post_env() { PEXTRA=(FRONTEND_APP_HOST=app.example.invalid FRONTEND_HTTP_CHECK=1 FRONTEND_CHECK_SLEEP=0 "$@"); }
+write_check() {   # write_check good|bad|fail: the stand-in for the web server
+  local kind=$1
+  {
+    printf '#!/bin/bash\necho "$1" >> "%s/calls"\n' "$T"
+    case "$kind" in
+      good) printf 'p=$1; [ "$p" = / ] && p=/index.html\ncat "%s/r/current$p"\n' "$T" ;;
+      bad) printf 'echo "<html>some other page</html>"\n' ;;
+      fail) printf 'exit 7\n' ;;
+      flaky) printf 'n=$(wc -l < "%s/calls"); [ "$n" -gt 2 ] || exit 7\np=$1; [ "$p" = / ] && p=/index.html\ncat "%s/r/current$p"\n' "$T" "$T" ;;
+    esac
+  } > "$T/check.sh"
+  chmod 755 "$T/check.sh"; : > "$T/calls"; chmod 666 "$T/calls"
+  post_env FRONTEND_HTTP_CHECK_CMD="$T/check.sh"
+}
+calls() { wc -l < "$T/calls" | tr -d ' '; }
+
+test_post_swap_check_passes_when_the_new_build_is_served_through_current() {
+  prime || return
+  release "$TB"; write_check good; puller
+  assert_rc 0; assert_current "$TB"; assert_contains "post-swap check passed"
+  assert_eq "$(calls)" 2 "requests (index and main bundle)"
+}
+
+test_post_swap_http_failure_rolls_back() {
+  prime || return
+  release "$TB"; write_check bad; puller
+  assert_rc 12; assert_current "$TA"; assert_eq "$(snap)" "$BASE_SNAP" "served index.html"
+  assert_exists "$T/s/skip-$TB"; assert_eq "$(outbox_reasons)" "rolled-back-after-check " "alerts"
+  assert_alert_mentions "$TB"
+  assert_eq "$(history_text)" "$TA $TB $TA " "history"
+  assert_eq "$(find "$T/r" -maxdepth 1 -name 'current.new.*' | wc -l | tr -d ' ')" 0 "link leftovers"
+  puller; assert_rc 0 "the next run skips it"; assert_contains "skipping $TB"
+}
+
+test_post_swap_check_retries_before_it_rolls_back() {
+  prime || return
+  release "$TB"; write_check flaky; puller
+  assert_rc 0 "two failed requests, then the web server answers"; assert_current "$TB"
+  release "$TC"; write_check fail; puller
+  assert_rc 12; assert_current "$TB"; assert_eq "$(calls)" 3 "attempts"
+}
+
+test_post_swap_check_without_an_app_host_is_skipped_with_a_log_line() {
+  prime || return
+  release "$TB"; write_check bad; PEXTRA+=(FRONTEND_APP_HOST=); puller
+  assert_rc 0; assert_current "$TB"; assert_contains "post-swap check skipped"; assert_eq "$(calls)" 0 "requests"
+}
+
+test_post_swap_failure_on_a_first_install_leaves_no_current() {
+  release "$TA"; write_check bad; puller
+  assert_rc 12; assert_current none; assert_exists "$T/s/skip-$TA"; assert_eq "$(outbox_reasons)" "rolled-back-after-check " "alerts"
+}
+
+test_app_host_must_be_a_host_name() {
+  local v
+  for v in 'a:1' 'a@b' 'a/b' 'a b' '-x' 'a?b' 'a#b' '[::1]' 'a.b:443' "$(printf 'a\nb')"; do
+    PEXTRA=(FRONTEND_APP_HOST="$v"); puller status; assert_rc 2 "app host '$(printf '%s' "$v" | tr '\n' '~')'"
+  done
+  PEXTRA=(FRONTEND_APP_HOST=app.example.invalid); puller status; assert_rc 0 "a plain host name"
+}
+
+test_http_check_hooks_are_ignored_without_test_mode() {
+  prime || return
+  release "$TB"; write_check bad
+  PEXTRA=(FRONTEND_TEST_MODE= FRONTEND_APP_HOST=app.example.invalid FRONTEND_HTTP_CHECK=0 FRONTEND_HTTP_CHECK_CMD="$T/check.sh" FRONTEND_CHECK_SLEEP=0)
+  puller status; assert_contains "post-swap check: on"
+}
+
+TLSPID=""
+stop_tls() { if [ -n "$TLSPID" ]; then kill "$TLSPID" 2>/dev/null; wait "$TLSPID" 2>/dev/null; TLSPID=""; fi; }
+start_tls() {   # a real HTTPS server on the loopback port 443 for app.example.invalid, serving what `current` points at
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$T/tls.key" -out "$T/tls.pem" -days 2 \
+    -subj /CN=app.example.invalid -addext subjectAltName=DNS:app.example.invalid >/dev/null 2>&1 || { fail "openssl could not make the test certificate"; return 1; }
+  cat > "$T/srv.py" <<'PY'
+import http.server, os, ssl, sys
+root, cert, key, modefile, logfile = sys.argv[1:6]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        mode = open(modefile).read().strip()
+        with open(logfile, 'a') as f:
+            f.write('%s|%s|%s\n' % (self.path, self.headers.get('Host'), self.headers.get('Cache-Control')))
+        if mode == 'redirect':
+            self.send_response(302); self.send_header('Location', 'https://other.example.invalid/'); self.end_headers(); return
+        if mode == 'bad':
+            body = b'<html>some other page</html>'
+        else:
+            p = 'index.html' if self.path in ('/', '') else self.path.lstrip('/')
+            try: body = open(os.path.join(root, p), 'rb').read()
+            except OSError: self.send_response(404); self.end_headers(); return
+        self.send_response(200); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)
+    def log_message(self, *a): pass
+srv = http.server.HTTPServer(('127.0.0.1', 443), H)
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain(cert, key)
+srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+srv.serve_forever()
+PY
+  echo good > "$T/mode"; : > "$T/req.log"
+  python3 -I "$T/srv.py" "$T/r/current" "$T/tls.pem" "$T/tls.key" "$T/mode" "$T/req.log" &
+  TLSPID=$!
+  local i
+  for i in $(seq 1 50); do
+    python3 -I -c 'import socket; socket.create_connection(("127.0.0.1", 443), 1).close()' 2>/dev/null && return 0
+    sleep 0.1
+  done
+  fail "the test HTTPS server did not start"; return 1
+}
+
+test_post_swap_builtin_check_asks_only_the_local_web_server() {
+  prime || return
+  start_tls || return
+  # a dead proxy in the environment and in the curl config must not matter: the request goes straight to the loopback
+  printf 'proxy = "http://127.0.0.1:9"\n' > "$T/home/.curlrc"
+  post_env FRONTEND_HTTP_CHECK_CACERT="$T/tls.pem" https_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9
+  release "$TB"; puller
+  assert_rc 0 "a matching page"; assert_current "$TB"
+  assert_eq "$(head -n 1 "$T/req.log")" "/|app.example.invalid|no-cache" "first request (path, Host header, Cache-Control)"
+  assert_eq "$(wc -l < "$T/req.log" | tr -d ' ')" 2 "requests"
+  # another page is served: rolled back
+  echo bad > "$T/mode"; release "$TC"; puller
+  assert_rc 12 "a different page"; assert_current "$TB"
+  # a redirect is not followed
+  echo redirect > "$T/mode"; : > "$T/req.log"; release "$TD"; puller
+  assert_rc 12 "a redirect"; assert_current "$TB"
+  assert_eq "$(grep -c . "$T/req.log" | tr -d ' ')" 3 "requests: one per attempt, none after the redirect"
+  # no server at all
+  stop_tls; release "$TE"; puller
+  assert_rc 12 "no web server"; assert_current "$TB"
+  stop_tls
+}
+
+test_post_swap_builtin_check_rejects_an_untrusted_certificate() {
+  prime || return
+  start_tls || return
+  post_env   # no FRONTEND_HTTP_CHECK_CACERT: the system trust store does not know the test certificate
+  release "$TB"; puller
+  assert_rc 12; assert_current "$TA"
+  stop_tls
 }
 
 # ---- runner -----------------------------------------------------------------------------------------------
