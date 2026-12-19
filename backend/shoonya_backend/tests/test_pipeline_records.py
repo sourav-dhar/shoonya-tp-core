@@ -249,6 +249,23 @@ class PackFieldsTests(TestCase):
         with self.assertRaises(dr.RecordTooLarge):
             dr.pack_fields([("c%d" % i, big) for i in range(6)])  # 600,000 bytes
 
+    def row_of_size(self, size):
+        pairs = [("c%d" % i, "a" * 100000) for i in range(5)] + [("pad", "")]
+        base = dr.row_bytes(dr.pack_fields(pairs)[0])
+        pairs[-1] = ("pad", "a" * (size - base))
+        return pairs
+
+    def test_a_row_of_exactly_512_kilobytes_is_allowed_and_one_byte_more_is_not(self):
+        limit = 512 * 1024
+        fields, _ = dr.pack_fields(self.row_of_size(limit))
+        self.assertEqual(dr.row_bytes(fields), limit)
+        self.assertEqual(dr.fields_problems(fields), [])
+        with self.assertRaises(dr.RecordTooLarge):
+            dr.pack_fields(self.row_of_size(limit + 1))
+        fields["pad"] += "a"
+        self.assertEqual(dr.row_bytes(fields), limit + 1)
+        self.assertTrue(dr.fields_problems(fields))
+
     def test_the_size_is_counted_in_bytes_not_characters(self):
         three_bytes = "\u0995" * 100000  # 300,000 bytes
         with self.assertRaises(dr.RecordTooLarge):
@@ -330,6 +347,42 @@ class SimHashTests(TestCase):
             dr.simhash64(base), dr.simhash64("  " + base.replace(" ", "  ", 20) + "\n")
         )
         self.assertEqual(dr.simhash64(NFC_TEXT * 5), dr.simhash64(NFD_TEXT * 5))
+
+    @staticmethod
+    def reference_simhash(text):
+        """The documented definition, written the slow way: 5-grams of the normalised text, each counted once per
+        occurrence, 8-byte BLAKE2b of each gram, a bit is set when the votes for it are above zero.
+        """
+        import hashlib
+
+        text = dr.normalise_for_hash(text)[:20000]
+        grams = [text[i : i + 5] for i in range(max(1, len(text) - 4))]
+        votes = [0] * 64
+        for gram in grams:
+            digest = int.from_bytes(
+                hashlib.blake2b(gram.encode("utf-8"), digest_size=8).digest(), "big"
+            )
+            for bit in range(64):
+                votes[bit] += 1 if (digest >> bit) & 1 else -1
+        value = sum(1 << bit for bit in range(64) if votes[bit] > 0)
+        return value - (1 << 64) if value >= (1 << 63) else value
+
+    def test_the_hash_follows_its_definition(self):
+        """Includes texts of two shingles, where every differing bit is a tie (a tie is a zero bit)."""
+        for text in [
+            "ab",
+            "abcde",
+            "abcdef",
+            "abcdefg",
+            "kokborok kokborok",
+            NFC_TEXT * 3,
+            "\u0995\u09cd\u200d\u09b7 " * 6,
+            make_text(11, 60),
+            make_text(12, 700),
+            gibberish(13, 50),
+        ]:
+            with self.subTest(text=text[:20]):
+                self.assertEqual(dr.simhash64(text), self.reference_simhash(text))
 
     def test_the_value_fits_a_signed_64_bit_column(self):
         for seed in range(40):

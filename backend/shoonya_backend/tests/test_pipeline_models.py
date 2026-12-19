@@ -639,8 +639,21 @@ class ProjectSchemaVersionTests(TenantTestCase):
         self.version(2)
 
     def test_version_numbers_start_at_one(self):
-        with self.assertRaises((IntegrityError, ValidationError)), transaction.atomic():
+        with self.assertRaises(ValidationError):  # the clear message of save()
             self.version(0)
+        # and the database itself refuses it, for a writer that goes around save()
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            ProjectSchemaVersion.objects.bulk_create(
+                [
+                    ProjectSchemaVersion(
+                        project=self.project_a,
+                        version=0,
+                        schema_json=self.canonical,
+                        schema_sha256=schema_sha256(self.schema),
+                        label_config="",
+                    )
+                ]
+            )
 
     def test_the_active_version_is_the_highest(self):
         self.version(1)
@@ -692,6 +705,18 @@ class ProjectSchemaVersionTests(TenantTestCase):
         loaded = ProjectSchemaVersion.latest_for(self.project_a).parsed()
         self.assertTrue(loaded.questions[3].retired)
         self.assertTrue(loaded.questions[1].options[9].deprecated)
+
+    def test_from_schema_refuses_the_servers_own_marks_unless_told(self):
+        from projects.annotation_schema.errors import SchemaError
+
+        marked = json.loads(json.dumps(self.canonical))
+        marked["questions"][3]["retired"] = True
+        with self.assertRaises(SchemaError):
+            ProjectSchemaVersion.from_schema(self.project_a, 2, marked, "<View></View>")
+        built = ProjectSchemaVersion.from_schema(
+            self.project_a, 2, marked, "<View></View>", server_managed=True
+        )
+        self.assertTrue(built.parsed().questions[3].retired)
 
     def test_from_schema_sets_the_canonical_form_and_the_hash(self):
         built = ProjectSchemaVersion.from_schema(
@@ -888,6 +913,9 @@ class CopyJobTests(RecordTestCase):
         self.run_job(source=source)
         record = self.records()[0]
         self.assertEqual(record.fields_json["splitted_text_prediction"], '{"a":[1,2]}')
+        self.assertEqual(
+            record.source_json["cleaned"], {"splitted_text_prediction": ["json"]}
+        )
 
     def test_running_the_job_twice_does_not_duplicate_records(self):
         self.run_job()
@@ -1072,9 +1100,12 @@ class CopyJobTests(RecordTestCase):
             delay.assert_not_called()
         response, delay = self.post(self.owner, ds=empty)
         self.assertEqual(response.status_code, 400)
+        DocumentRecord.objects.create(
+            instance_id=self.target, language="English", fields_json={"text": "x"}
+        )
         response, delay = self.post(
             self.owner, ds=self.target
-        )  # already a DocumentRecord dataset
+        )  # already a DocumentRecord dataset, and not empty: only the type is wrong
         self.assertEqual(response.status_code, 400)
         delay.assert_not_called()
         self.assertEqual(DatasetInstance.objects.count(), before)
