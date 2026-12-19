@@ -58,7 +58,7 @@ puller() {
       FRONTEND_RELEASES_DIR="$T/r" FRONTEND_STATE_DIR="$T/s" \
       FRONTEND_PULLER_API="file://$T/rel/latest.json" FRONTEND_ASSET_URL_PREFIX="file://$T/rel/download/" \
       FRONTEND_CURL_PROTO="=file" FRONTEND_ALLOWED_SIGNERS="$T/allowed" \
-      FRONTEND_API_HOST=api.example.invalid FRONTEND_HTTP_CHECK=0 "${PEXTRA[@]}" \
+      FRONTEND_API_HOST=api.example.invalid FRONTEND_HTTP_CHECK=0 FRONTEND_TEST_MODE=1 "${PEXTRA[@]}" \
       setpriv --reuid=fpuller --regid=fpuller --clear-groups bash "$PULLER_SCRIPT" "$@" 2>&1)
   RC=$?
 }
@@ -95,8 +95,9 @@ test_first_deploy_switches_current() {
   release "$TA"; puller
   assert_rc 0; assert_current "$TA"
   assert_eq "$(cat "$T/s/history" 2>/dev/null)" "$TA" "history"
-  assert_eq "$(stat -c %a "$T/r/releases/$TA/index.html")" 644 "file mode"
-  assert_eq "$(stat -c %a "$T/r/releases/$TA/static")" 755 "directory mode"
+  assert_eq "$(stat -c %a "$T/r/releases/$TA/index.html")" 444 "file mode (read-only after deploy)"
+  assert_eq "$(stat -c %a "$T/r/releases/$TA/static")" 555 "directory mode (read-only after deploy)"
+  assert_eq "$(find "$T/r/releases/$TA" -perm /222 | wc -l | tr -d ' ')" 0 "writable entries in the release"
   assert_eq "$(readlink "$T/r/current")" "releases/$TA" "relative symlink target"
   assert_eq "$(find "$T/s" -maxdepth 1 -name 'incoming.*' | wc -l | tr -d ' ')" 0 "download directories left"
   assert_eq "$(release_dirs)" "$TA " "directories under releases/"
@@ -280,7 +281,7 @@ test_smoke_checks_index_size() {
 
 test_smoke_checks_main_bundle_exists() {
   prime || return
-  PEXTRA=(FRONTEND_API_HOST=)
+  PEXTRA=(FRONTEND_API_HOST= FRONTEND_ALLOW_NO_API_HOST=1)
   release "$TB" --no-main-file --api-host ""; puller
   assert_rc 11; assert_untouched; assert_alert_mentions "main bundle"
 }
@@ -386,6 +387,7 @@ test_incoming_is_cleaned_on_failure() {
   # leftovers of a killed run
   mkdir -p "$T/r/releases/.incoming-old" "$T/s/incoming.999"
   : > "$T/r/releases/.incoming-old/f"; : > "$T/s/incoming.999/f"
+  mkdir "$T/r/releases/.incoming-ro" && : > "$T/r/releases/.incoming-ro/f" && chmod 444 "$T/r/releases/.incoming-ro/f" && chmod 555 "$T/r/releases/.incoming-ro"
   ln -s releases/zzz "$T/r/current.new.77"
   chown -R fpuller "$T/r" "$T/s"
   release "$TB" --no-marker; puller
@@ -454,6 +456,240 @@ PY
     puller; assert_rc 10 "tag '$(printf '%s' "$t" | tr '\n' '~')'"
   done
   assert_untouched; assert_absent "$T/r/pwned"; assert_absent "$T/pwned"; assert_absent "$T/etc"
+}
+
+# ---- the second review round -------------------------------------------------------------------------------
+
+test_garbage_block_hiding_a_symlink_is_rejected_by_the_listing() {
+  # Python's tarfile stops silently at the garbage block and lists a clean prefix; GNU tar keeps scanning
+  prime || return
+  release "$TB" --evil gap-symlink; puller
+  assert_rc 10; assert_untouched; assert_alert_mentions "archive refused"; assert_alert_mentions "after the last member"
+  assert_absent "$T/r/releases/.incoming-$TB"
+}
+
+test_archive_that_tar_cannot_extract_is_rejected() {
+  # the listing is clean (a file ./coll, then ./coll/b) but GNU tar exits 2
+  prime || return
+  release "$TB" --evil collision; puller
+  assert_rc 10; assert_untouched
+}
+
+test_pax_sparse_member_is_rejected() {
+  prime || return
+  release "$TB" --evil pax-sparse; puller
+  assert_rc 10; assert_untouched; assert_alert_mentions "pax or sparse"
+}
+
+test_pax_after_pax_is_rejected() {
+  prime || return
+  release "$TB" --evil pax-pax; puller
+  assert_rc 10; assert_untouched; assert_alert_mentions "pax or sparse"
+}
+
+test_global_pax_path_is_rejected() {
+  prime || return
+  release "$TB" --evil pax-global-path; puller
+  assert_rc 10; assert_untouched
+}
+
+test_names_outside_the_allow_list_are_rejected() {
+  prime || return
+  release "$TB" --evil space; puller; assert_rc 10 "a space in a name"; assert_untouched; assert_alert_mentions "characters outside"
+  release "$TC" --evil unicode; puller; assert_rc 10 "a non-ASCII name"; assert_untouched
+}
+
+test_dotfiles_and_dash_names_are_rejected() {
+  prime || return
+  release "$TB" --evil dotfile; puller; assert_rc 10 "a dotfile"; assert_untouched; assert_alert_mentions "dot or dash"
+  release "$TC" --evil dashname; puller; assert_rc 10 "a name starting with -"; assert_untouched
+}
+
+test_unlisted_file_under_static_is_refused() {
+  prime || return
+  release "$TB" --extra-file static/js/extra.js; puller
+  assert_rc 11; assert_untouched; assert_alert_mentions "not in asset-manifest"
+}
+
+test_unlisted_top_level_file_is_allowed() {
+  prime || return
+  release "$TB" --extra-file robots.txt; puller
+  assert_rc 0; assert_current "$TB"
+}
+
+test_service_worker_is_refused() {
+  prime || return
+  release "$TB" --extra-file service-worker.js; puller
+  assert_rc 11; assert_untouched; assert_alert_mentions "service worker"
+}
+
+test_file_over_the_per_file_cap_is_refused() {
+  prime || return
+  release "$TB" --big-unpacked 60; puller
+  assert_rc 11; assert_untouched; assert_alert_mentions "50 MB"
+}
+
+test_script_from_another_origin_is_refused() {
+  prime || return
+  release "$TB" --external-script https://cdn.example.invalid/x.js; puller
+  assert_rc 11; assert_untouched; assert_alert_mentions "another origin"
+  release "$TC" --external-script //cdn.example.invalid/x.js; puller
+  assert_rc 11 "protocol-relative"; assert_untouched
+}
+
+test_manifest_entry_that_is_a_directory_is_refused() {
+  prime || return
+  release "$TB" --manifest-dir-entry; puller
+  assert_rc 11; assert_untouched
+}
+
+test_unreadable_directory_in_the_archive_is_made_readable() {
+  prime || return
+  release "$TB" --locked-dir; puller
+  assert_rc 0; assert_current "$TB"
+  assert_eq "$(stat -c %a "$T/r/releases/$TB/static/locked")" 555 "mode of the formerly locked directory"
+  setpriv --reuid=nobody --regid=nogroup --clear-groups cat "$T/r/current/static/locked/asset.js" >/dev/null 2>&1 || fail "another user cannot read the formerly locked file"
+}
+
+test_api_host_is_required() {
+  prime || return
+  release "$TB"; PEXTRA=(FRONTEND_API_HOST=); puller
+  assert_rc 1; assert_contains "FRONTEND_API_HOST"; assert_untouched; assert_absent "$T/s/skip-$TB"
+  puller pull --dry-run; assert_rc 0 "a dry run may omit it"
+  PEXTRA=(FRONTEND_API_HOST= FRONTEND_ALLOW_NO_API_HOST=1); puller; assert_rc 0 "explicit test-mode opt-out"; assert_current "$TB"
+}
+
+test_api_host_must_end_at_a_delimiter() {
+  prime || return
+  release "$TB" --api-host api.example.invalid.evil.example; puller
+  assert_rc 11; assert_untouched; assert_alert_mentions "API origin"
+}
+
+test_current_that_is_not_a_release_link_is_refused() {
+  prime || return
+  release "$TB"
+  rm "$T/r/current"; ln -s "$T/r/releases/$TA" "$T/r/current"; chown -h fpuller "$T/r/current"   # an absolute target
+  puller; assert_rc 17 "absolute symlink"; assert_eq "$(outbox_reasons)" "older-tag " "alerts"; assert_eq "$(release_dirs)" "$TA " "directories"
+  rm "$T/r/current"; mkdir "$T/r/current"; chown fpuller "$T/r/current"
+  puller; assert_rc 17 "a plain directory"; assert_eq "$(release_dirs)" "$TA " "directories"
+}
+
+test_placeholder_allowed_signers_is_a_setup_error() {
+  prime || return
+  release "$TB"; printf '# frontend release public key: copied from shoonya-tp-studio ops/release/allowed_signers (3.0-7b)\n' > "$T/allowed"
+  puller
+  assert_rc 1; assert_contains "allowed-signers"; assert_untouched; assert_absent "$T/s/skip-$TB"; assert_eq "$(outbox_count)" 0 "alerts"
+}
+
+test_missing_tool_is_a_setup_error() {
+  prime || return
+  release "$TB"
+  mkdir "$T/bin"; local f
+  for f in /usr/bin/*; do [ "${f##*/}" = ssh-keygen ] || ln -s "$f" "$T/bin/${f##*/}"; done
+  PEXTRA=(FRONTEND_TEST_PATH="$T/bin"); puller
+  assert_rc 1; assert_contains "ssh-keygen"; assert_untouched; assert_absent "$T/s/skip-$TB"
+}
+
+test_download_blips_do_not_count_toward_the_checksum_limit() {
+  prime || return
+  PEXTRA=(FRONTEND_MAX_FAILURES=2)
+  release "$TB" --truncate
+  puller; assert_rc 15; puller; assert_rc 15; puller; assert_rc 15
+  release "$TB" --tamper
+  puller; assert_rc 15 "first checksum mismatch"; assert_eq "$(outbox_count)" 0 "alerts"; assert_absent "$T/s/skip-$TB"
+  puller; assert_rc 10 "second checksum mismatch reaches the limit"
+}
+
+test_state_files_are_private() {
+  prime || return
+  release "$TB" --key "$KEYS/k2"; puller; assert_rc 10
+  assert_eq "$(stat -c %a "$T/s/outbox")" 700 "outbox mode"
+  assert_eq "$(stat -c %a "$T/s/puller.lock")" 600 "lock mode"
+  assert_eq "$(stat -c %a "$T/s/history")" 600 "history mode"
+  assert_eq "$(stat -c %a "$T/s/skip-$TB")" 600 "skip marker mode"
+  assert_eq "$(find "$T/s/outbox" -name '*.msg' -perm /077 | wc -l | tr -d ' ')" 0 "outbox files readable by others"
+}
+
+test_leftover_read_only_release_directory_is_replaced() {
+  prime || return
+  mkdir -p "$T/r/releases/$TB/static" && : > "$T/r/releases/$TB/static/old.js"
+  chmod 444 "$T/r/releases/$TB/static/old.js"; chmod 555 "$T/r/releases/$TB/static" "$T/r/releases/$TB"; chown -R fpuller "$T/r/releases/$TB"
+  release "$TB"; puller
+  assert_rc 0; assert_current "$TB"; assert_absent "$T/r/releases/$TB/static/old.js"
+}
+
+test_swap_keeps_current_resolvable() {
+  # a reader hammers current/index.html while eight releases are switched in one after another
+  release frontend-20261201-1000-aaaaaa1; puller; assert_rc 0 "first deploy"
+  local stop="$T/stop" log="$T/reader.log" i
+  python3 -I -c '
+import os, sys, time
+path, stop, log = sys.argv[1:4]
+ok = bad = 0
+while not os.path.exists(stop):
+    try: os.stat(path); ok += 1
+    except OSError: bad += 1
+open(log, "w").write("%d %d\n" % (ok, bad))
+' "$T/r/current/index.html" "$stop" "$log" &
+  local reader=$!
+  for i in 2 3 4 5 6 7 8 9; do
+    release "frontend-2026120$i-1000-aaaaaa$i"; puller; assert_rc 0 "deploy $i"
+  done
+  : > "$stop"; wait "$reader"
+  read -r ok bad < "$log"
+  [ "${bad:-1}" = 0 ] || fail "current/index.html did not resolve $bad times during the swaps ($ok good reads)"
+  [ "${ok:-0}" -gt 1000 ] || fail "the reader made only ${ok:-0} reads"
+}
+
+test_url_under_the_prefix_with_another_tag_is_rejected() {
+  prime || return
+  release "$TB"; cp -R "$T/rel/download/$TB" "$T/rel/download/$TC"; chmod -R a+rX "$T/rel"
+  python3 -I - "$T/rel/latest.json" "$TB" "$TC" "$T/rel/download/" <<'PY'
+import json, sys
+p, tb, tc, prefix = sys.argv[1:5]
+j = json.load(open(p))
+for a in j["assets"]:
+    a["browser_download_url"] = "file://" + prefix + tc + "/" + a["name"]   # a real file, but another tag's directory
+json.dump(j, open(p, "w"))
+PY
+  puller
+  assert_rc 10; assert_untouched
+}
+
+test_test_hooks_are_ignored_without_test_mode() {
+  prime || return
+  release "$TB"
+  # without FRONTEND_TEST_MODE=1 the file:// API and prefix are ignored and the real GitHub URL is used; a dead proxy keeps it offline
+  PEXTRA=(FRONTEND_TEST_MODE= https_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9); puller
+  assert_rc 15; assert_untouched
+}
+
+test_tar_options_from_the_environment_are_ignored() {
+  prime || return
+  release "$TB"; PEXTRA=(TAR_OPTIONS=--exclude=index.html); puller
+  assert_rc 0; assert_current "$TB"; assert_exists "$T/r/releases/$TB/index.html"
+}
+
+test_path_is_fixed() {
+  prime || return
+  release "$TB"; mkdir "$T/evil"
+  printf '#!/bin/sh\ntouch "%s/pwned"\nexit 0\n' "$T" > "$T/evil/tar"; chmod 755 "$T/evil/tar"
+  PEXTRA=(PATH="$T/evil:$PATH"); puller
+  assert_rc 0; assert_current "$TB"; assert_absent "$T/pwned"
+}
+
+test_log_output_has_no_control_characters() {
+  prime || return
+  PEXTRA=(FRONTEND_PULLER_API="file://$T/rel/x$(printf '\033')[31my"); puller
+  assert_rc 15
+  case "$OUT" in *$'\033'*) fail "the output contains an ESC byte" ;; esac
+}
+
+test_a_failing_alert_still_skips_the_tag_and_keeps_the_exit_code() {
+  prime || return
+  release "$TB" --key "$KEYS/k2"
+  PEXTRA=(FRONTEND_NOW=garbage); puller
+  assert_rc 10; assert_exists "$T/s/skip-$TB"; assert_untouched
 }
 
 # ---- runner -----------------------------------------------------------------------------------------------

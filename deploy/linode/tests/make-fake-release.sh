@@ -29,8 +29,14 @@
 #   --json-size-archive <n>  size of the archive in latest.json
 #   --big-unpacked <MiB>     add a file of that many MiB of zeros (compresses to almost nothing)
 #   --many <n>               add n empty files
+#   --extra-file <relpath>   add a small file the manifest does not list
+#   --manifest-dir-entry     the manifest lists a directory as if it were a file
+#   --locked-dir             a listed file inside a directory of mode 000 (the puller must make it readable)
+#   --external-script <url>  index.html also loads a script from that URL
 #   --evil <kind>            append one hostile member: traversal, traversal-inner, absolute, noprefix, newline,
-#                            symlink, hardlink, device, fifo       (--traversal and --symlink-member are aliases)
+#                            symlink, hardlink, device, fifo, gap-symlink (a garbage block, then a symlink),
+#                            collision (file ./coll then ./coll/b), pax-sparse, pax-pax, pax-global-path, space,
+#                            unicode, dotfile, dashname       (--traversal and --symlink-member are aliases)
 set -euo pipefail
 
 usage() { sed -n '2,/^set -e/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' >&2; exit 2; }
@@ -40,7 +46,7 @@ mkdir -p "$dir"; dir=$(cd "$dir" && pwd)
 
 key=""; api_host="api.example.invalid"; marker=1; title=1; small_index=0; no_main_file=0; main_bytes=1100000; prerelease=false; draft=false; missing_sig=0
 tamper=0; truncate=0; chunks=2; chunk_prefix=lazy; sums_tag=""; edit_sums=0; extra_sums_line=0; corrupt_sig=0
-url_prefix=""; namespace="shoonya-frontend-release"; json_tag=""; json_size_archive=""; big_mb=0; many=0; evil=""
+url_prefix=""; namespace="shoonya-frontend-release"; json_tag=""; json_size_archive=""; big_mb=0; many=0; evil=""; extra_file=""; manifest_dir=0; locked_dir=0; external_script=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -68,6 +74,10 @@ while [ $# -gt 0 ]; do
     --json-size-archive) json_size_archive=$2; shift 2 ;;
     --big-unpacked) big_mb=$2; shift 2 ;;
     --many) many=$2; shift 2 ;;
+    --extra-file) extra_file=$2; shift 2 ;;
+    --manifest-dir-entry) manifest_dir=1; shift ;;
+    --locked-dir) locked_dir=1; shift ;;
+    --external-script) external_script=$2; shift 2 ;;
     --evil) evil=$2; shift 2 ;;
     --traversal) evil=traversal; shift ;;
     --symlink-member) evil=symlink; shift ;;
@@ -88,7 +98,9 @@ hash=$(printf '%s' "$tag" | sha256sum | cut -c1-8)
 {
   printf '<!doctype html><html lang="en"><head><meta charset="utf-8">'
   [ "$title" = 1 ] && printf '<title>Shoonya TP Studio</title>'
-  printf '<script defer="defer" src="/static/js/main.%s.js"></script></head><body>' "$hash"
+  printf '<script defer="defer" src="/static/js/main.%s.js"></script>' "$hash"
+  [ -z "$external_script" ] || printf '<script src="%s"></script>' "$external_script"
+  printf '</head><body>'
   if [ "$marker" = 1 ]; then printf '<div id="root" style="height: 100%%;"></div>'; else printf '<div id="app"></div>'; fi
   [ "$small_index" = 1 ] || printf '<!-- %s -->' "$(head -c 700 /dev/zero | tr '\0' 'x')"
   printf '</body></html>\n'
@@ -112,14 +124,22 @@ while [ "$i" -le "$chunks" ]; do
   manifest_files="$manifest_files, \"$name\": \"/static/js/$name\""
   i=$((i + 1))
 done
+[ "$manifest_dir" = 0 ] || manifest_files="$manifest_files, \"dirent\": \"/static/js\""
+if [ "$locked_dir" = 1 ]; then
+  mkdir -p "$build/static/locked"; printf '/* locked */\n' > "$build/static/locked/asset.js"
+  manifest_files="$manifest_files, \"locked.js\": \"/static/locked/asset.js\""
+fi
 printf '{"files": %s}, "entrypoints": ["static/js/main.%s.js"]}\n' "$manifest_files" "$hash" > "$build/asset-manifest.json"
 [ "$no_main_file" = 0 ] || rm "$build/static/js/main.$hash.js"
 
-[ "$big_mb" -gt 0 ] && truncate -s "${big_mb}M" "$build/static/js/big.bin"
+[ "$big_mb" -gt 0 ] && truncate -s "${big_mb}M" "$build/big.bin"
+if [ -n "$extra_file" ]; then mkdir -p "$build/$(dirname "$extra_file")"; printf 'extra\n' > "$build/$extra_file"; fi
 if [ "$many" -gt 0 ]; then
   mkdir -p "$build/static/many"
   (cd "$build/static/many" && seq 1 "$many" | sed 's/^/f/' | xargs touch)
 fi
+
+[ "$locked_dir" = 0 ] || chmod 000 "$build/static/locked"
 
 # pack exactly like the frontend's scripts/release/package.sh
 archive="$dl/$tag.tar.gz"
@@ -146,8 +166,44 @@ elif kind == 'symlink': special('./static/js/link', tarfile.SYMTYPE, '/etc/passw
 elif kind == 'hardlink': special('./static/js/hard', tarfile.LNKTYPE, './index.html')
 elif kind == 'device': special('./dev0', tarfile.CHRTYPE)
 elif kind == 'fifo': special('./pipe0', tarfile.FIFOTYPE)
+elif kind == 'space': reg('./with space.txt')
+elif kind == 'unicode': reg('./caf\u00e9.txt')
+elif kind == 'dotfile': reg('./.htaccess')
+elif kind == 'dashname': reg('./-rf')
+elif kind == 'collision': reg('./coll'); reg('./coll/b')
+elif kind in ('gap-symlink', 'pax-sparse', 'pax-pax', 'pax-global-path'): pass   # raw blocks, below
 else: sys.exit('unknown evil kind ' + kind)
 tf.close()
+
+# kinds written as raw 512-byte blocks after the last real member
+def hdr(name, size=0, typ=b'0', link=b''):
+    h = bytearray(512)
+    def put(off, b, ln): h[off:off + ln] = b[:ln].ljust(ln, b'\0')
+    put(0, name, 100); put(100, b'0000644\0', 8); put(108, b'0000000\0', 8); put(116, b'0000000\0', 8)
+    put(124, b'%011o\0' % size, 12); put(136, b'%011o\0' % 0, 12); put(148, b'        ', 8)
+    put(156, typ, 1); put(157, link, 100); put(257, b'ustar\0', 6); put(263, b'00', 2)
+    h[148:156] = b'%06o\0 ' % sum(h)
+    return bytes(h)
+def pad(b): return b + b'\0' * ((-len(b)) % 512)
+def rec(k, v):
+    body = b' %s=%s\n' % (k, v)
+    ln = len(body) + 1
+    while len(b'%d' % ln) + len(body) != ln: ln = len(b'%d' % ln) + len(body)
+    return b'%d' % ln + body
+def pax(recs, typ=b'x'):
+    data = b''.join(rec(k, v) for k, v in recs)
+    return hdr(b'./PaxHeader', len(data), typ) + pad(data)
+def reg_block(name, data=b'x'): return hdr(name, len(data)) + pad(data)
+extra = None
+if kind == 'gap-symlink': extra = b'\x01' * 512 + hdr(b'./static/leak', 0, b'2', b'/etc/hostname')
+elif kind == 'pax-sparse':
+    extra = pax([(b'GNU.sparse.numblocks', b'1'), (b'GNU.sparse.offset', b'8999999000'), (b'GNU.sparse.numbytes', b'5')]) + reg_block(b'./sp00n', b'hello')
+elif kind == 'pax-pax': extra = pax([(b'comment', b'one')]) + pax([(b'comment', b'two')]) + reg_block(b'./second')
+elif kind == 'pax-global-path': extra = pax([(b'path', b'./replaced-by-global')], b'g') + reg_block(b'./third')
+if extra is not None:
+    data = open(path, 'rb').read().rstrip(b'\0')
+    data += b'\0' * ((-len(data)) % 512)
+    open(path, 'wb').write(data + extra + b'\0' * 1024)
 PY
   gzip -n -9 -c "$work/a.tar" > "$archive"
 fi
