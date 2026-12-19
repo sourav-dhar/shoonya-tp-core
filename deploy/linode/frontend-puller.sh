@@ -415,10 +415,11 @@ verify_release() {
   grep -qxF -- "$tag" "$STATE/history" 2>/dev/null || { WHY="not a release this puller deployed (it is not in the history)"; return 1; }   # mut:rb-history
   odd=$(find "$dir" -mindepth 1 \( -type l -o ! \( -type f -o -type d \) \) -print -quit)
   [ -z "$odd" ] || { WHY="an entry is not a plain file or directory"; return 1; }   # mut:rb-links
+  # (the pre-puller build is accepted without a digest only with the explicit flag, or once the install records its digest)
   if [ -f "$STATE/digest-$tag" ]; then
     want=$(head -c 64 "$STATE/digest-$tag"); got=$(tree_digest "$dir")
     [ "$want" = "$got" ] || { WHY="its files have changed since it was deployed"; return 1; }   # mut:rb-digest
-  elif [ "$tag" != "$ZERO_TAG" ] || [ "$ALLOW_PREPULLER" != 1 ]; then   # the pre-puller build only with the explicit flag (or once the install records its digest)
+  elif [ "$tag" != "$ZERO_TAG" ] || [ "$ALLOW_PREPULLER" != 1 ]; then   # mut:prepuller-flag
     WHY="there is no recorded digest for it"; return 1   # mut:rb-digest-required
   fi
   got=$(python3 -I -c "$PY_SMOKE" "$dir" "$API_HOST" "$STATE/carried-$tag" 2>&1 >/dev/null) || { WHY="smoke check failed: $(printf '%s' "$got" | head -c 200)"; return 1; }   # mut:rb-smoke

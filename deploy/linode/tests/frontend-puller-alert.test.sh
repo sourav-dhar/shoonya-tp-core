@@ -185,7 +185,8 @@ test_parking_does_not_follow_a_symlinked_failed_directory() {
 
 test_at_most_ten_per_run() {
   local i
-  for i in $(seq 10 21); do put "20261219T0000${i}Z-crashed.msg" "b'-\\nx\\n'"; done
+  local rs=(crashed disk-low older-tag)
+  for i in $(seq 10 21); do put "20261219T0000${i}Z-${rs[$((i % 3))]}.msg" "b'-\\nx\\n'"; done
   helper
   assert_rc 0; assert_eq "$(sent_count)" 10 "mails in one run"
   assert_eq "$(find "$T/s/outbox" -name '*.msg' | wc -l | tr -d ' ')" 2 "files left for the next run"
@@ -194,7 +195,7 @@ test_at_most_ten_per_run() {
 
 test_oldest_files_are_sent_first() {
   local n
-  for n in 07 02 09 04 01 08 03 06 05; do put "20261219T0000${n}Z-crashed.msg" "b'-\\nn$n\\n'"; done
+  for n in 07 02 09 04 01 08 03 06 05; do put "20261219T0000${n}Z-$([ $((10#$n % 2)) = 0 ] && echo crashed || echo disk-low).msg" "b'-\\nn$n\\n'"; done
   helper
   assert_eq "$(sed -n 's/^B|> //p' "$SENT" | head -n 9 | tr '\n' ' ')" "n01 n02 n03 n04 n05 n06 n07 n08 n09 " "order of the mails"
 }
@@ -301,7 +302,9 @@ test_bad_arguments_are_usage_errors() {
 
 test_a_lock_held_by_the_puller_user_does_not_silence_the_helper() {
   put "$N1" "b'$TAGX\\nx\\n'"
-  as_user flock -x "$ALERT_SCRIPT" sleep 8 & local holder=$!   # the puller's user can read the script, so it can lock it
+  mkfifo "$T/hold"; chmod 666 "$T/hold"
+  # the puller's user can read the script, so it can lock it
+  as_user bash -c 'exec 9<"$1"; flock -x 9 && read -r -t 30 _ <>"$2"' _ "$ALERT_SCRIPT" "$T/hold" & local holder=$!
   sleep 1
   helper
   assert_rc 0; assert_eq "$(sent_count)" 1 "mails while the puller's user holds a lock on the script"
@@ -310,7 +313,8 @@ test_a_lock_held_by_the_puller_user_does_not_silence_the_helper() {
 
 test_a_busy_root_lock_is_logged_and_counted() {
   put "$N1" "b'$TAGX\\nx\\n'"
-  mkdir -p "$T/state"; flock -x "$T/lock" sleep 8 & local holder=$!
+  mkdir -p "$T/state"; mkfifo "$T/hold"
+  bash -c 'exec 9>"$1"; flock -x 9 && read -r -t 30 _ <>"$2"' _ "$T/lock" "$T/hold" & local holder=$!
   sleep 1
   FRONTEND_ALERT_DAY=20261219 helper
   assert_rc 0; assert_eq "$(sent_count)" 0 "mails"; assert_exists "$T/s/outbox/$N1"

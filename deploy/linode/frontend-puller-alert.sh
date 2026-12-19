@@ -86,7 +86,7 @@ fi
 # the lock: a root-only file, never the script (anyone who can read the script could hold a lock on it)
 if [ -L "$LOCK" ]; then log "the lock path is a link"; exit 0; fi
 ( umask 077; : >> "$LOCK" ) 2>/dev/null
-exec 8<"$LOCK" || exit 0
+exec 8<"$LOCK" || exit 0   # mut:al-lock-file
 if ! flock -n 8; then   # mut:al-flock
   n=$(head -c 6 "$STATE_DIR/lock-busy-$DAY" 2>/dev/null); [[ $n =~ ^[0-9]+$ ]] || n=0
   printf '%s\n' "$((n + 1))" > "$STATE_DIR/lock-busy-$DAY"
@@ -130,7 +130,7 @@ def do_list():
                 st = os.stat(e.name, dir_fd=fd, follow_symlinks=False)
             except OSError:
                 continue
-            (regular if stat.S_ISREG(st.st_mode) else other).append(e.name)
+            (regular if stat.S_ISREG(st.st_mode) else other).append(e.name)   # mut:al-classify
     for n in sorted(regular)[:200]:
         print('R ' + n)
     for n in sorted(other)[:200]:
@@ -280,7 +280,7 @@ while IFS= read -r line; do
     "B "*)
       name=${line#B }
       [[ $name =~ ^[0-9]{8}T[0-9]{6}Z-[a-z-]+\.msg$ ]] || continue
-      if run_as discard "$OUTBOX" "$name" >/dev/null 2>&1; then log "moved $name out of the outbox (it is not a plain file)"; else log "could not move $name out of the outbox"; fi
+      if run_as discard "$OUTBOX" "$name" >/dev/null 2>&1; then log "moved $name out of the outbox (it is not a plain file)"; else log "could not move $name out of the outbox"; fi   # mut:al-discard
       continue ;;
     "R "*) name=${line#R } ;;
     *) continue ;;
@@ -302,7 +302,7 @@ while IFS= read -r line; do
   if [ "$(counter failed)" -ge "$FAIL_CAP" ]; then log "too many failed mail attempts today: not sending any more"; stop_sending=1; continue; fi   # mut:al-fail-cap
   if ! out=$(run_as read "$OUTBOX" "$name" 2>/dev/null); then
     log "cannot read $name (not a plain file, or not readable by the puller's user)"
-    run_as discard "$OUTBOX" "$name" >/dev/null 2>&1 || true
+    run_as discard "$OUTBOX" "$name" >/dev/null 2>&1 || true   # mut:al-discard-unreadable
     continue
   fi
   fp=${out%%$'\n'*}; body=${out#*$'\n'}
@@ -321,7 +321,7 @@ done <<<"$listing"
 
 # one summary a day when files were deleted for the limits (it counts as a mail but is not itself limited)
 n=$(counter suppressed)
-if [ "$n" -gt 0 ] && [ "$(counter summary)" = 0 ]; then
+if [ "$n" -gt 0 ] && [ "$(counter summary)" = 0 ]; then   # mut:al-summary
   if send_mail "Shoonya frontend alerts suppressed" "Shoonya frontend puller alert
 Reason: alerts-suppressed
 $n alert files were discarded today: the daily limit of $TOTAL_CAP mails ($REASON_CAP per reason) was reached.

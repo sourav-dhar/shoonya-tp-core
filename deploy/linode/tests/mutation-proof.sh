@@ -145,6 +145,16 @@ run_mut curl-resolve     post_swap_builtin_check_asks_only_the_local_web_server 
 run_mut curl-no-redirect post_swap_builtin_check_asks_only_the_local_web_server 's/--max-redirs 0 /--max-redirs 5 -L /'
 run_mut curl-no-q        post_swap_builtin_check_rejects_an_untrusted_certificate 's/curl -q -sS --noproxy/curl -sS --noproxy/'
 
+run_mut app-host-required  a_pull_without_an_app_host_is_refused_unless_the_check_is_switched_off '/# mut:app-host-required$/s/if .*; then/if false; then/'
+mut_sh pending-write     a_puller_killed_after_the_switch_is_caught_by_the_next_run
+mut_sh pending-resolve   a_puller_killed_after_the_switch_is_caught_by_the_next_run,a_killed_puller_whose_release_fails_the_check_is_rolled_back_by_the_next_run
+mut_sh tmp-clean         leftover_outbox_temp_files_are_cleaned
+run_mut alert-claim      alert_never_overwrites_an_existing_file 's/if ln -- "\$tmp" "\$name" 2>\/dev\/null; then break; fi/if mv -T "$tmp" "$name" 2>\/dev\/null; then break; fi/'
+run_mut digest-dirs      rollback_refuses_when_the_modes_or_the_directories_of_a_release_changed '/# mut:digest-modes$/s/find \. -type d -printf .d %m %p\\n.; //'
+run_mut digest-file-modes rollback_refuses_when_the_modes_or_the_directories_of_a_release_changed '/# mut:digest-modes$/s/find \. -type f -printf .f %m %p\\n.; //'
+run_mut prepuller-flag   the_pre_puller_exemption_needs_an_explicit_flag_and_a_recorded_digest_removes_it '/# mut:prepuller-flag$/s/ || \[ "\$ALLOW_PREPULLER" != 1 \]//'
+run_mut have-target      empty_tag_arguments_are_usage_errors '/# mut:target-tag$/s/\[ "\$HAVE_TARGET" = 1 \]/[ -n "$TARGET" ]/'
+
 # The archive checks overlap on purpose (defence in depth). For an archive that every layer is meant to stop, prove
 # (a) with all the layers switched off the archive gets in (the cases fail), and (b) with exactly one layer left on,
 # that layer alone stops it (the cases stay green).
@@ -170,12 +180,10 @@ mut_sh carry-no-overwrite carry_forward_never_overwrites_the_new_build
 
 # ---- the alert helper ----
 use_alert
-mut_sh al-flock          two_runs_at_once_send_once
-mut_sh al-user-not-root  the_user_must_not_be_root
+run_mut al-flock         two_runs_at_once_send_once,a_busy_root_lock_is_logged_and_counted '/# mut:al-flock$/s/if ! flock -n 8; then/if false; then/'
+run_mut al-lock-file     a_lock_held_by_the_puller_user_does_not_silence_the_helper '/# mut:al-lock-file$/s/exec 8<"\$LOCK"/exec 8<"$0"/'
 run_mut al-dir-nofollow  a_symlinked_outbox_is_refused '/# mut:al-dir-nofollow$/s/ | os.O_NOFOLLOW//'
-run_mut al-file-nofollow symlink_to_a_protected_file_is_not_read '/# mut:al-file-nofollow$/s/ | os.O_NOFOLLOW//'
-run_mut al-regular       fifos_and_directories_do_not_hang_or_send '/# mut:al-regular$/s/if not stat.S_ISREG(st.st_mode):/if False:/'
-run_mut al-drop-user     a_root_only_file_in_the_outbox_is_not_read '/# mut:al-drop-user$/s/setpriv --reuid="\$PUSER" --regid="\$PUSER" --clear-groups --no-new-privs //'
+run_mut al-drop-user     a_root_only_file_in_the_outbox_is_not_read '/# mut:al-drop-user$/s/setpriv --reuid="\$puid" --regid="\$pgid" --clear-groups --inh-caps=-all --bounding-set=-all --no-new-privs //'
 run_mut al-clean         body_is_truncated_and_sanitised,hostile_fields_cannot_inject_headers_or_commands '/# mut:al-clean$/s/.*/TABLE = bytes(range(256))/'
 run_mut al-truncate      body_is_truncated_and_sanitised '/# mut:al-truncate$/s/= len(data) > MAXREAD/= False/'
 # the 4 KB cap is applied twice (the read loop stops at 4 KB + 1 byte, the slice cuts to 4 KB): all off must fail, each alone must hold
@@ -188,11 +196,38 @@ run_mut al-tag           hostile_fields_cannot_inject_headers_or_commands '/# mu
 run_mut al-wrap          hostile_fields_cannot_inject_headers_or_commands '/# mut:al-wrap$/s/seg, line = line\[:WRAP\], line\[WRAP:\]/seg, line = line, ""/'
 run_mut al-maxlines      at_most_eighty_quoted_lines '/# mut:al-maxlines$/s/if shown >= MAXLINES:/if False:/'
 run_mut al-fingerprint   a_file_changed_after_it_was_read_is_not_deleted '/# mut:al-fingerprint$/s/if fingerprint(st) != fp:/if False:/'
-run_mut al-park-age      failed_send_keeps_the_file_then_parks_it_after_a_day '/# mut:al-park-age$/s/if time.time() - st.st_mtime < 24 \* 3600:/if False:/'
+run_mut al-park-age      failed_send_keeps_the_file_then_parks_it_after_a_day '/# mut:al-park-age$/s/if now - min(st.st_mtime, now) < 24 \* 3600:/if False:/'
 run_mut al-failed-nofollow parking_does_not_follow_a_symlinked_failed_directory '/# mut:al-failed-nofollow$/s/ | os.O_NOFOLLOW//'
-run_mut al-send-args     sends_and_deletes,hostile_fields_cannot_inject_headers_or_commands '/# mut:al-send$/s/"\$SEND" "\$subject"/"$SEND" $subject/'
+run_mut al-send-args     sends_and_deletes,hostile_fields_cannot_inject_headers_or_commands '/# mut:al-send$/s/"\$SEND" "\$1"/"$SEND" $1/'
 run_mut al-max           at_most_ten_per_run 's/^MAX_PER_RUN=10 /MAX_PER_RUN=1000 /'
-run_mut al-sort          oldest_files_are_sent_first '/# mut:al-name$/s/sorted(/list(/'
+run_mut al-sort          oldest_files_are_sent_first 's/for n in sorted(regular)\[:200\]:/for n in list(regular)[:200]:/'
+# ---- the alert helper, review round ----
+run_mut al-state-dir     a_counter_directory_the_puller_can_write_is_refused '/# mut:al-state-dir$/s/if \[ -L .*; then/if false; then/'
+mut_if al-daily-cap      a_flood_is_capped_per_day_across_runs,a_flood_of_one_reason_is_capped_per_reason
+mut_sh al-fail-cap       failed_mail_attempts_are_bounded_per_day
+mut_py al-drop           a_flood_of_one_reason_is_capped_per_reason
+mut_if al-summary        a_flood_of_one_reason_is_capped_per_reason,the_summary_says_how_many_were_suppressed
+mut_sh al-discard        planted_entries_cannot_occupy_the_run_window
+mut_sh al-discard-unreadable planted_entries_cannot_occupy_the_run_window
+run_mut al-numeric-ids   the_user_may_have_a_group_of_another_name '/# mut:al-drop-user$/s/--regid="\$pgid"/--regid="$PUSER"/'
+# plain files are classified before they are opened (the read refuses links and FIFOs too, but a planted entry must not use up the window)
+run_mut al-classify      the_scan_is_bounded_and_a_real_file_behind_many_planted_names_is_found '/# mut:al-classify$/s/stat.S_ISREG(st.st_mode)/True/'
+# root as the "puller's user" is refused twice (the id check, and a root without capabilities cannot read a 0700 directory)
+OFF_ROOT_CHECK=(-e '/# mut:al-user-not-root$/s/.*/:/')
+OFF_CAPS=(-e '/# mut:al-drop-user$/s/ --inh-caps=-all --bounding-set=-all//')
+run_mut al-user-root-all-layers-off the_user_must_not_be_root "${OFF_ROOT_CHECK[@]}" "${OFF_CAPS[@]}"
+run_ctl al-user-root-only-check     the_user_must_not_be_root "${OFF_CAPS[@]}"
+run_ctl al-user-root-only-caps      the_user_must_not_be_root "${OFF_ROOT_CHECK[@]}"
+# a link or FIFO is never read: it is classified in the listing and refused again by the reader (O_NOFOLLOW, plain-file check)
+OFF_CLASSIFY=(-e '/# mut:al-classify$/s/stat.S_ISREG(st.st_mode)/True/')
+OFF_FNF=(-e '/# mut:al-file-nofollow$/s/ | os.O_NOFOLLOW//')
+OFF_REG=(-e '/# mut:al-regular$/s/if not stat.S_ISREG(st.st_mode):/if False:/')
+run_mut al-link-all-layers-off symlink_to_a_protected_file_is_not_read "${OFF_CLASSIFY[@]}" "${OFF_FNF[@]}"
+run_ctl al-link-only-classify  symlink_to_a_protected_file_is_not_read "${OFF_FNF[@]}"
+run_ctl al-link-only-reader    symlink_to_a_protected_file_is_not_read "${OFF_CLASSIFY[@]}"
+run_mut al-fifo-all-layers-off fifos_and_directories_do_not_hang_or_send "${OFF_CLASSIFY[@]}" "${OFF_REG[@]}"
+run_ctl al-fifo-only-classify  fifos_and_directories_do_not_hang_or_send "${OFF_REG[@]}"
+run_ctl al-fifo-only-reader    fifos_and_directories_do_not_hang_or_send "${OFF_CLASSIFY[@]}"
 # the file name is checked three times (listing, the bash re-check, the reader); all off must fail, each alone must hold
 OFF_NAME_PY=(-e 's|^NAME = re.compile(.*$|NAME = re.compile(r"(.*)-(.*)\\.msg")|')
 OFF_NAME_BASH=(-e '/# mut:al-name-bash$/s/.*/  [[ $name =~ ^.*-(.*)\\.msg$ ]] || continue/')
