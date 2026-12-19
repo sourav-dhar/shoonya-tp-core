@@ -215,7 +215,7 @@ def expected_texts(schema):
     result = []
     for field in schema.fields:
         if field.type == "metadata":
-            result.append(("Header", "value", field.title + ": $f_" + field.name))
+            result.append(("Header", "value", field.title + " - $f_" + field.name))
         else:
             result.append(("Header", "value", field.title))
         if field.description:
@@ -230,7 +230,7 @@ def expected_texts(schema):
             current = active(q.options)
             result += [("Choice", "value", o.label) for o in current]
             result += [
-                ("Header", "value", o.label + ": " + o.description)
+                ("Header", "value", o.label + " - " + o.description)
                 for o in current
                 if o.description
             ]
@@ -248,7 +248,7 @@ def expected_texts(schema):
         elif q.type == "number":
             result += [("Number",) + message[0][1:]] if message else []
         elif q.type == "text":
-            if q.prefill_field is None and q.placeholder:
+            if q.placeholder:
                 result.append(("TextArea", "placeholder", q.placeholder))
             result += [("TextArea",) + message[0][1:]] if message else []
         elif q.type == "span_labels":

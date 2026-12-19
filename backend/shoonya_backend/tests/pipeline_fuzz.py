@@ -28,7 +28,30 @@ _CHAKMA = _assigned(chr(c) for c in range(0x11103, 0x11135))
 _LATIN = list("abcdefghijklmnopqrstuvwxyz ABCDEFGH 0123456789")
 _EMOJI = ["\U0001f600", "\U0001f44d\U0001f3fd", "\u2764\ufe0f"]
 _JOINERS = ["\u200d", "\u200c"]
-_POOLS = [_LATIN, _LATIN, _BENGALI, _CHAKMA, _SPECIAL, _EMOJI]
+#: words the label-config policy looks for; each is fine alone, but a generator that joins two owner strings (or an
+#: owner string and its own punctuation) can make them meet: ``data`` + ``: `` + ``text/html``
+HOSTILE_WORDS = [
+    "javascript",
+    "JavaScript",
+    "vbscript",
+    "data",
+    "text/html",
+    "url",
+    "import",
+    "expression",
+    "Data",
+    "DATA",
+]
+_POOLS = [
+    _LATIN,
+    _LATIN,
+    _BENGALI,
+    _CHAKMA,
+    _SPECIAL,
+    _EMOJI,
+    HOSTILE_WORDS,
+    HOSTILE_WORDS,
+]
 
 HOTKEYS = list("abcdefghijklmnopqrstvwxyz0123456789")
 COLOURS = ["green", "red", "amber", "blue", "purple", "teal", "grey"]
@@ -68,7 +91,9 @@ def random_text(rng, max_len, multiline=False, hostile_rate=0.003):
     roll = rng.random()
     if roll < hostile_rate:
         return rng.choice(sorted(HOSTILE.values()))
-    if roll < 0.25:
+    if roll < 0.12:
+        value = rng.choice(HOSTILE_WORDS)
+    elif roll < 0.25:
         value = rng.choice(sorted(ALLOWED.values()))
     else:
         pieces = []

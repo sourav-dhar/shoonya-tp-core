@@ -45,6 +45,31 @@ SPEC_PRESET_IDS = [
 PRESETS_DIR = Path(presets.__file__).resolve().parent / "presets"
 
 
+def golden_update_requested():
+    """``UPDATE_GOLDEN=1`` rewrites the golden files; never on CI, where a rewrite would hide a change."""
+    requested = os.environ.get("UPDATE_GOLDEN") == "1"
+    if requested and os.environ.get("CI"):
+        raise AssertionError(
+            "UPDATE_GOLDEN is set on CI: golden files are never rewritten there"
+        )
+    return requested
+
+
+class GoldenGuardTests(SimpleTestCase):
+    def test_the_golden_files_are_never_rewritten_on_ci(self):
+        from unittest import mock
+
+        with mock.patch.dict(os.environ, {"UPDATE_GOLDEN": "1", "CI": "true"}):
+            with self.assertRaises(AssertionError):
+                golden_update_requested()
+        with mock.patch.dict(os.environ, {"UPDATE_GOLDEN": "1"}):
+            os.environ.pop("CI", None)
+            self.assertTrue(golden_update_requested())
+        with mock.patch.dict(os.environ, {"CI": "true"}):
+            os.environ.pop("UPDATE_GOLDEN", None)
+            self.assertFalse(golden_update_requested())
+
+
 class PresetFileTests(SimpleTestCase):
     def test_presets_load_validate_and_have_unique_ids(self):
         ids = presets.preset_ids()
@@ -307,7 +332,7 @@ class PresetGenerationTests(SimpleTestCase):
                     self.assertEqual(info["labels"], [o.code for o in q.options])
 
     def test_golden_xml_per_preset(self):
-        update = os.environ.get("UPDATE_GOLDEN") == "1"
+        update = golden_update_requested()
         for preset_id in presets.preset_ids():
             xml = generate_label_config(presets.preset_schema(preset_id))
             path = GOLDEN_DIR / f"{preset_id}.xml"

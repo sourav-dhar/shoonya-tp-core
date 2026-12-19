@@ -122,7 +122,7 @@ class ExactShapeTests(SimpleTestCase):
   <View>
     <Header value="Document" size="4"/>
     <Text name="f_text" value="$f_text"/>
-    <Header value="Source address: $f_url" size="6"/>
+    <Header value="Source address - $f_url" size="6"/>
   </View>
   <View>
     <Header value="Keep this document?" size="4"/>
@@ -213,7 +213,7 @@ class ExactShapeTests(SimpleTestCase):
     <Text name="f_source" value="$f_source"/>
     <Header value="Translation" size="4"/>
     <Text name="f_translation" value="$f_translation"/>
-    <Header value="Target language: $f_target_language" size="6"/>
+    <Header value="Target language - $f_target_language" size="6"/>
   </View>
   <View>
     <Header value="Is the translation correct?" size="4"/>
@@ -364,7 +364,7 @@ class WhitelistTests(SimpleTestCase):
         for node in checks.parse(xml).iter():
             if marker in "".join(node.attrib.values()):
                 self.assertEqual(node.tag, "Header")
-                self.assertEqual(node.attrib["value"], f"Yes: {marker}")
+                self.assertEqual(node.attrib["value"], f"Yes - {marker}")
                 self.assertEqual(node.attrib["size"], "6")
 
 
@@ -566,7 +566,7 @@ class OwnerStringTests(SimpleTestCase):
             root = checks.parse(xml)
             headers = [h.attrib["value"] for h in root.iter("Header")]
             self.assertEqual(headers[0], text, name)
-            self.assertIn(text + ": $f_meta", headers, name)
+            self.assertIn(text + " - $f_meta", headers, name)
             choice = next(root.iter("Choice"))
             self.assertEqual(
                 (choice.attrib["value"], choice.attrib["alias"]), (text, "yes")
@@ -608,7 +608,7 @@ class OwnerStringTests(SimpleTestCase):
             root = checks.parse(xml)
             values = [h.attrib["value"] for h in root.iter("Header")]
             self.assertEqual(values.count(text), 2, name)  # field and question
-            self.assertIn("Yes: " + text, values, name)
+            self.assertIn("Yes - " + text, values, name)
             self.assertEqual(next(root.iter("Label")).attrib["hint"], text, name)
             # the line break survives writing and reading the XML again
             again = etree.tostring(root, encoding="unicode")
@@ -1066,7 +1066,7 @@ class QuestionShapeTests(SimpleTestCase):
                     "prefill_field": "text",
                     "rows": 6,
                     "required": True,
-                    "placeholder": "ignored while a value is shown",
+                    "placeholder": "shown if the box is emptied",
                 }
             ]
         )
@@ -1082,6 +1082,7 @@ class QuestionShapeTests(SimpleTestCase):
                 ("showSubmitButton", "true"),
                 ("maxSubmissions", "1"),
                 ("editable", "false"),
+                ("placeholder", "shown if the box is emptied"),
                 ("required", "true"),
                 ("requiredMessage", "Please answer: Fix"),
             ],
@@ -1228,7 +1229,7 @@ class QuestionShapeTests(SimpleTestCase):
         values = [h.attrib["value"] for h in find(gen(data), "Header")]
         self.assertEqual(
             values,
-            ["Doc", "The text", "Source: $f_url", "Where from", "Pick one"],
+            ["Doc", "The text", "Source - $f_url", "Where from", "Pick one"],
         )
 
     def test_question_description_and_option_legend_are_headers(self):
@@ -1250,7 +1251,7 @@ class QuestionShapeTests(SimpleTestCase):
                 ("Header", "Pick one", "4"),
                 ("Header", "Be careful", "6"),
                 ("Choices", None, None),
-                ("Header", "Yes: It is so", "6"),
+                ("Header", "Yes - It is so", "6"),
             ],
         )
 
