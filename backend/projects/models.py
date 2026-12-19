@@ -395,6 +395,10 @@ class ProjectSchemaVersionQuerySet(models.QuerySet):
     def delete(self):
         raise ValueError(ProjectSchemaVersion.IMMUTABLE_MESSAGE)
 
+    def bulk_create(self, *args, **kwargs):
+        # it would skip the checks of save() (valid schema, canonical form, hash): create rows with save() only
+        raise ValueError("Create a schema version with save(); bulk_create skips its checks.")
+
 
 class ProjectSchemaVersion(models.Model):
     """One immutable version of a custom project's annotation schema (design spec B.5).
