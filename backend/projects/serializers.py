@@ -1,5 +1,10 @@
 from rest_framework import serializers
 
+from .label_config_source import (
+    is_custom_project_type,
+    registry_template,
+    served_label_config,
+)
 from .models import *
 from users.serializers import (
     SLIM_PERSON_FIELDS,
@@ -92,6 +97,10 @@ class SafeLabelConfigMixin:
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
+        if is_custom_project_type(instance.project_type):
+            # the form of a custom project is generated from its schema version, whatever is stored on the project
+            data["label_config"] = served_label_config(instance)
+            return data
         config = data.get("label_config")
         if config:
             from .label_config_policy import is_acceptable
@@ -103,12 +112,7 @@ class SafeLabelConfigMixin:
 
 def registry_label_config(project_type):
     """The annotation screen of a project type, as shipped with the server (empty for types without one)."""
-    from .registry_helper import ProjectRegistry
-
-    registry = ProjectRegistry.get_instance()
-    return registry.project_types.get(project_type, {}).get(
-        "label_studio_jsx_payload", ""
-    )
+    return registry_template(project_type)
 
 
 class ProjectSerializer(
@@ -182,6 +186,19 @@ class ProjectSerializer(
                 check_filter_string(project_type, attrs["filter_string"])
             except LookupRefused as e:
                 raise serializers.ValidationError({"filter_string": str(e)})
+        # a project is a custom one from its creation (a schema is stored with it) and stays one: changing the
+        # type would give a fixed project a form nobody defined, or strand a schema
+        if self.instance is not None and attrs.get("project_type") is not None:
+            if attrs["project_type"] != self.instance.project_type and (
+                is_custom_project_type(attrs["project_type"])
+                or is_custom_project_type(self.instance.project_type)
+            ):
+                raise serializers.ValidationError(
+                    {
+                        "project_type": "The project type of a custom project cannot be changed, "
+                        "and no other project can become a custom one."
+                    }
+                )
         if self.instance is None:
             org = attrs.get("organization_id")
             workspace = attrs.get("workspace_id")
