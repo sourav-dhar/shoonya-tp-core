@@ -178,6 +178,9 @@ class SamplingTests(CustomProjectCase):
     def test_bad_sampling_is_refused_without_a_row(self):
         for mode in ("x", 5, "R", ["f"]):
             self.refused(sampling_mode=mode)
+        # an unknown mode is refused even when its parameters would suit another mode
+        self.refused(sampling_mode="x", sampling_parameters_json={"batch_size": 2})
+        self.refused(sampling_mode="x", sampling_parameters_json={"count": 1})
         for params in ("abc", [1], 7):
             self.refused(sampling_mode="f", sampling_parameters_json=params)
         for params in (
