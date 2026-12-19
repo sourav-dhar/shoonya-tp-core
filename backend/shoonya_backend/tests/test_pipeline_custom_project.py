@@ -601,6 +601,18 @@ class TaskDataTests(CustomProjectCase):
             ):
                 self.assertNotIn(word, text)
 
+    def test_a_batch_project_skips_records_that_already_have_a_task_in_a_batch_project(self):
+        batch = dict(
+            sampling_mode="b", sampling_parameters_json={"batch_size": 2, "batch_number": [1]}
+        )
+        first = self.made(self.create(self.manager, self.body(title="batch one", **batch)))
+        self.assertEqual(Task.objects.filter(project_id=first).count(), 2)
+        second = self.made(self.create(self.manager, self.body(title="batch two", **batch)))
+        # the same first two records are already tasked in a batch project: nothing new for the second
+        self.assertEqual(Task.objects.filter(project_id=second).count(), 0)
+        full = self.made(self.create(self.manager, self.body(title="full one")))
+        self.assertEqual(Task.objects.filter(project_id=full).count(), 3)
+
     def test_pulling_new_items_keeps_the_same_shape(self):
         project = self.made()
         extra = DocumentRecord.objects.create(
