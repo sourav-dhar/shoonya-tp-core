@@ -18,6 +18,7 @@ from tasks.models import *
 from tasks.models import Task
 from utils.monolingual.sentence_splitter import split_sentences
 from dataset.models import DatasetInstance
+from .label_config_source import CUSTOM_PROJECT_TYPE, served_label_config
 from .models import *
 from .registry_helper import ProjectRegistry
 from .utils import (
@@ -145,7 +146,41 @@ def create_automatic_annotations(tasks, automatic_annotation_creation_mode):
                         task.save()
 
 
+def create_custom_tasks(items, project):
+    """Tasks of a custom project (design spec B.6): ``{record_id, language, f_<name>}`` for the fields of the
+    project's active schema and nothing else, so no unused column, provenance or fingerprint of the record reaches
+    an annotator's browser. ``items`` are what ``filter_data_items`` returns (``id``, ``language``,
+    ``fields_json``, ``external_id``). No prediction, no automatic annotation: neither needs a user or a registry
+    entry here."""
+    from .annotation_schema.task_data import task_data_for
+    from .label_config_source import active_schema
+
+    schema = active_schema(project)
+    if schema is None:
+        raise ValueError("The custom project has no schema version.")
+    already_tasked = set()
+    if project.sampling_mode == BATCH:
+        # a record that already has a task in another batch project of this type is skipped, as for the fixed types
+        already_tasked = set(
+            Task.objects.filter(
+                input_data_id__in=[item["id"] for item in items],
+                project_id__project_type=project.project_type,
+                project_id__sampling_mode=BATCH,
+            ).values_list("input_data_id", flat=True)
+        )
+    tasks = []
+    for item in items:
+        if item["id"] in already_tasked:
+            continue
+        data = task_data_for(schema, item["fields_json"], item["language"], item["id"])
+        tasks.append(Task(data=data, project_id=project, input_data_id=item["id"]))
+    Task.objects.bulk_create(tasks)
+    return tasks
+
+
 def create_tasks_from_dataitems(items, project):
+    if project.project_type == CUSTOM_PROJECT_TYPE:
+        return create_custom_tasks(items, project)
     project_type = project.project_type
     registry_helper = ProjectRegistry.get_instance()
     input_dataset_info = registry_helper.get_input_dataset_and_fields(project_type)
@@ -417,7 +452,11 @@ def create_parameters_for_task_creation(
 
     # Set the labelstudio label config
     registry_helper = ProjectRegistry.get_instance()
-    label_config = registry_helper.get_label_studio_jsx_payload(project_type)
+    if project.project_type == CUSTOM_PROJECT_TYPE:
+        # generated from the project's schema version, never from the registry or a request
+        label_config = served_label_config(project)
+    else:
+        label_config = registry_helper.get_label_studio_jsx_payload(project_type)
 
     project.label_config = label_config
     project.save()

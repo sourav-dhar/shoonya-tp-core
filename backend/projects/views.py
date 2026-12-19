@@ -11,7 +11,7 @@ import math
 from django.core.files import File
 from django.db.models import Count, Q, F, Case, When
 from django.forms.models import model_to_dict
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 
 import notifications
 from shoonya_backend.pagination import CustomPagination
@@ -61,6 +61,7 @@ from tasks.models import *
 from tasks.models import Task
 from tasks.serializers import TaskSerializer
 from .models import *
+from .label_config_source import CUSTOM_PROJECT_TYPE, publish_schema_version
 from .registry_helper import ProjectRegistry
 from dataset import models as dataset_models
 
@@ -2278,6 +2279,10 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
             "automatic_annotation_creation_mode"
         )
 
+        if project_type == CUSTOM_PROJECT_TYPE:
+            # custom questions: its own rules, same permission checks as above (design spec B.6, B.13)
+            return self._create_custom_project(request, *args, **kwargs)
+
         if project_mode == Collection:
             # Create project object
             project_response = super().create(request, *args, **kwargs)
@@ -2355,6 +2360,111 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
             )
         # Return the project response
         return project_response
+
+    def _custom_project_input(self, request):
+        """The checked input of a custom project's creation: ``(parsed schema, preset id, dataset ids)``, or a 400
+        ``Response``. Nothing is created here (a schema that is wrong must leave no row behind)."""
+        from projects.annotation_schema import presets
+        from projects.annotation_schema.errors import SchemaError
+        from projects.annotation_schema.spec import parse_schema
+
+        def refuse(message, **extra):
+            return Response(
+                dict(message=message, **extra), status=status.HTTP_400_BAD_REQUEST
+            )
+
+        data = request.data
+        if data.get("project_mode") != "Annotation":
+            return refuse("A project with custom questions is an Annotation project.")
+        if data.get("automatic_annotation_creation_mode") is not None:
+            return refuse(
+                "Automatic annotations are not available for a project with custom questions."
+            )
+        preset_id = data.get("preset_id")
+        if preset_id is not None and (
+            type(preset_id) is not str or preset_id not in presets.preset_ids()
+        ):
+            return refuse("There is no preset with this id.")
+        schema = data.get("annotation_schema")
+        if schema is None:
+            if preset_id is None:
+                return refuse(
+                    "Send the questions as annotation_schema, or the id of a preset as preset_id."
+                )
+            schema = presets.preset_json(preset_id)
+        try:
+            parsed = parse_schema(schema)
+        except SchemaError as error:
+            return refuse(
+                "The questions are not valid.",
+                problems=[
+                    {"path": problem.path, "message": problem.message}
+                    for problem in error.problems
+                ],
+                more=error.more,
+            )
+        try:
+            check_filter_string(CUSTOM_PROJECT_TYPE, data.get("filter_string"))
+        except LookupRefused as e:
+            return refuse("Invalid filter_string: %s" % e)
+        sampling_parameters = data.get("sampling_parameters_json")
+        if isinstance(sampling_parameters, dict) and (
+            sampling_parameters.get("sampling_seed") is not None
+            and not valid_sampling_seed(sampling_parameters["sampling_seed"])
+        ):
+            return refuse(
+                "Invalid sampling_seed: use an integer from 0 to 2**63-1 or a text of at most 64 characters."
+            )
+        # the data: at least one dataset of the new record type, and only ones this person may use
+        wanted = data.get("dataset_id")
+        ids = [parse_plain_id(i) for i in wanted] if isinstance(wanted, list) else []
+        ids = [] if None in ids else ids
+        usable = set(dataset_ids_in_scope(request.user, ids)) if ids else set()
+        if (
+            not ids
+            or usable != set(ids)
+            or DatasetInstance.objects.filter(
+                pk__in=usable, dataset_type="DocumentRecord"
+            ).count()
+            != len(usable)
+        ):
+            return refuse(
+                "dataset_id: choose at least one dataset of the DocumentRecord type that is available to you."
+            )
+        return parsed, preset_id or "", ids
+
+    def _create_custom_project(self, request, *args, **kwargs):
+        """Create a project of type ``CustomAnnotation`` from ``annotation_schema`` (or a preset): the project, its
+        schema version 1 and the project's copy of the generated form are stored together or not at all, and the
+        tasks are queued only after the commit. The form is generated from the schema; ``label_config`` in the
+        request is never read (the serializer ignores it)."""
+        checked = self._custom_project_input(request)
+        if isinstance(checked, Response):
+            return checked
+        parsed, preset_id, dataset_ids = checked
+        data = request.data
+        with transaction.atomic():
+            response = super().create(request, *args, **kwargs)
+            project = Project.objects.get(pk=response.data["id"])
+            publish_schema_version(project, parsed, request.user, preset_id=preset_id)
+            if project.required_annotators_per_task > 1:
+                project.project_stage = REVIEW_STAGE
+                project.save(update_fields=["project_stage"])
+            response.data = self.get_serializer(project).data
+            task_arguments = dict(
+                project_type=CUSTOM_PROJECT_TYPE,
+                dataset_instance_ids=dataset_ids,
+                filter_string=data.get("filter_string"),
+                sampling_mode=data.get("sampling_mode"),
+                sampling_parameters=data.get("sampling_parameters_json"),
+                variable_parameters=data.get("variable_parameters"),
+                project_id=project.pk,
+                automatic_annotation_creation_mode=None,
+            )
+            transaction.on_commit(
+                lambda: create_parameters_for_task_creation.delay(**task_arguments)
+            )
+        return response
 
     @is_project_editor
     @project_is_archived
@@ -4234,9 +4344,29 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
                     status=status.HTTP_200_OK,
                 )
             else:
-                return Response(
-                    ProjectRegistry.get_instance().data, status=status.HTTP_200_OK
-                )
+                registry = ProjectRegistry.get_instance().data
+                if request.query_params.get("include_hidden") != "1":
+                    # the types the old project-creation page must not offer (custom questions have their own
+                    # builder), and the domains that leaves empty
+                    registry = {
+                        domain: dict(
+                            details,
+                            project_types={
+                                name: project_type
+                                for name, project_type in details[
+                                    "project_types"
+                                ].items()
+                                if not project_type.get("hidden_from_type_list")
+                            },
+                        )
+                        for domain, details in registry.items()
+                    }
+                    registry = {
+                        domain: details
+                        for domain, details in registry.items()
+                        if details["project_types"]
+                    }
+                return Response(registry, status=status.HTTP_200_OK)
         except Exception:
             print(Exception.args)
             return Response(
@@ -4454,6 +4584,15 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
         try:
             project = Project.objects.get(pk=pk)
             project_type = dict(PROJECT_TYPE_CHOICES)[project.project_type]
+            if project_type == CUSTOM_PROJECT_TYPE:
+                # the generic export writes label-studio-converter columns into the dataset; the answers of a
+                # custom project have their own export (design spec B.10, a later card)
+                return Response(
+                    {
+                        "message": "The answers of a project with custom questions are not exported to the dataset yet."
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
             # Read registry to get output dataset model, and output fields
             registry_helper = ProjectRegistry.get_instance()
