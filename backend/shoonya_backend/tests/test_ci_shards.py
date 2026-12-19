@@ -190,6 +190,110 @@ class RecordingTests(SimpleTestCase):
         self.assertFalse(result.wasSuccessful())
 
 
+class DefaultWeightTests(SimpleTestCase):
+    def test_one_default_weight_everywhere(self):
+        import argparse
+
+        parser = argparse.ArgumentParser()
+        ci_runner.ShardRunner.add_arguments(parser)
+        self.assertEqual(parser.get_default("shard_default_weight"), ci_runner.DEFAULT_WEIGHT)
+        self.assertEqual(ci_runner.ShardRunner().shard_default_weight, ci_runner.DEFAULT_WEIGHT)
+        header = (CI_DIR / "shard-weights.txt").read_text(encoding="utf-8")
+        self.assertIn("(%d s)" % ci_runner.DEFAULT_WEIGHT, header.split("shoonya_backend.tests.", 1)[0])
+
+
+class SkippedClassTests(SimpleTestCase):
+    """A class whose setUpClass raises SkipTest is skipped in the stock runner and the gate stays green; so it does here."""
+
+    def run_sample(self):
+        class Skipped(unittest.TestCase):
+            @classmethod
+            def setUpClass(cls):
+                raise unittest.SkipTest("no database feature")
+
+            def test_a(self):
+                pass
+
+            def test_b(self):
+                pass
+
+        class Other(unittest.TestCase):
+            def test_c(self):
+                pass
+
+        result_class = type("R", (ci_runner.RecordingMixin, unittest.TextTestResult), {})
+        suite = unittest.TestSuite(
+            [unittest.defaultTestLoader.loadTestsFromTestCase(Skipped), unittest.defaultTestLoader.loadTestsFromTestCase(Other)]
+        )
+        result = unittest.TextTestRunner(stream=io.StringIO(), resultclass=result_class).run(suite)
+        ids = sorted(t.id() for t in ci_runner.flatten(suite))
+        return result, ids
+
+    def test_the_skip_is_recorded_under_the_class_holder(self):
+        result, ids = self.run_sample()
+        self.assertTrue(result.wasSuccessful())
+        skips = {k: v for k, v in result.recorded.items() if k.startswith("setUpClass")}
+        self.assertEqual(list(skips.values()), ["skip"])
+        self.assertEqual(result.testsRun, 1)  # only test_c ran
+
+    def test_the_checker_accepts_a_skipped_class(self):
+        result, ids = self.run_sample()
+        data = report(0, 1, ids, ids, outcomes=result.recorded, tests_run=result.testsRun)
+        with tempfile.TemporaryDirectory() as directory:
+            write_reports(directory, {0: data})
+            found, problems = check_shards.load(directory, 1)
+        more, table = check_shards.check(found, 1)
+        self.assertEqual(problems + more, [])
+        self.assertIn("1 in a skipped class", " ".join(table))
+
+    def test_the_checker_still_wants_an_outcome_of_every_other_test(self):
+        result, ids = self.run_sample()
+        outcomes = {k: v for k, v in result.recorded.items() if not k.endswith("test_c")}
+        data = report(0, 1, ids, ids, outcomes=outcomes, tests_run=result.testsRun - 1)
+        with tempfile.TemporaryDirectory() as directory:
+            write_reports(directory, {0: data})
+            found, _ = check_shards.load(directory, 1)
+        more, _ = check_shards.check(found, 1)
+        self.assertTrue(any("no outcome recorded for" in p and p.endswith("test_c") for p in more), more)
+
+    def test_a_skip_holder_of_a_class_the_shard_did_not_select_is_not_trusted(self):
+        data = report(0, 1, ["m.T.test_a"], ["m.T.test_a"], outcomes={"m.T.test_a": "ok", "setUpClass (other.X)": "skip"})
+        with tempfile.TemporaryDirectory() as directory:
+            write_reports(directory, {0: data})
+            found, _ = check_shards.load(directory, 1)
+        more, _ = check_shards.check(found, 1)
+        self.assertEqual(more, [])  # a skip holder is harmless: it hides no selected test
+
+    def test_a_class_imported_into_a_second_module_fails_closed(self):
+        ids = ["a.T.test_x", "a.T.test_x"]  # the same class, discovered through two modules, has one id twice
+        data = report(0, 1, ids, ids)
+        with tempfile.TemporaryDirectory() as directory:
+            write_reports(directory, {0: data})
+            found, _ = check_shards.load(directory, 1)
+        more, _ = check_shards.check(found, 1)
+        self.assertTrue(any("duplicate test ids" in p for p in more), more)
+
+
+class DefenceInDepthTests(SimpleTestCase):
+    def check(self, **change):
+        ids = [f"m.T.test_{i}" for i in range(4)]
+        data = report(0, 1, ids, ids)
+        data.update(change)
+        with tempfile.TemporaryDirectory() as directory:
+            write_reports(directory, {0: data})
+            found, _ = check_shards.load(directory, 1)
+        return check_shards.check(found, 1)[0]
+
+    def test_a_run_count_that_differs_from_the_selection_fails(self):
+        self.assertTrue(any("ran 3 tests but selected 4" in p for p in self.check(tests_run=3)))
+
+    def test_a_run_that_says_it_was_not_successful_fails_even_without_a_bad_outcome(self):
+        self.assertTrue(any("the run was not successful" in p for p in self.check(was_successful=False)))
+
+    def test_a_clean_report_passes_both(self):
+        self.assertEqual(self.check(), [])
+
+
 class StallWatchdogTests(SimpleTestCase):
     def test_a_test_arms_the_stack_dump_and_finishing_it_cancels_it(self):
         class Sample(unittest.TestCase):
