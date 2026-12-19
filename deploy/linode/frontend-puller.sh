@@ -57,6 +57,8 @@ STATE=${FRONTEND_STATE_DIR:-/opt/shoonya/frontend-state}
 ALLOWED=${FRONTEND_ALLOWED_SIGNERS:-/etc/shoonya/frontend-release.allowed_signers}
 API_HOST=${FRONTEND_API_HOST:-}
 MAX_FAILURES=${FRONTEND_MAX_FAILURES:-6}
+APP_HOST=${FRONTEND_APP_HOST:-}
+HTTP_CHECK=1; [ "$TEST_MODE" = 1 ] && HTTP_CHECK=${FRONTEND_HTTP_CHECK:-1}
 
 TAG_RE='^frontend-[0-9]{8}-[0-9]{4}-[0-9a-f]{7}$'
 ARCHIVE_CAP=209715200   # 200 MB
@@ -77,25 +79,31 @@ usage() { sed -n '2,/^set -e/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2; }
 [ "$(id -u)" -ne 0 ] || { echo "frontend-puller: refusing to run as root" >&2; exit 2; }   # mut:root-guard
 
 cmd=${1:-pull}
+if [ $# -gt 0 ]; then shift; fi
+TARGET=""
 case "$cmd" in
   pull)
-    [ $# -eq 0 ] || shift
     for a in "$@"; do
       case "$a" in
         --dry-run) DRY=1 ;;
         *) usage; exit 2 ;;
       esac
     done ;;
-  status|list|rollback|unskip|crash-alert) echo "frontend-puller: '$cmd' is not available in this version" >&2; exit 2 ;;
+  status|list|prune|crash-alert) [ $# -eq 0 ] || { usage; exit 2; } ;;
+  rollback) [ $# -le 1 ] || { usage; exit 2; }; TARGET=${1:-} ;;
+  unskip) [ $# -eq 1 ] || { usage; exit 2; }; TARGET=$1 ;;
   *) usage; exit 2 ;;
 esac
+if [ -n "$TARGET" ] && ! [[ $TARGET =~ $TAG_RE ]]; then echo "frontend-puller: '$TARGET' is not a release tag" >&2; exit 2; fi   # mut:target-tag
 [[ $MAX_FAILURES =~ ^[0-9]+$ ]] || { echo "frontend-puller: FRONTEND_MAX_FAILURES must be a number" >&2; exit 2; }
 [[ $API_HOST =~ ^[A-Za-z0-9.-]*$ ]] || { echo "frontend-puller: FRONTEND_API_HOST is not a host name" >&2; exit 2; }
-if [ "$DRY" = 0 ] && [ -z "$API_HOST" ] && ! { [ "$TEST_MODE" = 1 ] && [ "${FRONTEND_ALLOW_NO_API_HOST:-}" = 1 ]; }; then   # mut:host-required
-  echo "frontend-puller: FRONTEND_API_HOST is not set; a real pull needs it for the bundle's API-origin check" >&2; exit 1
+if [ "$DRY" = 0 ] && { [ "$cmd" = pull ] || [ "$cmd" = rollback ]; } && [ -z "$API_HOST" ] && ! { [ "$TEST_MODE" = 1 ] && [ "${FRONTEND_ALLOW_NO_API_HOST:-}" = 1 ]; }; then   # mut:host-required
+  echo "frontend-puller: FRONTEND_API_HOST is not set; a pull or a rollback needs it for the bundle's API-origin check" >&2; exit 1
 fi
 
 # ---- helpers ----------------------------------------------------------------------------------------------
+
+post_swap_enabled() { [ -n "$APP_HOST" ] && [ "$HTTP_CHECK" = 1 ]; }
 
 now() { printf '%s' "${NOW_OVERRIDE:-$(date -u +%Y%m%d%H%M)}"; }
 now_epoch() { local n; n=$(now); date -u -d "${n:0:8} ${n:8:2}:${n:10:2}" +%s; }
@@ -138,8 +146,13 @@ bump_failures() {
   printf '%s' "$n"
 }
 
-# remove_tree <path>: releases are read-only once built, so make them writable first
-remove_tree() { chmod -R u+w "$1" 2>/dev/null || true; rm -rf "$1"; }
+# remove_tree <path>: releases are read-only once built. Deleting a file needs write access to its DIRECTORY only, so
+# only directories are made writable: files are never chmod-ed, because releases share files (hard links from the
+# carry-forward) and a chmod of a doomed release would reopen the same files in a release that is kept.
+remove_tree() {
+  if [ -d "$1" ] && [ ! -L "$1" ]; then find "$1" -type d -exec chmod u+rwx {} \; 2>/dev/null || true; fi   # mut:remove-dirs-only
+  rm -rf -- "$1"
+}
 
 cleanup() {
   if [ -n "$DL" ]; then remove_tree "$DL"; fi
@@ -224,6 +237,10 @@ PY
 PY_SMOKE=$(cat <<'PY'
 import json, os, re, sys
 root, host = sys.argv[1], sys.argv[2]
+carried = set()   # files carried forward from the previous release (a record written at deploy time); a fresh build has none
+if len(sys.argv) > 3:
+    try: carried = set(open(sys.argv[3]).read().split('\n'))
+    except OSError: pass
 def bad(why):
     sys.stderr.write(why + '\n')
     sys.exit(1)
@@ -247,7 +264,7 @@ missing = [v for v in values if not isinstance(v, str) or '..' in v.split('/') o
 if missing: bad('asset-manifest.json names a file the build does not hold')  # mut:smoke-manifest
 allfiles = [os.path.relpath(os.path.join(d, f), root) for d, _, fs in os.walk(root) for f in fs]
 listed = {v.lstrip('/') for v in values}
-unlisted = [f for f in allfiles if f.startswith('static/') and f not in listed and not f.endswith('.LICENSE.txt')]
+unlisted = [f for f in allfiles if f.startswith('static/') and f not in listed and f not in carried and not f.endswith('.LICENSE.txt')]  # mut:smoke-carried
 if unlisted: bad('a file under static/ is not in asset-manifest.json')  # mut:smoke-unlisted
 if any(os.path.basename(f).startswith('service-worker') for f in allfiles): bad('a service worker file is present')  # mut:smoke-sw
 if any(os.path.getsize(os.path.join(root, f)) > 50 * 1024 * 1024 for f in allfiles): bad('a file is over 50 MB')  # mut:smoke-filecap
@@ -261,18 +278,159 @@ if host and not hit: bad('no bundle names the expected API origin')  # mut:smoke
 PY
 )
 
+# ---- shared pieces of the commands ------------------------------------------------------------------------
+
+ZERO_TAG=frontend-00000000-0000-0000000   # the pre-puller build the server install migrates in: made by no pull, so no digest
+ALERT_REASONS="verify-failed smoke-failed rolled-back-after-check disk-low older-tag fetch-stale crashed manual-rollback"
+
+setup_tools() { local t; for t in "$@"; do command -v "$t" >/dev/null 2>&1 || die 1 "required tool is missing: $t"; done; }   # mut:setup-tools
+setup_state() {
+  mkdir -p "$STATE/outbox" 2>/dev/null || die 1 "cannot create the state directory"
+  if [ ! -w "$STATE" ] || [ ! -w "$STATE/outbox" ]; then die 1 "the state directory is not writable"; fi
+}
+setup_dirs() {
+  mkdir -p "$STATE/outbox" "$REL/releases" 2>/dev/null || die 1 "cannot create the state and releases directories"
+  if [ ! -w "$STATE" ] || [ ! -w "$STATE/outbox" ] || [ ! -w "$REL" ] || [ ! -w "$REL/releases" ]; then die 1 "the state or releases directory is not writable"; fi   # mut:writable
+}
+take_lock() {
+  exec 9>"$STATE/puller.lock"
+  flock -n 9 || die 13 "another run holds the lock"   # mut:lock
+}
+
+# swap_to <tag>: point `current` at releases/<tag> with one rename(2) (a relative link made beside it first)
+swap_to() {
+  NEWLINK="$REL/current.new.$$"
+  ln -s "releases/$1" "$NEWLINK"
+  mv -T "$NEWLINK" "$REL/current"   # mut:swap-atomic
+  NEWLINK=""
+}
+
+# current_tag: the tag `current` points at, or nothing when it is missing or not a link to releases/<tag>
+current_tag() {
+  local l; l=$(readlink "$REL/current" 2>/dev/null || true)
+  if [[ $l =~ ^releases/(frontend-[0-9]{8}-[0-9]{4}-[0-9a-f]{7})$ ]]; then printf '%s' "${BASH_REMATCH[1]}"; fi
+}
+
+# tree_digest <dir>: one SHA-256 over the names and contents of every regular file under <dir>
+tree_digest() { ( cd "$1" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum | sha256sum | cut -d' ' -f1 ); }
+
+# verify_release <tag>: is releases/<tag> a release this puller deployed, still as it was deployed? Sets WHY on failure.
+# The signature cannot be checked again (only the extracted tree is kept), so the proof is the digest recorded after
+# the signature, checksum, inspector and smoke checks had passed, plus the smoke checks themselves.
+verify_release() {
+  local tag=$1 dir="$REL/releases/$1" want got odd
+  WHY=""
+  [[ $tag =~ $TAG_RE ]] || { WHY="not a release tag"; return 1; }
+  if [ -L "$dir" ] || [ ! -d "$dir" ]; then WHY="releases/$tag is not a directory"; return 1; fi   # mut:rb-dir
+  if [ -n "$(find "$dir" ! -uid "$(id -u)" -print -quit)" ]; then WHY="an entry of releases/$tag belongs to another user"; return 1; fi   # mut:rb-owner
+  grep -qxF -- "$tag" "$STATE/history" 2>/dev/null || { WHY="not a release this puller deployed (it is not in the history)"; return 1; }   # mut:rb-history
+  odd=$(find "$dir" \( -type l -o ! \( -type f -o -type d \) \) -print -quit)
+  [ -z "$odd" ] || { WHY="an entry is not a plain file or directory"; return 1; }   # mut:rb-links
+  if [ -f "$STATE/digest-$tag" ]; then
+    want=$(head -c 64 "$STATE/digest-$tag"); got=$(tree_digest "$dir")
+    [ "$want" = "$got" ] || { WHY="its files have changed since it was deployed"; return 1; }   # mut:rb-digest
+  elif [ "$tag" != "$ZERO_TAG" ]; then
+    WHY="there is no recorded digest for it"; return 1   # mut:rb-digest-required
+  fi
+  got=$(python3 -I -c "$PY_SMOKE" "$dir" "$API_HOST" "$STATE/carried-$tag" 2>&1 >/dev/null) || { WHY="smoke check failed: $(printf '%s' "$got" | head -c 200)"; return 1; }   # mut:rb-smoke
+}
+
+cmd_status() {
+  local cur f t unsent=0 other=0 skips="" nrel=0 hist=0
+  cur=$(current_tag)
+  if [ -z "$cur" ]; then if [ -e "$REL/current" ] || [ -L "$REL/current" ]; then cur="(not a release link)"; else cur=none; fi; fi
+  printf 'current: %s\n' "$cur"
+  for f in last-success last-run-start; do
+    if [ -e "$STATE/$f" ]; then t=$(date -u -d "@$(stat -c %Y "$STATE/$f")" +%Y-%m-%dT%H:%MZ); else t=never; fi
+    printf '%s: %s\n' "$f" "$t"
+  done
+  for f in "$STATE"/skip-*; do
+    { [ -e "$f" ] || [ -L "$f" ]; } || continue
+    t=${f##*/skip-}
+    if [[ $t =~ $TAG_RE ]]; then skips="$skips $t"; else other=$((other + 1)); fi
+  done
+  printf 'skips:%s\n' "${skips:- none}"
+  printf 'ignored markers: %s\n' "$other"
+  for f in "$STATE"/outbox/*.msg; do { [ -e "$f" ] || [ -L "$f" ]; } && unsent=$((unsent + 1)); done
+  printf 'unsent alerts: %s\n' "$unsent"
+  [ -f "$STATE/history" ] && hist=$(wc -l < "$STATE/history" | tr -d ' ')
+  printf 'history entries: %s\n' "$hist"
+  for f in "$REL"/releases/*; do [ -d "$f" ] && [ ! -L "$f" ] && nrel=$((nrel + 1)); done
+  printf 'releases on disk: %s\n' "$nrel"
+  if [ -n "$API_HOST" ]; then printf 'api host check: on\n'; else printf 'api host check: off\n'; fi
+  if post_swap_enabled; then printf 'post-swap check: on\n'; else printf 'post-swap check: off\n'; fi
+}
+
+cmd_list() {
+  local cur t flags mark
+  cur=$(current_tag)
+  [ -f "$STATE/history" ] || { printf '(no history)\n'; return 0; }
+  while IFS= read -r t; do
+    [[ $t =~ $TAG_RE ]] || continue
+    mark=" "; [ "$t" != "$cur" ] || mark="*"
+    flags=""
+    { [ -e "$STATE/skip-$t" ] && flags="$flags [skipped]"; } || true
+    { [ -e "$STATE/keep-$t" ] && flags="$flags [kept]"; } || true
+    { { [ -d "$REL/releases/$t" ] && [ ! -L "$REL/releases/$t" ]; } || flags="$flags [missing]"; } || true
+    printf '%s %s%s\n' "$mark" "$t" "$flags"
+  done < <(tail -n 50 "$STATE/history")
+}
+
+cmd_unskip() {
+  local r
+  { [ -e "$STATE/skip-$TARGET" ] || [ -L "$STATE/skip-$TARGET" ]; } || die 2 "no skip marker for $TARGET"
+  rm -f -- "$STATE/skip-$TARGET" "$STATE/failures-$TARGET" "$STATE/checksum-failures-$TARGET"   # mut:unskip-counters
+  for r in $ALERT_REASONS; do rm -f -- "$STATE/alerted-$TARGET-$r"; done
+  log "unskipped $TARGET; the next run will try it again"
+}
+
+cmd_rollback() {
+  local curtag target cand
+  curtag=$(current_tag)
+  [ -n "$curtag" ] || die 2 "there is no live release to roll back from"
+  if [ -n "$TARGET" ]; then
+    target=$TARGET
+  else
+    target=""
+    while IFS= read -r cand; do   # newest first: the latest earlier release that is still on disk and not refused
+      [[ $cand =~ $TAG_RE ]] || continue
+      [ "$cand" != "$curtag" ] || continue
+      [ ! -e "$STATE/skip-$cand" ] || continue
+      { [ -d "$REL/releases/$cand" ] && [ ! -L "$REL/releases/$cand" ]; } || continue
+      target=$cand; break
+    done < <(tac "$STATE/history" 2>/dev/null || true)
+    [ -n "$target" ] || die 2 "no earlier release to roll back to"
+  fi
+  [ "$target" != "$curtag" ] || die 2 "$target is already the live release"
+  [ ! -e "$STATE/skip-$target" ] || die 2 "$target is skipped (refused or rolled back from earlier); use unskip first"   # mut:rb-skipped
+  verify_release "$target" || die 2 "refusing to roll back to $target: $WHY"
+  : > "$STATE/skip-$curtag"   # the marker first: a crash after the swap must not let the next pull redeploy the release just left
+  swap_to "$target"
+  printf '%s\n' "$target" >> "$STATE/history"
+  alert manual-rollback "$curtag" "rolled back by hand from $curtag to $target" || true
+  log "rolled back to $target (skipping $curtag)"
+}
+
+case "$cmd" in
+  status) cmd_status; exit 0 ;;
+  list) cmd_list; exit 0 ;;
+  unskip) setup_tools flock; setup_state; take_lock; trap cleanup EXIT; cmd_unskip; exit 0 ;;
+  rollback)
+    setup_tools python3 flock sha256sum find du head tac xargs sort
+    setup_dirs; take_lock; trap cleanup EXIT
+    cmd_rollback; exit 0 ;;
+  prune|crash-alert) die 2 "'$cmd' is not available in this version" ;;
+esac
+
 # ---- the pull ---------------------------------------------------------------------------------------------
 
 INSPECTOR=${INSPECTOR_OVERRIDE:-$(dirname "$(readlink -f "$0")")/frontend-archive.py}
 # setup problems are exit 1 and never a verdict on a release: no skip marker, no alert
-for t in ssh-keygen python3 curl tar sha256sum flock find du head; do command -v "$t" >/dev/null 2>&1 || die 1 "required tool is missing: $t"; done   # mut:setup-tools
+setup_tools ssh-keygen python3 curl tar sha256sum flock find du head xargs sort
 grep -Eqs '^frontend-release namespaces="shoonya-frontend-release" ssh-ed25519 [A-Za-z0-9+/=]+( .*)?$' "$ALLOWED" || die 1 "the allowed-signers file is missing, unreadable or has no usable key line"   # mut:setup-signers
 [ "$(sha256sum "$INSPECTOR" 2>/dev/null | cut -d' ' -f1)" = "$INSPECTOR_SHA256" ] || die 1 "the archive inspector is missing or is not the pinned version"   # mut:inspector-pin
-mkdir -p "$STATE/outbox" "$REL/releases" 2>/dev/null || die 1 "cannot create the state and releases directories"
-if [ ! -w "$STATE" ] || [ ! -w "$STATE/outbox" ] || [ ! -w "$REL" ] || [ ! -w "$REL/releases" ]; then die 1 "the state or releases directory is not writable"; fi   # mut:writable
-
-exec 9>"$STATE/puller.lock"
-flock -n 9 || die 13 "another run holds the lock"   # mut:lock
+setup_dirs
+take_lock
 : > "$STATE/last-run-start"
 
 trap cleanup EXIT   # mut:cleanup-trap
@@ -356,15 +514,13 @@ odd=$(find "$INC" \( -type l -o ! \( -type f -o -type d \) \) -print -quit)
 why=$(python3 -I -c "$PY_SMOKE" "$INC" "$API_HOST" 2>&1 >/dev/null) || reject 11 smoke-failed "$TAG" "smoke check failed: $(printf '%s' "$why" | head -c 200)"
 if [ "$DRY" = 1 ]; then log "would deploy $TAG"; exit 0; fi
 chmod -R a-w "$INC"   # mut:readonly
+digest=$(tree_digest "$INC") && [ -n "$digest" ] && printf '%s\n' "$digest" > "$STATE/digest-$TAG" || die 1 "could not record the digest of the release"   # mut:digest-record
 
 # 6. put it in place: the directory first, then one rename of the symlink
 if [ -e "$REL/releases/$TAG" ] || [ -L "$REL/releases/$TAG" ]; then remove_tree "${REL:?}/releases/$TAG"; fi
 mv -T "$INC" "$REL/releases/$TAG"
 INC=""
-NEWLINK="$REL/current.new.$$"
-ln -s "releases/$TAG" "$NEWLINK"
-mv -T "$NEWLINK" "$REL/current"   # mut:swap-atomic
-NEWLINK=""
+swap_to "$TAG"
 printf '%s\n' "$TAG" >> "$STATE/history"
 rm -f "$STATE/failures-$TAG" "$STATE/checksum-failures-$TAG"
 log "deployed $TAG"

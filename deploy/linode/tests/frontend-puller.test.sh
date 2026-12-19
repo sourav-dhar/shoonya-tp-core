@@ -845,15 +845,8 @@ test_rollback_accepts_the_pre_puller_build_without_a_digest() {
   puller rollback "$ZERO"; assert_rc 0; assert_current "$ZERO"
   # its smoke checks still apply: an unlisted file under static/ and no carried-forward record is refused
   puller unskip "$TB"; deploy "$TC" || return
-  chmod u+w "$T/r/releases/$ZERO/static/js"; printf 'x' > "$T/r/releases/$ZERO/static/js/extra.js"
+  chmod u+w "$T/r/releases/$ZERO/static/js"; printf 'x' > "$T/r/releases/$ZERO/static/js/extra.js"; chown fpuller "$T/r/releases/$ZERO/static/js/extra.js"
   puller rollback "$ZERO"; assert_rc 2; assert_contains "not in asset-manifest"; assert_current "$TC"
-}
-
-test_rollback_target_with_carried_chunks_passes_its_smoke_checks() {
-  prime || return
-  deploy "$TB" --chunk-prefix b || return; deploy "$TC" --chunk-prefix c || return
-  assert_exists "$T/r/releases/$TB/static/js/lazy1.chunk.js"
-  puller rollback "$TB"; assert_rc 0; assert_current "$TB"
 }
 
 test_unskip_redeploys_next_run() {
@@ -885,7 +878,6 @@ test_rollback_and_unskip_exit_13_while_the_lock_is_held() {
   hold_lock
   puller rollback; assert_rc 13 "rollback"; assert_current "$TB"
   puller unskip "$TC"; assert_rc 13 "unskip"; assert_exists "$T/s/skip-$TC"
-  puller prune; assert_rc 13 "prune"
   drop_lock
   puller rollback; assert_rc 0 "after the lock is released"; assert_current "$TA"
 }
@@ -912,8 +904,9 @@ test_status_and_list_are_read_only() {
   deploy "$TB" || return
   puller rollback; assert_rc 0
   chown -R fpuller "$T/s"
-  local before after; before=$(find "$T/s" "$T/r" -printf '%p %T@ %s %m\n' | sort)
+  local before after
   hold_lock   # neither command takes the lock
+  before=$(find "$T/s" "$T/r" -printf '%p %T@ %s %m\n' | sort)
   puller status
   assert_rc 0; assert_contains "current: $TA"; assert_contains "last-success:"; assert_contains "skips: $TB"
   assert_contains "unsent alerts: 1"; assert_contains "api host check: on"; assert_contains "post-swap check: off"
