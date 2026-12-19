@@ -612,7 +612,7 @@ shard reports that every discovered test ran exactly once in exactly one shard a
 cancelled or never reported turns it red). Every step has a time limit, and `--verbosity 2` prints each test name, so a hang
 shows which test it is. A new test file needs no list entry (a file missing from `shard-weights.txt` gets a default
 weight); to rebalance, re-measure with `--report` (see the header of `shard-weights.txt`). One test,
-`test_wave4_body_sweep`, takes a third of the suite and so sets the minimum time of the job. A second step runs the inherited app tests outside
+`test_wave4_body_sweep`, takes a quarter to a third of the suite and so sets the minimum time of the job. A second step runs the inherited app tests outside
 the gate (`users`, `workspaces` and the apps whose `tests.py` is empty) and compares what fails with
 `scripts/ci/known-failures.txt`: four tests fail on `master` today (`users.tests.UserTestcase` `test_invite_users` and
 `test_sign_up_user`, `workspaces.tests.UserTestcase` `test_archive` and `test_assign_manager`). They are listed, not skipped:
