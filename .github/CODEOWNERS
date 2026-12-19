@@ -1,0 +1,6 @@
+# The CI definition decides what "green" means: a change to it needs the owner's review.
+# GitHub enforces this only when branch protection requires code-owner review (planned: 3.0-9). For a pull request
+# event the workflow that runs is the one of the pull request's own commit, so the review is the control.
+/.github/ @sourav-dhar
+/scripts/ci/ @sourav-dhar
+/docker-compose-test.yml @sourav-dhar

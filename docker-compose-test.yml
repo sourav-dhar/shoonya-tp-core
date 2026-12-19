@@ -15,6 +15,9 @@ services:
       POSTGRES_USER: test
       POSTGRES_PASSWORD: test-only-password
       POSTGRES_DB: main
+    # keep 8192 characters of every running query in pg_stat_activity (the default 1024 cuts the ORM's long queries):
+    # the CI step that explains a stalled run prints them
+    command: ["postgres", "-c", "track_activity_query_size=8192"]
     tmpfs:
       - /var/lib/postgresql/data
     healthcheck:
@@ -33,6 +36,7 @@ services:
     volumes:
       - ./backend:/usr/src/backend
       - ./scripts:/usr/src/scripts:ro   # scripts/ is tested too (test_language_projects_script)
+      - ./.github:/usr/src/.github:ro   # the structure of the backend-tests workflow is tested (test_ci_workflow)
     environment:
       ENV: prod
       # as on the live server: JSON only, secure cookies, client address from X-Forwarded-For (one proxy)
