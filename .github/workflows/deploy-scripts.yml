@@ -1,0 +1,45 @@
+name: deploy-scripts
+
+# The server-side scripts under deploy/linode/: shellcheck, the frontend puller's fail-closed tests in Ubuntu 24.04
+# (the server's OS) and the allowed-signers file check. No secret is used.
+# No `paths:` filter on purpose: this is meant to become a required status check (3.0-9), and a required check that
+# does not run on a pull request is never reported and blocks it forever. The job takes a few minutes.
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-scripts-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  deploy-scripts:
+    name: deploy-scripts
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: shellcheck (warnings and errors)
+        run: |
+          command -v shellcheck >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck; }
+          shellcheck --version
+          shellcheck --shell=bash -S warning deploy/linode/*.sh deploy/linode/tests/*.sh
+
+      - name: Frontend puller tests (Ubuntu 24.04 container)
+        run: deploy/linode/tests/run-in-ubuntu.sh deploy/linode/tests/frontend-puller.test.sh
+
+      - name: Frontend puller mutation proof (every check switched off must fail a test)
+        run: deploy/linode/tests/run-in-ubuntu.sh deploy/linode/tests/mutation-proof.sh
+
+      - name: Allowed-signers checker tests
+        run: bash deploy/linode/tests/check-allowed-signers.test.sh
+
+      - name: Allowed-signers file
+        run: deploy/linode/tests/check-allowed-signers.sh deploy/linode/frontend-release.allowed_signers
