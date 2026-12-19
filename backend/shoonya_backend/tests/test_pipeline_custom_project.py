@@ -352,6 +352,30 @@ class CreationTests(CustomProjectCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(Project.objects.count(), before)
 
+    def test_a_bad_sampling_seed_is_refused_without_a_row(self):
+        for seed in (True, -1, 2**63, "x" * 65, "", 1.5, [1]):
+            before = Project.objects.count()
+            response = self.create(
+                self.manager,
+                self.body(
+                    sampling_mode="r",
+                    sampling_parameters_json={"count": 1, "sampling_seed": seed},
+                ),
+                run_tasks=False,
+            )
+            self.assertEqual(response.status_code, 400, (seed, response.content[:300]))
+            self.assertEqual(Project.objects.count(), before, seed)
+        project = self.made(
+            self.create(
+                self.manager,
+                self.body(
+                    sampling_mode="r",
+                    sampling_parameters_json={"count": 2, "sampling_seed": 7},
+                ),
+            )
+        )
+        self.assertEqual(Task.objects.filter(project_id=project).count(), 2)
+
     def test_a_bad_filter_string_is_refused_without_a_row(self):
         before = Project.objects.count()
         response = self.create(
@@ -601,13 +625,20 @@ class TaskDataTests(CustomProjectCase):
             ):
                 self.assertNotIn(word, text)
 
-    def test_a_batch_project_skips_records_that_already_have_a_task_in_a_batch_project(self):
+    def test_a_batch_project_skips_records_that_already_have_a_task_in_a_batch_project(
+        self,
+    ):
         batch = dict(
-            sampling_mode="b", sampling_parameters_json={"batch_size": 2, "batch_number": [1]}
+            sampling_mode="b",
+            sampling_parameters_json={"batch_size": 2, "batch_number": [1]},
         )
-        first = self.made(self.create(self.manager, self.body(title="batch one", **batch)))
+        first = self.made(
+            self.create(self.manager, self.body(title="batch one", **batch))
+        )
         self.assertEqual(Task.objects.filter(project_id=first).count(), 2)
-        second = self.made(self.create(self.manager, self.body(title="batch two", **batch)))
+        second = self.made(
+            self.create(self.manager, self.body(title="batch two", **batch))
+        )
         # the same first two records are already tasked in a batch project: nothing new for the second
         self.assertEqual(Task.objects.filter(project_id=second).count(), 0)
         full = self.made(self.create(self.manager, self.body(title="full one")))
@@ -1039,6 +1070,28 @@ class DemoCommandTests(CustomProjectCase):
             ).status_code,
             200,
         )
+
+    def test_a_failure_half_way_leaves_nothing_behind(self):
+        before = (
+            Project.objects.count(),
+            DatasetInstance.objects.count(),
+            DocumentRecord.objects.count(),
+        )
+        with mock.patch(
+            "projects.management.commands.pipeline_demo.create_parameters_for_task_creation",
+            side_effect=RuntimeError("boom"),
+        ):
+            with self.assertRaises(RuntimeError):
+                self.run_demo(preset=PRESET)
+        self.assertEqual(
+            before,
+            (
+                Project.objects.count(),
+                DatasetInstance.objects.count(),
+                DocumentRecord.objects.count(),
+            ),
+        )
+        self.assertEqual(ProjectSchemaVersion.objects.count(), 0)
 
     def test_every_preset_has_demo_rows_that_fit_its_fields(self):
         for preset_id in presets.preset_ids():

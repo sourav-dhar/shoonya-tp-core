@@ -97,16 +97,8 @@ class SafeLabelConfigMixin:
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
-        if is_custom_project_type(instance.project_type):
-            # the form of a custom project is generated from its schema version, whatever is stored on the project
-            data["label_config"] = served_label_config(instance)
-            return data
-        config = data.get("label_config")
-        if config:
-            from .label_config_policy import is_acceptable
-
-            if not is_acceptable(config):
-                data["label_config"] = registry_label_config(instance.project_type)
+        # custom projects: the active schema version's form; fixed types: the stored form unless it breaks the policy
+        data["label_config"] = served_label_config(instance)
         return data
 
 
