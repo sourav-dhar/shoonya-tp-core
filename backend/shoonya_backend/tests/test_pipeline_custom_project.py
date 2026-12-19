@@ -39,7 +39,9 @@ from .pipeline_payloads import SPEC_EXAMPLE
 
 GOLDEN = Path(__file__).resolve().parent / "golden" / "pipeline"
 PRESET = "web_text_keep_drop"
-HYPERTEXT = '<View><HyperText name="p" value="&lt;img src=x onerror=alert(1)&gt;"/></View>'
+HYPERTEXT = (
+    '<View><HyperText name="p" value="&lt;img src=x onerror=alert(1)&gt;"/></View>'
+)
 CUSTOM = "CustomAnnotation"
 
 
@@ -78,7 +80,7 @@ class CustomProjectCase(TenantTestCase):
                 )
             )
 
-    def body(self, preset_id=PRESET, schema=None, **extra):
+    def body(self, preset=PRESET, schema=None, **extra):
         data = {
             "title": "custom one",
             "description": "d",
@@ -95,7 +97,7 @@ class CustomProjectCase(TenantTestCase):
             "filter_string": "",
             "annotation_schema": schema
             if schema is not None
-            else presets.preset_json(preset_id),
+            else presets.preset_json(preset),
         }
         data.update(extra)
         return data
@@ -109,7 +111,9 @@ class CustomProjectCase(TenantTestCase):
         ) as delay:
             with self.captureOnCommitCallbacks(execute=True):
                 response = client.post(
-                    "/projects/", body if body is not None else self.body(), format="json"
+                    "/projects/",
+                    body if body is not None else self.body(),
+                    format="json",
                 )
         self.delay = delay
         return response
@@ -138,7 +142,11 @@ class CreationTests(CustomProjectCase):
         # the answer shows the generated form, not the placeholder
         self.assertEqual(response.json()["label_config"], golden())
         self.assertEqual(
-            sorted(Task.objects.filter(project_id=project).values_list("input_data", flat=True)),
+            sorted(
+                Task.objects.filter(project_id=project).values_list(
+                    "input_data", flat=True
+                )
+            ),
             sorted(r.pk for r in self.records),
         )
 
@@ -155,9 +163,7 @@ class CreationTests(CustomProjectCase):
             callbacks[0]()
         delay.assert_called_once()
         self.assertEqual(delay.call_args[1]["project_type"], CUSTOM)
-        self.assertEqual(
-            delay.call_args[1]["project_id"], response.json()["id"]
-        )
+        self.assertEqual(delay.call_args[1]["project_id"], response.json()["id"])
 
     def test_a_preset_id_alone_is_enough_and_is_recorded(self):
         body = self.body()
@@ -189,7 +195,11 @@ class CreationTests(CustomProjectCase):
         bad = presets.preset_json(PRESET)
         bad["questions"][0]["options"][0]["label"] = "Pay $f_url now"
         bad["questions"][0]["bogus"] = 1
-        before = (Project.objects.count(), ProjectSchemaVersion.objects.count(), Task.objects.count())
+        before = (
+            Project.objects.count(),
+            ProjectSchemaVersion.objects.count(),
+            Task.objects.count(),
+        )
         response = self.create(self.manager, self.body(schema=bad), run_tasks=False)
         self.assertEqual(response.status_code, 400, response.content[:400])
         data = response.json()
@@ -201,7 +211,11 @@ class CreationTests(CustomProjectCase):
             self.assertEqual(set(problem), {"path", "message"})
         self.assertEqual(
             before,
-            (Project.objects.count(), ProjectSchemaVersion.objects.count(), Task.objects.count()),
+            (
+                Project.objects.count(),
+                ProjectSchemaVersion.objects.count(),
+                Task.objects.count(),
+            ),
         )
         self.delay.assert_not_called()
 
@@ -268,7 +282,9 @@ class CreationTests(CustomProjectCase):
         self.assertEqual(response.status_code, 400)
         schema = presets.preset_json(PRESET)
         schema["questions"][0]["title"] = "Keep &amp; this?"
-        project = self.made(self.create(self.manager, self.body(schema=schema), run_tasks=False))
+        project = self.made(
+            self.create(self.manager, self.body(schema=schema), run_tasks=False)
+        )
         self.assertNotIn("<b>", project.label_config)
         self.assertNotIn("HyperText", project.label_config)
 
@@ -285,9 +301,13 @@ class CreationTests(CustomProjectCase):
 
     def test_a_custom_project_is_an_annotation_project(self):
         before = Project.objects.count()
-        response = self.create(self.manager, self.body(project_mode="Collection"), run_tasks=False)
+        response = self.create(
+            self.manager, self.body(project_mode="Collection"), run_tasks=False
+        )
         self.assertEqual(response.status_code, 400)
-        response = self.create(self.manager, self.body(project_mode=None), run_tasks=False)
+        response = self.create(
+            self.manager, self.body(project_mode=None), run_tasks=False
+        )
         self.assertEqual(response.status_code, 400)
         self.assertEqual(Project.objects.count(), before)
 
@@ -300,10 +320,14 @@ class CreationTests(CustomProjectCase):
         old.users.add(self.manager)
         SentenceText.objects.create(instance_id=old, language="Bengali", text="x")
         unshared = DatasetInstance.objects.create(
-            instance_name="not shared", organisation_id=self.org, dataset_type="DocumentRecord"
+            instance_name="not shared",
+            organisation_id=self.org,
+            dataset_type="DocumentRecord",
         )
         foreign = DatasetInstance.objects.create(
-            instance_name="other org", organisation_id=self.other_org, dataset_type="DocumentRecord"
+            instance_name="other org",
+            organisation_id=self.other_org,
+            dataset_type="DocumentRecord",
         )
         cases = {
             "an old dataset type": [old.pk],
@@ -316,36 +340,47 @@ class CreationTests(CustomProjectCase):
         }
         for name, ids in cases.items():
             before = Project.objects.count()
-            response = self.create(self.manager, self.body(dataset_id=ids), run_tasks=False)
+            response = self.create(
+                self.manager, self.body(dataset_id=ids), run_tasks=False
+            )
             self.assertEqual(response.status_code, 400, (name, response.content[:300]))
             self.assertEqual(Project.objects.count(), before, name)
         before = Project.objects.count()
-        response = self.create(self.manager, self.body(dataset_id=None), run_tasks=False)
+        response = self.create(
+            self.manager, self.body(dataset_id=None), run_tasks=False
+        )
         self.assertEqual(response.status_code, 400)
         self.assertEqual(Project.objects.count(), before)
 
     def test_a_bad_filter_string_is_refused_without_a_row(self):
         before = Project.objects.count()
         response = self.create(
-            self.manager, self.body(filter_string="id__in=1&__class__=2"), run_tasks=False
+            self.manager,
+            self.body(filter_string="id__in=1&__class__=2"),
+            run_tasks=False,
         )
         self.assertEqual(response.status_code, 400, response.content[:300])
         self.assertEqual(Project.objects.count(), before)
 
     def test_more_than_one_annotator_per_task_enables_review(self):
         project = self.made(
-            self.create(self.manager, self.body(required_annotators_per_task=2), run_tasks=False)
+            self.create(
+                self.manager, self.body(required_annotators_per_task=2), run_tasks=False
+            )
         )
         self.assertEqual(project.project_stage, 2)
 
     def test_nothing_is_kept_when_the_publish_step_fails(self):
         before = (Project.objects.count(), ProjectSchemaVersion.objects.count())
         with mock.patch(
-            "projects.label_config_source.generate_label_config", side_effect=RuntimeError("boom")
+            "projects.label_config_source.generate_label_config",
+            side_effect=RuntimeError("boom"),
         ):
             client = self.client_for(self.manager)
             client.raise_request_exception = False
-            with mock.patch("projects.views.create_parameters_for_task_creation.delay") as delay:
+            with mock.patch(
+                "projects.views.create_parameters_for_task_creation.delay"
+            ) as delay:
                 with self.captureOnCommitCallbacks(execute=True):
                     response = client.post("/projects/", self.body(), format="json")
         self.assertEqual(response.status_code, 500)
@@ -363,14 +398,24 @@ class WhoCanCreateTests(CustomProjectCase):
         response = self.create(user, self.body(**extra), run_tasks=False)
         return response, Project.objects.count() - before
 
-    def test_owner_admin_manager_of_the_workspace_and_superuser_can(self):
-        for user in (self.manager, self.owner, self.admin_a, self.superuser):
+    def test_owner_manager_of_the_workspace_and_superuser_can(self):
+        for user in (self.manager, self.owner, self.superuser):
             response, added = self.attempt(user, title="by %s" % user.email)
-            self.assertEqual(response.status_code, 201, (user.email, response.content[:300]))
+            self.assertEqual(
+                response.status_code, 201, (user.email, response.content[:300])
+            )
             self.assertEqual(added, 1)
 
     def test_the_other_roles_cannot(self):
-        for user in (self.annotator, self.reviewer, self.checker, self.outsider):
+        # the Admin role is refused by the existing decorator (``is_organization_owner_or_workspace_manager``) for
+        # every project type: not changed here
+        for user in (
+            self.admin_a,
+            self.annotator,
+            self.reviewer,
+            self.checker,
+            self.outsider,
+        ):
             response, added = self.attempt(user)
             self.assertEqual(response.status_code, 403, user.email)
             self.assertEqual(added, 0)
@@ -404,6 +449,7 @@ class ServedConfigTests(CustomProjectCase):
     def setUp(self):
         super().setUp()
         self.project = self.made()
+        Project.objects.filter(pk=self.project.pk).update(is_published=True)
         self.project.annotators.add(self.annotator)
 
     def served(self, user, url):
@@ -415,7 +461,10 @@ class ServedConfigTests(CustomProjectCase):
         data = self.served(self.annotator, "/projects/%d/" % self.project.pk)
         self.assertEqual(data["label_config"], golden())
         listed = self.served(self.annotator, "/projects/")
-        self.assertEqual([p["label_config"] for p in listed if p["id"] == self.project.pk], [golden()])
+        self.assertEqual(
+            [p["label_config"] for p in listed if p["id"] == self.project.pk],
+            [golden()],
+        )
 
     def test_members_only(self):
         url = "/projects/%d/" % self.project.pk
@@ -431,10 +480,14 @@ class ServedConfigTests(CustomProjectCase):
             self.assertEqual(data["label_config"], golden(), user.email)
         optimized = self.served(self.owner, "/projects/projects_list/optimized/")
         self.assertEqual(
-            [p["label_config"] for p in optimized if p["id"] == self.project.pk], [golden()]
+            [p["label_config"] for p in optimized if p["id"] == self.project.pk],
+            [golden()],
         )
         listed = self.served(self.owner, "/projects/")
-        self.assertEqual([p["label_config"] for p in listed if p["id"] == self.project.pk], [golden()])
+        self.assertEqual(
+            [p["label_config"] for p in listed if p["id"] == self.project.pk],
+            [golden()],
+        )
 
     def test_the_stored_config_of_a_custom_project_is_not_what_is_served(self):
         """Even a harmless difference in ``Project.label_config`` does not change what annotators get: the
@@ -477,7 +530,7 @@ class ServedConfigTests(CustomProjectCase):
         from projects.label_config_policy import check_label_config
 
         for preset_id in presets.preset_ids():
-            body = self.body(preset_id=preset_id, title="p %s" % preset_id)
+            body = self.body(preset=preset_id, title="p %s" % preset_id)
             project = self.made(self.create(self.manager, body, run_tasks=False))
             version = ProjectSchemaVersion.latest_for(project)
             check_label_config(version.label_config)
@@ -527,7 +580,9 @@ class TaskDataTests(CustomProjectCase):
         self.assertEqual(Annotation.objects.filter(task__project_id=project).count(), 0)
 
     def test_tasks_are_created_from_the_version_the_project_is_bound_to(self):
-        project = self.made(self.create(self.manager, self.body(preset_id="toxicity", schema=presets.preset_json("toxicity"))))
+        project = self.made(
+            self.create(self.manager, self.body(schema=presets.preset_json("toxicity")))
+        )
         data = Task.objects.filter(project_id=project).first().data
         # the toxicity preset has only a text field
         self.assertEqual(set(data), {"record_id", "language", "f_text"})
@@ -536,7 +591,14 @@ class TaskDataTests(CustomProjectCase):
         project = self.made()
         for task in Task.objects.filter(project_id=project):
             text = json.dumps(task.data)
-            for word in ("fields_json", "source_json", "content_hash", "simhash", "private-name", "doc-0"):
+            for word in (
+                "fields_json",
+                "source_json",
+                "content_hash",
+                "simhash",
+                "private-name",
+                "doc-0",
+            ):
                 self.assertNotIn(word, text)
 
     def test_pulling_new_items_keeps_the_same_shape(self):
@@ -544,16 +606,28 @@ class TaskDataTests(CustomProjectCase):
         extra = DocumentRecord.objects.create(
             instance_id=self.ds,
             language="English",
-            fields_json={"text": "late arrival", "url": "https://example.test/late", "language_score": 1, "x": "y"},
+            fields_json={
+                "text": "late arrival",
+                "url": "https://example.test/late",
+                "language_score": 1,
+                "x": "y",
+            },
         )
-        with mock.patch("projects.views.add_new_data_items_into_project.delay") as delay:
-            response = self.client_for(self.owner).post("/projects/%d/pull_new_items/" % project.pk)
+        with mock.patch(
+            "projects.views.add_new_data_items_into_project.delay"
+        ) as delay:
+            response = self.client_for(self.owner).post(
+                "/projects/%d/pull_new_items/" % project.pk
+            )
         self.assertEqual(response.status_code, 200, response.content[:300])
         from projects.tasks import add_new_data_items_into_project
 
         add_new_data_items_into_project(**delay.call_args[1])
         task = Task.objects.get(project_id=project, input_data=extra.pk)
-        self.assertEqual(set(task.data), {"record_id", "language", "f_text", "f_url", "f_language_score"})
+        self.assertEqual(
+            set(task.data),
+            {"record_id", "language", "f_text", "f_url", "f_language_score"},
+        )
         self.assertEqual(task.data["f_language_score"], "1")
         self.assertEqual(task.data["language"], "English")
 
@@ -568,15 +642,17 @@ class TypesRouteTests(CustomProjectCase):
         self.assertEqual(len(flat), 25)
         shown = client.get("/projects/types/?include_hidden=1").json()
         self.assertIn(CUSTOM, shown["Custom"]["project_types"])
-        self.assertEqual(
-            sum(len(d["project_types"]) for d in shown.values()), 26
-        )
+        self.assertEqual(sum(len(d["project_types"]) for d in shown.values()), 26)
         for flag in ("0", "", "true", "yes", "2"):
             data = client.get("/projects/types/?include_hidden=%s" % flag).json()
             self.assertNotIn("Custom", data, flag)
 
     def test_asking_for_the_type_by_name_still_works(self):
-        data = self.client_for(self.annotator).get("/projects/types/?project_type=%s" % CUSTOM).json()
+        data = (
+            self.client_for(self.annotator)
+            .get("/projects/types/?project_type=%s" % CUSTOM)
+            .json()
+        )
         self.assertEqual(data["project_mode"], "Annotation")
         self.assertEqual(data["output_dataset"]["save_type"], "in_place")
 
@@ -587,14 +663,21 @@ class TypesRouteTests(CustomProjectCase):
         self.assertTrue(entry["hidden_from_type_list"])
         self.assertEqual(entry["domain"], "Custom")
         self.assertEqual(entry["input_dataset"]["class"], "DocumentRecord")
-        self.assertEqual(entry["input_dataset"]["fields"], ["language", "fields_json", "external_id"])
-        self.assertNotIn("prediction", entry["input_dataset"])
-        self.assertEqual(entry["output_dataset"]["fields"]["annotations"], ["answers_json"])
         self.assertEqual(
-            registry.data["Custom"]["description"], "Custom questions defined by the project owner"
+            entry["input_dataset"]["fields"], ["language", "fields_json", "external_id"]
+        )
+        self.assertNotIn("prediction", entry["input_dataset"])
+        self.assertEqual(
+            entry["output_dataset"]["fields"]["annotations"], ["answers_json"]
+        )
+        self.assertEqual(
+            registry.data["Custom"]["description"],
+            "Custom questions defined by the project owner",
         )
         hidden = [
-            name for name, t in registry.project_types.items() if t.get("hidden_from_type_list")
+            name
+            for name, t in registry.project_types.items()
+            if t.get("hidden_from_type_list")
         ]
         self.assertEqual(hidden, [CUSTOM])
 
@@ -619,14 +702,17 @@ class FixedTypesTests(CustomProjectCase):
             "annotation_schema": presets.preset_json(PRESET),
         }
         client = self.client_for(self.manager)
-        with mock.patch("projects.views.create_parameters_for_task_creation.delay") as delay:
+        with mock.patch(
+            "projects.views.create_parameters_for_task_creation.delay"
+        ) as delay:
             response = client.post("/projects/", body, format="json")
         self.assertEqual(response.status_code, 201, response.content[:300])
         delay.assert_called_once()  # queued at once, as before (no on_commit)
         project = Project.objects.get(pk=response.json()["id"])
         registry = ProjectRegistry.get_instance()
         self.assertEqual(
-            project.label_config, registry.get_label_studio_jsx_payload("MonolingualTranslation")
+            project.label_config,
+            registry.get_label_studio_jsx_payload("MonolingualTranslation"),
         )
         self.assertFalse(ProjectSchemaVersion.objects.filter(project=project).exists())
 
@@ -636,13 +722,23 @@ class FixedTypesTests(CustomProjectCase):
         self.project_a.project_type = "MonolingualTranslation"
         self.project_a.project_mode = "Annotation"
         self.project_a.save()
-        data = self.client_for(self.manager).get("/projects/%d/" % self.project_a.pk).json()
+        data = (
+            self.client_for(self.manager)
+            .get("/projects/%d/" % self.project_a.pk)
+            .json()
+        )
         self.assertEqual(data["label_config"], good)
         Project.objects.filter(pk=self.project_a.pk).update(label_config=HYPERTEXT)
-        data = self.client_for(self.manager).get("/projects/%d/" % self.project_a.pk).json()
+        data = (
+            self.client_for(self.manager)
+            .get("/projects/%d/" % self.project_a.pk)
+            .json()
+        )
         self.assertEqual(
             data["label_config"],
-            ProjectRegistry.get_instance().get_label_studio_jsx_payload("MonolingualTranslation"),
+            ProjectRegistry.get_instance().get_label_studio_jsx_payload(
+                "MonolingualTranslation"
+            ),
         )
 
     def test_the_project_type_cannot_become_or_stop_being_custom(self):
@@ -652,16 +748,29 @@ class FixedTypesTests(CustomProjectCase):
             fixed = Project.objects.get(pk=self.project_a.pk)
             body = {"title": "t", "project_type": CUSTOM}
             if method == "put":
-                body = dict(client.get("/projects/%d/" % fixed.pk).json(), project_type=CUSTOM)
-            response = getattr(client, method)("/projects/%d/" % fixed.pk, body, format="json")
-            self.assertEqual(response.status_code, 400, (method, response.content[:300]))
+                body = dict(
+                    client.get("/projects/%d/" % fixed.pk).json(), project_type=CUSTOM
+                )
+            response = getattr(client, method)(
+                "/projects/%d/" % fixed.pk, body, format="json"
+            )
+            self.assertEqual(
+                response.status_code, 400, (method, response.content[:300])
+            )
             fixed.refresh_from_db()
             self.assertNotEqual(fixed.project_type, CUSTOM)
             body = {"title": "t", "project_type": "MonolingualTranslation"}
             if method == "put":
-                body = dict(client.get("/projects/%d/" % custom.pk).json(), project_type="MonolingualTranslation")
-            response = getattr(client, method)("/projects/%d/" % custom.pk, body, format="json")
-            self.assertEqual(response.status_code, 400, (method, response.content[:300]))
+                body = dict(
+                    client.get("/projects/%d/" % custom.pk).json(),
+                    project_type="MonolingualTranslation",
+                )
+            response = getattr(client, method)(
+                "/projects/%d/" % custom.pk, body, format="json"
+            )
+            self.assertEqual(
+                response.status_code, 400, (method, response.content[:300])
+            )
             custom.refresh_from_db()
             self.assertEqual(custom.project_type, CUSTOM)
         # an unrelated edit of a custom project (or the same type again) is fine, and keeps the form
@@ -689,10 +798,14 @@ class PublishTests(CustomProjectCase):
             project_type=CUSTOM,
             project_mode="Annotation",
         )
-        version = publish_schema_version(project, presets.preset_json(PRESET), self.owner, preset_id=PRESET)
+        version = publish_schema_version(
+            project, presets.preset_json(PRESET), self.owner, preset_id=PRESET
+        )
         self.assertEqual((version.version, version.preset_id), (1, PRESET))
         self.assertEqual(version.label_config, golden())
-        self.assertEqual(version.schema_sha256, schema_sha256(presets.preset_schema(PRESET)))
+        self.assertEqual(
+            version.schema_sha256, schema_sha256(presets.preset_schema(PRESET))
+        )
         project.refresh_from_db()
         self.assertEqual(project.label_config, golden())
         self.assertTrue(ProjectSchemaVersion.objects.filter(pk=version.pk).exists())
@@ -703,7 +816,9 @@ class PublishTests(CustomProjectCase):
         project = self.made()
         with self.assertRaises(ValueError):
             publish_schema_version(project, presets.preset_json("toxicity"), self.owner)
-        self.assertEqual(ProjectSchemaVersion.objects.filter(project=project).count(), 1)
+        self.assertEqual(
+            ProjectSchemaVersion.objects.filter(project=project).count(), 1
+        )
         project.refresh_from_db()
         self.assertEqual(project.label_config, golden())
 
@@ -711,16 +826,24 @@ class PublishTests(CustomProjectCase):
         from projects.label_config_source import publish_schema_version
 
         with self.assertRaises(ValueError):
-            publish_schema_version(self.project_a, presets.preset_json(PRESET), self.owner)
-        self.assertFalse(ProjectSchemaVersion.objects.filter(project=self.project_a).exists())
+            publish_schema_version(
+                self.project_a, presets.preset_json(PRESET), self.owner
+            )
+        self.assertFalse(
+            ProjectSchemaVersion.objects.filter(project=self.project_a).exists()
+        )
 
     def test_publish_refuses_a_schema_the_validator_refuses(self):
         from projects.annotation_schema.errors import SchemaError
         from projects.label_config_source import publish_schema_version
 
         project = Project.objects.create(
-            title="p", organization_id=self.org, workspace_id=self.ws_a,
-            created_by=self.owner, project_type=CUSTOM, project_mode="Annotation",
+            title="p",
+            organization_id=self.org,
+            workspace_id=self.ws_a,
+            created_by=self.owner,
+            project_type=CUSTOM,
+            project_mode="Annotation",
         )
         bad = presets.preset_json(PRESET)
         bad["title"] = "a<b"
@@ -731,7 +854,9 @@ class PublishTests(CustomProjectCase):
     def test_the_version_rows_are_saved_one_by_one(self):
         """bulk_create is refused by the model, so publish must (and does) use save()."""
         project = self.made()
-        self.assertEqual(ProjectSchemaVersion.objects.filter(project=project).count(), 1)
+        self.assertEqual(
+            ProjectSchemaVersion.objects.filter(project=project).count(), 1
+        )
         with self.assertRaises(ValueError):
             ProjectSchemaVersion.objects.bulk_create([ProjectSchemaVersion()])
 
@@ -759,24 +884,38 @@ class AnnotatorFlowTests(CustomProjectCase):
     def setUp(self):
         super().setUp()
         self.project = self.made()
+        Project.objects.filter(pk=self.project.pk).update(is_published=True)
         self.project.annotators.add(self.annotator)
         self.client = self.client_for(self.annotator)
 
     def test_pull_next_and_submit(self):
-        pulled = self.client.post("/projects/%d/assign_new_tasks/" % self.project.pk, {}, format="json")
+        pulled = self.client.post(
+            "/projects/%d/assign_new_tasks/" % self.project.pk, {}, format="json"
+        )
         self.assertEqual(pulled.status_code, 200, pulled.content[:300])
         response = self.client.post(
-            "/projects/%d/next/" % self.project.pk, {"mode": "annotation"}, format="json"
+            "/projects/%d/next/" % self.project.pk,
+            {"mode": "annotation"},
+            format="json",
         )
         self.assertEqual(response.status_code, 200, response.content[:300])
         task = response.json()
         self.assertEqual(
-            set(task["data"]), {"record_id", "language", "f_text", "f_url", "f_language_score"}
+            set(task["data"]),
+            {"record_id", "language", "f_text", "f_url", "f_language_score"},
         )
         text = json.dumps(task)
-        for word in ("fields_json", "source_json", "secret_note", "content_hash", "private-name"):
+        for word in (
+            "fields_json",
+            "source_json",
+            "secret_note",
+            "content_hash",
+            "private-name",
+        ):
             self.assertNotIn(word, text)
-        annotation = Annotation.objects.get(task_id=task["id"], completed_by=self.annotator)
+        annotation = Annotation.objects.get(
+            task_id=task["id"], completed_by=self.annotator
+        )
         saved = self.client.patch(
             "/annotation/%d/" % annotation.pk,
             {
@@ -802,20 +941,45 @@ class AnnotatorFlowTests(CustomProjectCase):
         )
         self.assertEqual(response.status_code, 404)
         task = Task.objects.filter(project_id=self.project).first()
-        self.assertEqual(self.client_for(self.outsider).get("/task/%d/" % task.pk).status_code, 404)
-        self.assertEqual(self.client_for(self.annotator_b).get("/task/%d/" % task.pk).status_code, 404)
-
-    def test_export_in_place_is_refused_until_the_custom_export_exists(self):
-        before = list(Task.objects.filter(project_id=self.project).values_list("task_status", "output_data"))
-        for user in (self.owner, self.manager):
-            response = self.client_for(user).post("/projects/%d/project_export/" % self.project.pk)
-            self.assertEqual(response.status_code, 400, response.content[:300])
-            self.assertIn("message", response.json())
         self.assertEqual(
-            before, list(Task.objects.filter(project_id=self.project).values_list("task_status", "output_data"))
+            self.client_for(self.outsider).get("/task/%d/" % task.pk).status_code, 404
         )
         self.assertEqual(
-            self.client_for(self.annotator).post("/projects/%d/project_export/" % self.project.pk).status_code, 403
+            self.client_for(self.annotator_b).get("/task/%d/" % task.pk).status_code,
+            404,
+        )
+
+    def test_export_in_place_is_refused_until_the_custom_export_exists(self):
+        before = list(
+            Task.objects.filter(project_id=self.project).values_list(
+                "task_status", "output_data"
+            )
+        )
+        response = self.client_for(self.owner).post(
+            "/projects/%d/project_export/" % self.project.pk
+        )
+        self.assertEqual(response.status_code, 400, response.content[:300])
+        self.assertIn("message", response.json())
+        # a workspace manager is not allowed to export (as for every project type)
+        self.assertEqual(
+            self.client_for(self.manager)
+            .post("/projects/%d/project_export/" % self.project.pk)
+            .status_code,
+            403,
+        )
+        self.assertEqual(
+            before,
+            list(
+                Task.objects.filter(project_id=self.project).values_list(
+                    "task_status", "output_data"
+                )
+            ),
+        )
+        self.assertEqual(
+            self.client_for(self.annotator)
+            .post("/projects/%d/project_export/" % self.project.pk)
+            .status_code,
+            403,
         )
 
 
@@ -858,29 +1022,41 @@ class DemoCommandTests(CustomProjectCase):
         # an annotator can pull and see them
         client = self.client_for(self.annotator)
         self.assertEqual(
-            client.post("/projects/%d/assign_new_tasks/" % project.pk, {}, format="json").status_code, 200
+            client.post(
+                "/projects/%d/assign_new_tasks/" % project.pk, {}, format="json"
+            ).status_code,
+            200,
         )
 
     def test_every_preset_has_demo_rows_that_fit_its_fields(self):
         for preset_id in presets.preset_ids():
-            self.run_demo(preset=preset_id, workspace=self.ws_a.pk, annotator=self.annotator.pk)
+            self.run_demo(
+                preset=preset_id, workspace=self.ws_a.pk, annotator=self.annotator.pk
+            )
             project = Project.objects.get(title="Pipeline demo: %s" % preset_id)
             schema = presets.preset_schema(preset_id)
             sources = {f.source for f in schema.fields}
-            records = DocumentRecord.objects.filter(instance_id=project.dataset_id.get())
+            records = DocumentRecord.objects.filter(
+                instance_id=project.dataset_id.get()
+            )
             self.assertEqual(records.count(), 20, preset_id)
             for record in records:
                 self.assertEqual(set(record.fields_json), sources, preset_id)
-            self.assertEqual(Task.objects.filter(project_id=project).count(), 20, preset_id)
             self.assertEqual(
-                ProjectSchemaVersion.latest_for(project).schema_sha256, schema_sha256(schema)
+                Task.objects.filter(project_id=project).count(), 20, preset_id
+            )
+            self.assertEqual(
+                ProjectSchemaVersion.latest_for(project).schema_sha256,
+                schema_sha256(schema),
             )
 
     def test_the_defaults_pick_the_oldest_workspace_and_an_owner(self):
         self.run_demo(preset="toxicity")
         project = Project.objects.get(title="Pipeline demo: toxicity")
         self.assertIsNotNone(project.workspace_id)
-        self.assertEqual(project.workspace_id.organization_id, project.organization_id.pk)
+        self.assertEqual(
+            project.workspace_id.organization_id, project.organization_id.pk
+        )
         self.assertEqual(project.annotators.count(), 1)
         person = project.annotators.get()
         self.assertEqual(person.organization_id, project.organization_id.pk)
@@ -890,25 +1066,44 @@ class DemoCommandTests(CustomProjectCase):
         with override_settings(PROD_SECURITY=True):
             with self.assertRaises(CommandError):
                 call_command("pipeline_demo", preset=PRESET, stdout=io.StringIO())
-        self.assertFalse(Project.objects.filter(title__startswith="Pipeline demo").exists())
-        self.assertFalse(DatasetInstance.objects.filter(instance_name__startswith="Pipeline demo").exists())
+        self.assertFalse(
+            Project.objects.filter(title__startswith="Pipeline demo").exists()
+        )
+        self.assertFalse(
+            DatasetInstance.objects.filter(
+                instance_name__startswith="Pipeline demo"
+            ).exists()
+        )
         with override_settings(PROD_SECURITY=True):
-            call_command("pipeline_demo", preset=PRESET, allow_prod=True, stdout=io.StringIO())
-        self.assertTrue(Project.objects.filter(title__startswith="Pipeline demo").exists())
+            call_command(
+                "pipeline_demo", preset=PRESET, allow_prod=True, stdout=io.StringIO()
+            )
+        self.assertTrue(
+            Project.objects.filter(title__startswith="Pipeline demo").exists()
+        )
 
     def test_a_second_run_with_the_same_name_refuses(self):
         self.run_demo(preset=PRESET)
         with self.assertRaises(CommandError):
             self.run_demo(preset=PRESET)
-        self.assertEqual(Project.objects.filter(title="Pipeline demo: %s" % PRESET).count(), 1)
         self.assertEqual(
-            DatasetInstance.objects.filter(instance_name="Pipeline demo: %s" % PRESET).count(), 1
+            Project.objects.filter(title="Pipeline demo: %s" % PRESET).count(), 1
+        )
+        self.assertEqual(
+            DatasetInstance.objects.filter(
+                instance_name="Pipeline demo: %s" % PRESET
+            ).count(),
+            1,
         )
         self.run_demo(preset=PRESET, name="Another demo")
         self.assertTrue(Project.objects.filter(title="Another demo").exists())
 
     def test_bad_arguments_refuse_and_leave_nothing(self):
-        before = (Project.objects.count(), DatasetInstance.objects.count(), DocumentRecord.objects.count())
+        before = (
+            Project.objects.count(),
+            DatasetInstance.objects.count(),
+            DocumentRecord.objects.count(),
+        )
         for options in (
             dict(preset="nope"),
             dict(preset=None),
@@ -922,7 +1117,12 @@ class DemoCommandTests(CustomProjectCase):
             with self.assertRaises(CommandError, msg=str(options)):
                 self.run_demo(**options)
         self.assertEqual(
-            before, (Project.objects.count(), DatasetInstance.objects.count(), DocumentRecord.objects.count())
+            before,
+            (
+                Project.objects.count(),
+                DatasetInstance.objects.count(),
+                DocumentRecord.objects.count(),
+            ),
         )
 
     def test_the_command_is_not_reachable_over_http(self):
@@ -930,16 +1130,26 @@ class DemoCommandTests(CustomProjectCase):
 
         names = {str(p.pattern) for p in get_resolver().url_patterns}
         self.assertFalse([n for n in names if "demo" in n])
-        self.assertEqual(self.client_for(self.owner).post("/projects/pipeline_demo/").status_code, 404)
+        self.assertEqual(
+            self.client_for(self.owner).post("/projects/pipeline_demo/").status_code,
+            404,
+        )
 
 
 class MigrationTests(CustomProjectCase):
     def test_the_project_type_choices_change_produces_no_sql(self):
         from .test_pipeline_migrations import sql_of, statements
 
-        self.assertEqual(statements(sql_of("projects", "0063_custom_annotation_project_type")), [])
         self.assertEqual(
-            statements(sql_of("projects", "0063_custom_annotation_project_type", backwards=True)), []
+            statements(sql_of("projects", "0063_custom_annotation_project_type")), []
+        )
+        self.assertEqual(
+            statements(
+                sql_of(
+                    "projects", "0063_custom_annotation_project_type", backwards=True
+                )
+            ),
+            [],
         )
 
     def test_the_migration_only_changes_choices(self):
@@ -947,10 +1157,15 @@ class MigrationTests(CustomProjectCase):
             "projects", "0063_custom_annotation_project_type"
         )
         self.assertEqual(
-            [(type(op).__name__, op.model_name, op.name) for op in migration.operations],
+            [
+                (type(op).__name__, op.model_name, op.name)
+                for op in migration.operations
+            ],
             [("AlterField", "project", "project_type")],
         )
-        self.assertEqual(migration.dependencies, [("projects", "0062_projectschemaversion")])
+        self.assertEqual(
+            migration.dependencies, [("projects", "0062_projectschemaversion")]
+        )
 
 
 PROJECTS_BEFORE = ("projects", "0062_projectschemaversion")
@@ -982,7 +1197,8 @@ class ForwardAndBackTests(TransactionTestCase):
     def file_nodes(self):
         with connection.cursor() as cursor:
             cursor.execute(
-                "SELECT relname, relfilenode FROM pg_class WHERE relname = ANY(%s)", [LIVE_TABLES]
+                "SELECT relname, relfilenode FROM pg_class WHERE relname = ANY(%s)",
+                [LIVE_TABLES],
             )
             return dict(cursor.fetchall())
 
@@ -998,7 +1214,9 @@ class ForwardAndBackTests(TransactionTestCase):
         Organization = apps.get_model("organizations", "Organization")
         Project = apps.get_model("projects", "Project")
         org = Organization.objects.create(title="Old org")
-        for number, kind in enumerate(("MonolingualTranslation", "TextAuditing", "TranslationEditing")):
+        for number, kind in enumerate(
+            ("MonolingualTranslation", "TextAuditing", "TranslationEditing")
+        ):
             Project.objects.create(
                 title="Old project %d" % number,
                 organization_id=org,
@@ -1012,7 +1230,9 @@ class ForwardAndBackTests(TransactionTestCase):
         for round_number in (1, 2):
             self.migrate(PROJECTS_NEW)
             self.assertEqual(self.projects(), before, round_number)
-            self.assertEqual(self.file_nodes(), nodes, "an existing table was rewritten")
+            self.assertEqual(
+                self.file_nodes(), nodes, "an existing table was rewritten"
+            )
             from projects.models import Project as RealProject
 
             RealProject.objects.create(
@@ -1024,5 +1244,7 @@ class ForwardAndBackTests(TransactionTestCase):
             # a project of the new type does not stop the old ones going back (only the choices change)
             self.migrate(PROJECTS_BEFORE)
             self.assertEqual(self.projects()[:3], before, round_number)
-            self.assertEqual(self.file_nodes(), nodes, "an existing table was rewritten")
+            self.assertEqual(
+                self.file_nodes(), nodes, "an existing table was rewritten"
+            )
             RealProject.objects.filter(title__startswith="New custom").delete()
