@@ -3,6 +3,7 @@
 These tests need no database. ``dataset/document_records.py`` imports nothing from Django (an AST scan below checks
 it), so the same rules can later run in the import worker.
 """
+
 import ast
 import datetime
 import json
@@ -14,7 +15,7 @@ from dataset import document_records as dr
 
 KEY_PATTERN = r"^[a-z][a-z0-9_]{0,63}$"
 
-NFC_TEXT = "café অ্য"  # "café" and a Bengali conjunct
+NFC_TEXT = "caf\u00e9 \u0985\u09cd\u09af"  # "caf\u00e9" and a Bengali conjunct
 NFD_TEXT = unicodedata.normalize("NFD", NFC_TEXT)
 
 WORDS = (
@@ -34,6 +35,21 @@ def make_text(seed, words=700):
     for _ in range(words):
         state = (state * 6364136223846793005 + 1442695040888963407) % (1 << 64)
         out.append(WORDS[(state >> 33) % len(WORDS)])
+    return " ".join(out)
+
+
+def gibberish(seed, words=700):
+    """Words made of random letters: text that shares no vocabulary with anything else."""
+    out = []
+    state = seed * 40503 + 7
+    for _ in range(words):
+        state = (state * 6364136223846793005 + 1442695040888963407) % (1 << 64)
+        length = 3 + (state >> 60) % 6
+        word = ""
+        for _ in range(length):
+            state = (state * 6364136223846793005 + 1442695040888963407) % (1 << 64)
+            word += chr(97 + (state >> 40) % 26)
+        out.append(word)
     return " ".join(out)
 
 
@@ -73,18 +89,30 @@ class SlugKeyTests(TestCase):
         self.assertEqual(dr.slug_key("a.b/c"), "a_b_c")
 
     def test_accents_are_folded_and_other_scripts_fall_back(self):
-        self.assertEqual(dr.slug_key("Café Name"), "cafe_name")
-        self.assertEqual(dr.slug_key("ভাষা"), "col")  # a Bengali header
+        self.assertEqual(dr.slug_key("Caf\u00e9 Name"), "cafe_name")
+        self.assertEqual(
+            dr.slug_key("\u09ad\u09be\u09b7\u09be"), "col"
+        )  # a Bengali header
         self.assertEqual(dr.slug_key(""), "col")
         self.assertEqual(dr.slug_key("   "), "col")
-        self.assertEqual(dr.slug_key("‮\u0000"), "col")
+        self.assertEqual(dr.slug_key("\u202e\u0000"), "col")
 
     def test_a_digit_start_gets_a_letter_first(self):
         self.assertEqual(dr.slug_key("2nd column"), "c_2nd_column")
         self.assertEqual(dr.slug_key("_x"), "x")
 
     def test_every_result_is_a_valid_key_and_at_most_64_long(self):
-        for name in ["x" * 200, "a b " * 50, "ß" * 80, "0" * 70, "-" * 5, "A_" * 40, None, 12, "\n"]:
+        for name in [
+            "x" * 200,
+            "a b " * 50,
+            "\u00df" * 80,
+            "0" * 70,
+            "-" * 5,
+            "A_" * 40,
+            None,
+            12,
+            "\n",
+        ]:
             with self.subTest(name=repr(name)[:30]):
                 key = dr.slug_key(name)
                 self.assertRegex(key, KEY_PATTERN)
@@ -100,7 +128,7 @@ class SlugKeyTests(TestCase):
             self.assertRegex(key, KEY_PATTERN)
 
     def test_empty_headers_get_distinct_keys(self):
-        self.assertEqual(dr.slug_keys(["", "ভ", "!!"]), ["col", "col_2", "col_3"])
+        self.assertEqual(dr.slug_keys(["", "\u09ad", "!!"]), ["col", "col_2", "col_3"])
 
 
 class CleanCellTests(TestCase):
@@ -114,12 +142,12 @@ class CleanCellTests(TestCase):
 
     def test_nul_becomes_the_replacement_character(self):
         cleaned, flags = dr.clean_cell("a\x00b\x00")
-        self.assertEqual(cleaned, "a�b�")
+        self.assertEqual(cleaned, "a\ufffdb\ufffd")
         self.assertEqual(flags, ("nul",))
 
     def test_lone_surrogates_become_the_replacement_character(self):
         cleaned, flags = dr.clean_cell("x\ud800y\udc00z")
-        self.assertEqual(cleaned, "x�y�z")
+        self.assertEqual(cleaned, "x\ufffdy\ufffdz")
         self.assertEqual(flags, ("surrogate",))
         cleaned.encode("utf-8")  # must be storable
 
@@ -130,7 +158,7 @@ class CleanCellTests(TestCase):
         self.assertEqual(flags, ())
 
     def test_bengali_joiners_and_marks_are_kept(self):
-        text = "ক্‍ষ ক্ষ"
+        text = "\u0995\u09cd\u200d\u09b7 \u0995\u09cd\u09b7"
         self.assertEqual(dr.clean_cell(text), (text, ()))
 
     def test_strings_are_cut_at_one_hundred_thousand_characters(self):
@@ -151,17 +179,21 @@ class CleanCellTests(TestCase):
         self.assertEqual(flags, ("nul", "truncated"))
 
     def test_lists_and_objects_become_compact_json_text(self):
-        cleaned, flags = dr.clean_cell({"b": [1, 2], "a": "ক"})
-        self.assertEqual(cleaned, '{"a":"ক","b":[1,2]}')
+        cleaned, flags = dr.clean_cell({"b": [1, 2], "a": "\u0995"})
+        self.assertEqual(cleaned, '{"a":"\u0995","b":[1,2]}')
         self.assertEqual(flags, ("json",))
         cleaned, flags = dr.clean_cell([1, "x", None])
         self.assertEqual(cleaned, '[1,"x",null]')
         self.assertEqual(flags, ("json",))
 
     def test_json_text_is_cleaned_and_cut_like_any_other_string(self):
-        cleaned, flags = dr.clean_cell({"k": "a\x00"})
-        self.assertNotIn("\x00", cleaned)
-        self.assertEqual(flags, ("json", "nul"))
+        cleaned, flags = dr.clean_cell({"k": "a\x00", "s": "x\ud800"})
+        self.assertNotIn(
+            "\x00", cleaned
+        )  # JSON writes a NUL as the six characters \u0000
+        self.assertIn("\\u0000", cleaned)
+        self.assertNotIn("\ud800", cleaned)
+        self.assertEqual(flags, ("json", "surrogate"))
         cleaned, flags = dr.clean_cell(["x" * 100001])
         self.assertEqual(len(cleaned), 100000)
         self.assertEqual(flags, ("json", "truncated"))
@@ -169,7 +201,7 @@ class CleanCellTests(TestCase):
     def test_a_spreadsheet_date_becomes_text(self):
         cleaned, flags = dr.clean_cell(datetime.datetime(2026, 1, 2, 3, 4, 5))
         self.assertEqual(cleaned, "2026-01-02T03:04:05")
-        self.assertEqual(flags, ("json",))
+        self.assertEqual(flags, ("converted",))
         cleaned, _ = dr.clean_cell(datetime.date(2026, 1, 2))
         self.assertEqual(cleaned, "2026-01-02")
 
@@ -190,7 +222,9 @@ class PackFieldsTests(TestCase):
         fields, cleaned = dr.pack_fields(
             [("text", "hello"), ("Lang Score", 0.9), ("=cmd", "x"), ("url", None)]
         )
-        self.assertEqual(fields, {"text": "hello", "lang_score": 0.9, "cmd": "x", "url": None})
+        self.assertEqual(
+            fields, {"text": "hello", "lang_score": 0.9, "cmd": "x", "url": None}
+        )
         self.assertEqual(cleaned, {})
 
     def test_colliding_keys_are_kept_apart(self):
@@ -198,7 +232,9 @@ class PackFieldsTests(TestCase):
         self.assertEqual(fields, {"a_b": "1", "a_b_2": "2"})
 
     def test_cleaning_flags_are_reported_per_key(self):
-        fields, cleaned = dr.pack_fields([("text", "a\x00"), ("n", 1), ("meta", {"k": 1})])
+        fields, cleaned = dr.pack_fields(
+            [("text", "a\x00"), ("n", 1), ("meta", {"k": 1})]
+        )
         self.assertEqual(cleaned, {"text": ["nul"], "meta": ["json"]})
 
     def test_at_most_64_keys(self):
@@ -214,7 +250,7 @@ class PackFieldsTests(TestCase):
             dr.pack_fields([("c%d" % i, big) for i in range(6)])  # 600,000 bytes
 
     def test_the_size_is_counted_in_bytes_not_characters(self):
-        three_bytes = "ক" * 100000  # 300,000 bytes
+        three_bytes = "\u0995" * 100000  # 300,000 bytes
         with self.assertRaises(dr.RecordTooLarge):
             dr.pack_fields([("a", three_bytes), ("b", three_bytes)])
 
@@ -227,12 +263,17 @@ class PackFieldsTests(TestCase):
 class HashTests(TestCase):
     def test_normalise_collapses_whitespace_and_composes(self):
         self.assertEqual(dr.normalise_for_hash("  a \t b\n\nc  "), "a b c")
-        self.assertEqual(dr.normalise_for_hash(NFD_TEXT), dr.normalise_for_hash(NFC_TEXT))
+        self.assertEqual(
+            dr.normalise_for_hash(NFD_TEXT), dr.normalise_for_hash(NFC_TEXT)
+        )
         self.assertEqual(dr.normalise_for_hash(""), "")
-        self.assertEqual(dr.normalise_for_hash("a b c"), "a b c")
+        self.assertEqual(dr.normalise_for_hash("a\u00a0b\u2003c"), "a b c")
 
     def test_the_joiner_is_not_whitespace(self):
-        self.assertNotEqual(dr.normalise_for_hash("ক্‍ষ"), dr.normalise_for_hash("ক্ষ"))
+        self.assertNotEqual(
+            dr.normalise_for_hash("\u0995\u09cd\u200d\u09b7"),
+            dr.normalise_for_hash("\u0995\u09cd\u09b7"),
+        )
 
     def test_content_hash_of_the_text_field_ignores_whitespace_and_normal_form(self):
         a = dr.content_hash({"text": NFC_TEXT + "  more   words", "url": "u1"})
@@ -241,8 +282,12 @@ class HashTests(TestCase):
         self.assertRegex(a, r"^[0-9a-f]{64}$")
 
     def test_a_different_text_has_a_different_hash(self):
-        self.assertNotEqual(dr.content_hash({"text": "one"}), dr.content_hash({"text": "two"}))
-        self.assertNotEqual(dr.content_hash({"text": "a b"}), dr.content_hash({"text": "ab"}))
+        self.assertNotEqual(
+            dr.content_hash({"text": "one"}), dr.content_hash({"text": "two"})
+        )
+        self.assertNotEqual(
+            dr.content_hash({"text": "a b"}), dr.content_hash({"text": "ab"})
+        )
 
     def test_without_a_text_field_all_fields_are_hashed_in_a_stable_order(self):
         a = dr.content_hash({"input_text": "x", "output_text": "y"})
@@ -251,7 +296,9 @@ class HashTests(TestCase):
         self.assertNotEqual(a, dr.content_hash({"input_text": "x", "output_text": "z"}))
 
     def test_a_text_field_that_is_not_text_falls_back_to_all_fields(self):
-        self.assertNotEqual(dr.content_hash({"text": 5, "a": 1}), dr.content_hash({"text": 5, "a": 2}))
+        self.assertNotEqual(
+            dr.content_hash({"text": 5, "a": 1}), dr.content_hash({"text": 5, "a": 2})
+        )
 
     def test_primary_text(self):
         self.assertEqual(dr.primary_text({"text": "x"}), "x")
@@ -262,14 +309,26 @@ class HashTests(TestCase):
         a = dr.copy_source_key(3, 2, 1)
         self.assertEqual(a, dr.copy_source_key(3, 2, 1))
         self.assertRegex(a, r"^[0-9a-f]{64}$")
-        self.assertEqual(len({a, dr.copy_source_key(4, 2, 1), dr.copy_source_key(3, 5, 1), dr.copy_source_key(3, 2, 9)}), 4)
+        self.assertEqual(
+            len(
+                {
+                    a,
+                    dr.copy_source_key(4, 2, 1),
+                    dr.copy_source_key(3, 5, 1),
+                    dr.copy_source_key(3, 2, 9),
+                }
+            ),
+            4,
+        )
 
 
 class SimHashTests(TestCase):
     def test_equal_texts_and_normal_form_variants_have_equal_hashes(self):
         base = make_text(1)
         self.assertEqual(dr.simhash64(base), dr.simhash64(base))
-        self.assertEqual(dr.simhash64(base), dr.simhash64("  " + base.replace(" ", "  ", 20) + "\n"))
+        self.assertEqual(
+            dr.simhash64(base), dr.simhash64("  " + base.replace(" ", "  ", 20) + "\n")
+        )
         self.assertEqual(dr.simhash64(NFC_TEXT * 5), dr.simhash64(NFD_TEXT * 5))
 
     def test_the_value_fits_a_signed_64_bit_column(self):
@@ -284,7 +343,9 @@ class SimHashTests(TestCase):
         self.assertNotEqual(base, near)
         self.assertLessEqual(dr.hamming(dr.simhash64(base), dr.simhash64(near)), 3)
         for seed in (3, 4, 5, 6):
-            self.assertGreater(dr.hamming(dr.simhash64(base), dr.simhash64(make_text(seed))), 10)
+            self.assertGreater(
+                dr.hamming(dr.simhash64(base), dr.simhash64(gibberish(seed))), 10
+            )
 
     def test_text_with_no_words_has_no_hash(self):
         self.assertIsNone(dr.simhash64(""))

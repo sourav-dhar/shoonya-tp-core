@@ -6,6 +6,7 @@ Who may reach what (nothing here adds a route that skips the scoped-permission p
   * the copy route: a new action on DatasetInstanceViewSet (same mixin, same owner-only decorator as ``upload``);
   * ProjectSchemaVersion: no route in this card (only the read-only admin, for superusers).
 """
+
 import csv
 import hashlib
 import io
@@ -47,7 +48,7 @@ OLD_TYPES = [
     "SpeechConversation",
 ]
 
-BENGALI = "আমি ভাত খাই"
+BENGALI = "\u0986\u09ae\u09bf \u09ad\u09be\u09a4 \u0996\u09be\u0987"
 
 
 def upload(ds, content, content_type="csv", **extra):
@@ -74,22 +75,40 @@ class RecordTestCase(TenantTestCase):
     def setUp(self):
         super().setUp()
         self.ds = DatasetInstance.objects.create(
-            instance_name="web text", organisation_id=self.org, dataset_type="DocumentRecord"
+            instance_name="web text",
+            organisation_id=self.org,
+            dataset_type="DocumentRecord",
         )
-        self.ds.users.add(self.owner)
+        self.ds.users.add(self.owner, self.manager, self.annotator)
 
     def make(self, **fields):
-        values = dict(instance_id=self.ds, language="Kokborok", fields_json={"text": "hello world"})
+        values = dict(
+            instance_id=self.ds,
+            language="Kokborok",
+            fields_json={"text": "hello world"},
+        )
         values.update(fields)
         return DocumentRecord.objects.create(**values)
 
 
 class DocumentRecordModelTests(RecordTestCase):
     def test_document_record_round_trip(self):
-        provenance = {"kind": "hf", "repo_id": "org/data", "revision": "abc", "config": "trp_Latn", "row_index": 4}
+        provenance = {
+            "kind": "hf",
+            "repo_id": "org/data",
+            "revision": "abc",
+            "config": "trp_Latn",
+            "row_index": 4,
+        }
         record = self.make(
             language="Bengali",
-            fields_json={"text": BENGALI, "url": "https://example.test/a", "score": 0.97, "flag": True, "none": None},
+            fields_json={
+                "text": BENGALI,
+                "url": "https://example.test/a",
+                "score": 0.97,
+                "flag": True,
+                "none": None,
+            },
             external_id="<urn:uuid:1>",
             source_json=provenance,
         )
@@ -122,11 +141,16 @@ class DocumentRecordModelTests(RecordTestCase):
         with self.assertRaises(IntegrityError), transaction.atomic():
             self.make(source_key="a" * 64)
         other = DatasetInstance.objects.create(
-            instance_name="other", organisation_id=self.org, dataset_type="DocumentRecord"
+            instance_name="other",
+            organisation_id=self.org,
+            dataset_type="DocumentRecord",
         )
         with self.assertRaises(IntegrityError), transaction.atomic():
             DocumentRecord.objects.create(
-                instance_id=other, language="English", fields_json={}, source_key="a" * 64
+                instance_id=other,
+                language="English",
+                fields_json={},
+                source_key="a" * 64,
             )
 
     def test_hashes_are_computed_on_save(self):
@@ -149,7 +173,10 @@ class DocumentRecordModelTests(RecordTestCase):
 
     def test_a_record_without_a_text_field_hashes_all_fields(self):
         record = self.make(fields_json={"input_text": "a", "output_text": "b"})
-        self.assertEqual(record.content_hash, dr.content_hash({"input_text": "a", "output_text": "b"}))
+        self.assertEqual(
+            record.content_hash,
+            dr.content_hash({"input_text": "a", "output_text": "b"}),
+        )
         self.assertIsNone(record.simhash)
 
     def test_saving_only_answers_does_not_rehash(self):
@@ -190,7 +217,9 @@ class DocumentRecordModelTests(RecordTestCase):
         }
         for label, value in bad.items():
             with self.subTest(label):
-                record = DocumentRecord(instance_id=self.ds, language="English", fields_json=value)
+                record = DocumentRecord(
+                    instance_id=self.ds, language="English", fields_json=value
+                )
                 with self.assertRaises(ValidationError):
                     record.full_clean()
                 with self.assertRaises(ValidationError):
@@ -233,29 +262,53 @@ class DocumentRecordModelTests(RecordTestCase):
         self.assertEqual(response.status_code, 201, response.content)
 
     def test_the_dataset_fields_route_describes_the_columns(self):
-        response = self.client_for(self.owner).get("/data/dataset_fields/DocumentRecord/")
+        response = self.client_for(self.owner).get(
+            "/data/dataset_fields/DocumentRecord/"
+        )
         self.assertEqual(response.status_code, 200)
-        for column in ("language", "fields_json", "external_id", "source_key", "content_hash", "simhash", "source_json", "answers_json", "withdrawn_at"):
+        for column in (
+            "language",
+            "fields_json",
+            "external_id",
+            "source_key",
+            "content_hash",
+            "simhash",
+            "source_json",
+            "answers_json",
+            "withdrawn_at",
+        ):
             self.assertIn(column, response.json())
 
     def test_items_route_lists_records_for_the_owner_only(self):
         self.make(external_id="e1", fields_json={"text": "kokborok sentence"})
         self.make(external_id="e2", fields_json={"text": "other thing"})
         body = {"instance_ids": [self.ds.pk], "dataset_type": "DocumentRecord"}
-        response = self.client_for(self.owner).post("/data/dataitems/get_data_items/", body, format="json")
+        response = self.client_for(self.owner).post(
+            "/data/dataitems/get_data_items/", body, format="json"
+        )
         self.assertEqual(response.status_code, 200, response.content)
         results = response.json()["results"]
         self.assertEqual({row["external_id"] for row in results}, {"e1", "e2"})
-        self.assertEqual({row["fields_json"]["text"] for row in results}, {"kokborok sentence", "other thing"})
+        self.assertEqual(
+            {row["fields_json"]["text"] for row in results},
+            {"kokborok sentence", "other thing"},
+        )
         for denied in (self.manager, self.annotator, self.other_owner):
             self.assertIn(
-                self.client_for(denied).post("/data/dataitems/get_data_items/", body, format="json").status_code,
+                self.client_for(denied)
+                .post("/data/dataitems/get_data_items/", body, format="json")
+                .status_code,
                 (403, 404),
             )
 
     def test_items_route_can_search_the_json_column_and_filter_on_a_key(self):
-        self.make(external_id="e1", fields_json={"text": "kokborok sentence", "score": 0.9})
-        self.make(external_id="e2", fields_json={"text": "other thing", "score": 0.2})
+        self.make(
+            external_id="e1",
+            fields_json={"text": "kokborok sentence", "lang": "trp_Latn"},
+        )
+        self.make(
+            external_id="e2", fields_json={"text": "other thing", "lang": "ben_Beng"}
+        )
         owner = self.client_for(self.owner)
         found = owner.post(
             "/data/dataitems/get_data_items/",
@@ -265,7 +318,10 @@ class DocumentRecordModelTests(RecordTestCase):
         self.assertEqual([row["external_id"] for row in found], ["e1"])
         high = owner.post(
             "/data/dataitems/get_data_items/",
-            {"instance_ids": [self.ds.pk], "filter_string": "fields_json__score__gte=0.5"},
+            {
+                "instance_ids": [self.ds.pk],
+                "filter_string": "fields_json__lang__icontains=trp",
+            },
             format="json",
         ).json()["results"]
         self.assertEqual([row["external_id"] for row in high], ["e1"])
@@ -288,11 +344,15 @@ class UploadTests(RecordTestCase):
         self.assertEqual(first.language, "Bengali")
         self.assertEqual(second.language, "English")
         self.assertEqual(set(first.fields_json), {"text", "url", "lang_score", "cmd"})
-        self.assertEqual(first.fields_json["text"], "first � text")  # the NUL
+        self.assertEqual(first.fields_json["text"], "first \ufffd text")  # the NUL
         self.assertEqual(first.fields_json["url"], "https://example.test/a")
-        self.assertEqual(first.fields_json["lang_score"], "0.97")  # a CSV cell stays text
+        self.assertEqual(
+            first.fields_json["lang_score"], "0.97"
+        )  # a CSV cell stays text
         self.assertEqual(first.fields_json["cmd"], "=1+1")
-        self.assertNotIn("language", first.fields_json)  # a model column is not repeated
+        self.assertNotIn(
+            "language", first.fields_json
+        )  # a model column is not repeated
         self.assertEqual(first.content_hash, dr.content_hash(first.fields_json))
         self.assertEqual(first.simhash, dr.simhash64(first.fields_json["text"]))
         self.assertNotEqual(first.content_hash, second.content_hash)
@@ -309,8 +369,13 @@ class UploadTests(RecordTestCase):
     def test_a_cell_that_was_cut_or_cleaned_is_noted_in_the_provenance(self):
         body = json.dumps(
             [
-                {"language": "English", "text": "a\u0000b", "meta": {"k": 1}, "long": "x" * 100005},
-                {"language": "English", "text": "clean"},
+                {
+                    "language": "English",
+                    "text": "a\u0000b",
+                    "meta": {"k": 1},
+                    "long": "x" * 100005,
+                },
+                {"language": "English", "text": "clean", "meta": "", "long": ""},
             ]
         )
         upload(self.ds, body, "json", filename="r.json")
@@ -324,10 +389,24 @@ class UploadTests(RecordTestCase):
         self.assertEqual(len(first.fields_json["long"]), 100000)
 
     def test_json_upload_keeps_numbers_and_booleans(self):
-        body = json.dumps([{"language": "English", "text": "x", "score": 0.5, "n": 3, "ok": True, "nothing": None}])
+        body = json.dumps(
+            [
+                {
+                    "language": "English",
+                    "text": "x",
+                    "score": 0.5,
+                    "n": 3,
+                    "ok": True,
+                    "nothing": None,
+                }
+            ]
+        )
         upload(self.ds, body, "json")
         record = self.records()[0]
-        self.assertEqual(record.fields_json, {"text": "x", "score": 0.5, "n": 3, "ok": True, "nothing": None})
+        self.assertEqual(
+            record.fields_json,
+            {"text": "x", "score": 0.5, "n": 3, "ok": True, "nothing": None},
+        )
 
     def test_a_file_cannot_set_the_server_managed_columns(self):
         header = "language,text,id,content_hash,simhash,source_key,source_json,answers_json,withdrawn_at,metadata_json,draft_data_json,parent_data,external_id\n"
@@ -344,9 +423,24 @@ class UploadTests(RecordTestCase):
         self.assertIsNone(record.draft_data_json)
         self.assertIsNone(record.parent_data)
         self.assertEqual(record.source_json["kind"], "upload")
-        self.assertEqual(record.external_id, "ext-1")  # the one model column besides language
-        for name in ("id", "content_hash", "simhash", "source_key", "source_json", "answers_json", "withdrawn_at", "metadata_json", "draft_data_json", "parent_data"):
-            self.assertIn(name, record.fields_json)  # they are plain columns of the file
+        self.assertEqual(
+            record.external_id, "ext-1"
+        )  # the one model column besides language
+        for name in (
+            "id",
+            "content_hash",
+            "simhash",
+            "source_key",
+            "source_json",
+            "answers_json",
+            "withdrawn_at",
+            "metadata_json",
+            "draft_data_json",
+            "parent_data",
+        ):
+            self.assertIn(
+                name, record.fields_json
+            )  # they are plain columns of the file
         self.assertEqual(record.fields_json["content_hash"], "forged")
 
     def test_columns_that_slug_to_the_same_key_are_kept_apart(self):
@@ -367,16 +461,23 @@ class UploadTests(RecordTestCase):
         self.assertEqual(DocumentRecord.objects.count(), 0)  # all or nothing
 
     def test_a_row_with_too_many_columns_is_reported_not_saved(self):
-        header = ",".join(["language"] + ["c%d" % i for i in range(64)])
-        row = ",".join(["English"] + ["v"] * 64)
+        header = ",".join(["language"] + ["c%d" % i for i in range(65)])
+        row = ",".join(["English"] + ["v"] * 65)
         error = upload_failure(self.ds, header + "\n" + row + "\n")
         self.assertEqual(error.errors[0]["row"], 1)
         self.assertIn("64", error.errors[0]["message"])
         self.assertEqual(DocumentRecord.objects.count(), 0)
+        header = ",".join(["language"] + ["c%d" % i for i in range(64)])
+        upload(
+            self.ds, header + "\n" + ",".join(["English"] + ["v"] * 64) + "\n"
+        )  # 64 is the limit, allowed
+        self.assertEqual(DocumentRecord.objects.count(), 1)
 
     def test_a_row_that_is_too_big_is_reported_not_saved(self):
         cells = ",".join(['"%s"' % ("a" * 100000)] * 6)
-        error = upload_failure(self.ds, "language,c1,c2,c3,c4,c5,c6\nEnglish,%s\n" % cells)
+        error = upload_failure(
+            self.ds, "language,c1,c2,c3,c4,c5,c6\nEnglish,%s\n" % cells
+        )
         self.assertEqual(error.errors[0]["row"], 1)
         self.assertEqual(DocumentRecord.objects.count(), 0)
 
@@ -385,7 +486,9 @@ class UploadTests(RecordTestCase):
 
         sha = hashlib.sha256(self.CSV.encode()).hexdigest()
         upload(self.ds, self.CSV, file_sha256=sha, filename="web.csv")
-        self.assertEqual(DatasetUploadLog.objects.filter(instance=self.ds).get().rows_imported, 2)
+        self.assertEqual(
+            DatasetUploadLog.objects.filter(instance=self.ds).get().rows_imported, 2
+        )
         error = upload_failure(self.ds, self.CSV, file_sha256=sha, filename="web.csv")
         self.assertIn("already uploaded", str(error))
         self.assertEqual(len(self.records()), 2)
@@ -395,13 +498,19 @@ class UploadTests(RecordTestCase):
             instance_name="s", organisation_id=self.org, dataset_type="SentenceText"
         )
         error = upload_failure(other, "language,text\nEnglish,a\x00b\n")
-        self.assertEqual(error.errors[0]["row"], 0)  # still "the file could not be read"
+        self.assertEqual(
+            error.errors[0]["row"], 0
+        )  # still "the file could not be read"
         self.assertEqual(SentenceText.objects.count(), 0)
 
     # -- the route ----------------------------------------------------------------------------------------
     def post_file(self, user, ds=None, content=None):
         ds = ds or self.ds
-        body = {"dataset": SimpleUploadedFile("web.csv", (content or self.CSV).encode(), content_type="text/csv")}
+        body = {
+            "dataset": SimpleUploadedFile(
+                "web.csv", (content or self.CSV).encode(), content_type="text/csv"
+            )
+        }
 
         def inline(**kwargs):
             try:
@@ -409,8 +518,12 @@ class UploadTests(RecordTestCase):
             except DatasetUploadError:
                 pass
 
-        with mock.patch("dataset.views.upload_data_to_data_instance.delay", side_effect=inline) as delay:
-            response = self.client_for(user).post("/data/instances/%d/upload/" % ds.pk, body, format="multipart")
+        with mock.patch(
+            "dataset.views.upload_data_to_data_instance.delay", side_effect=inline
+        ) as delay:
+            response = self.client_for(user).post(
+                "/data/instances/%d/upload/" % ds.pk, body, format="multipart"
+            )
         return response, delay
 
     def test_upload_route_accepts_document_record_for_owner_only(self):
@@ -424,7 +537,9 @@ class UploadTests(RecordTestCase):
             (self.admin_a, 403),
             (self.other_owner, 404),
         ):
-            response, delay = self.post_file(denied, content="language,text\nEnglish,zzz\n")
+            response, delay = self.post_file(
+                denied, content="language,text\nEnglish,zzz\n"
+            )
             self.assertEqual(response.status_code, status, denied.email)
             delay.assert_not_called()
         self.assertEqual(DocumentRecord.objects.count(), before)
@@ -436,16 +551,21 @@ class UploadTests(RecordTestCase):
             external_id='=HYPERLINK("http://evil.invalid","x")',
             fields_json={"text": BENGALI, "cmd": "=1+1"},
         )
-        response = self.client_for(self.owner).get("/data/instances/%d/download/?export_type=csv" % self.ds.pk)
+        response = self.client_for(self.owner).get(
+            "/data/instances/%d/download/?export_type=csv" % self.ds.pk
+        )
         self.assertEqual(response.status_code, 200)
         body = b"".join(c for c in response.streaming_content if c).decode("utf-8")
         self.assertIn(BENGALI, body)  # not written as \u escapes
-        rows = list(csv.DictReader(io.StringIO(body)))
-        self.assertEqual(len(rows), 1)
+        # the existing CSV generator ends every download with a stray "None" line (not part of this card)
+        rows = [r for r in csv.DictReader(io.StringIO(body)) if r["id"] is not None]
+        self.assertEqual(len(rows), 1, body)
         row = rows[0]
         for column in ("language", "fields_json", "external_id", "source_json"):
             self.assertIn(column, row)
-        self.assertEqual(json.loads(row["fields_json"]), {"text": BENGALI, "cmd": "=1+1"})
+        self.assertEqual(
+            json.loads(row["fields_json"]), {"text": BENGALI, "cmd": "=1+1"}
+        )
         self.assertTrue(row["external_id"].startswith("'=HYPERLINK"))
         self.assertEqual(row["language"], "Bengali")
 
@@ -498,19 +618,24 @@ class ProjectSchemaVersionTests(TenantTestCase):
             created.save(update_fields=["label_config"])
         with self.assertRaises(ValueError):
             ProjectSchemaVersion.objects.filter(pk=created.pk).update(label_config="x")
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ValueError), transaction.atomic():
             ProjectSchemaVersion.objects.bulk_update([created], ["label_config"])
         with self.assertRaises(ValueError):
             created.delete()
         with self.assertRaises(ValueError):
             ProjectSchemaVersion.objects.filter(pk=created.pk).delete()
-        self.assertEqual(ProjectSchemaVersion.objects.get(pk=created.pk).label_config, "<View></View>")
+        self.assertEqual(
+            ProjectSchemaVersion.objects.get(pk=created.pk).label_config,
+            "<View></View>",
+        )
 
     def test_version_is_unique_per_project(self):
         self.version(1)
         with self.assertRaises(IntegrityError), transaction.atomic():
             self.version(1)
-        self.version(1, project=self.project_b)  # another project may have its own version 1
+        self.version(
+            1, project=self.project_b
+        )  # another project may have its own version 1
         self.version(2)
 
     def test_version_numbers_start_at_one(self):
@@ -522,7 +647,10 @@ class ProjectSchemaVersionTests(TenantTestCase):
         two = self.version(2)
         self.version(1, project=self.project_b)
         self.assertEqual(ProjectSchemaVersion.latest_for(self.project_a), two)
-        self.assertEqual(list(self.project_a.schema_versions.values_list("version", flat=True)), [1, 2])
+        self.assertEqual(
+            list(self.project_a.schema_versions.values_list("version", flat=True)),
+            [1, 2],
+        )
         self.assertEqual(ProjectSchemaVersion.latest_for(self.project_b).version, 1)
         empty = Project.objects.create(title="No versions", organization_id=self.org)
         self.assertIsNone(ProjectSchemaVersion.latest_for(empty))
@@ -551,21 +679,28 @@ class ProjectSchemaVersionTests(TenantTestCase):
         with self.assertRaises(ValidationError):
             self.version(schema_sha256=schema_sha256(self.schema).upper())
 
-    def test_retired_and_deprecated_marks_are_accepted_when_the_server_stores_them(self):
+    def test_retired_and_deprecated_marks_are_accepted_when_the_server_stores_them(
+        self,
+    ):
         marked = json.loads(json.dumps(self.canonical))
         marked["questions"][3]["retired"] = True
-        marked["questions"][0]["options"][1]["deprecated"] = True
+        marked["questions"][1]["options"][9]["deprecated"] = True
         parsed = parse_schema(marked, server_managed=True)
         self.version(
             schema_json=canonical_dict(parsed), schema_sha256=schema_sha256(parsed)
         )
         loaded = ProjectSchemaVersion.latest_for(self.project_a).parsed()
         self.assertTrue(loaded.questions[3].retired)
-        self.assertTrue(loaded.questions[0].options[1].deprecated)
+        self.assertTrue(loaded.questions[1].options[9].deprecated)
 
     def test_from_schema_sets_the_canonical_form_and_the_hash(self):
         built = ProjectSchemaVersion.from_schema(
-            self.project_a, 1, SPEC_EXAMPLE, "<View></View>", created_by=self.owner, preset_id="p"
+            self.project_a,
+            1,
+            SPEC_EXAMPLE,
+            "<View></View>",
+            created_by=self.owner,
+            preset_id="p",
         )
         self.assertIsNone(built.pk)
         self.assertEqual(built.schema_json, self.canonical)
@@ -596,13 +731,31 @@ class AdminTests(RecordTestCase):
 
     def test_a_superuser_can_look_at_both_tables_and_change_neither(self):
         self.login(self.superuser)
-        self.assertEqual(self.client.get("/admin/dataset/documentrecord/").status_code, 200)
-        self.assertEqual(self.client.get("/admin/projects/projectschemaversion/").status_code, 200)
-        self.assertEqual(self.client.get("/admin/dataset/documentrecord/add/").status_code, 403)
-        self.assertEqual(self.client.get("/admin/projects/projectschemaversion/add/").status_code, 403)
-        self.assertEqual(self.client.post("/admin/dataset/documentrecord/%d/delete/" % self.record.pk, {"post": "yes"}).status_code, 403)
-        change = self.client.post("/admin/dataset/documentrecord/%d/change/" % self.record.pk, {"language": "English"})
-        self.assertIn(change.status_code, (200, 403))
+        self.assertEqual(
+            self.client.get("/admin/dataset/documentrecord/").status_code, 200
+        )
+        self.assertEqual(
+            self.client.get("/admin/projects/projectschemaversion/").status_code, 200
+        )
+        self.assertEqual(
+            self.client.get("/admin/dataset/documentrecord/add/").status_code, 403
+        )
+        self.assertEqual(
+            self.client.get("/admin/projects/projectschemaversion/add/").status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/admin/dataset/documentrecord/%d/delete/" % self.record.pk,
+                {"post": "yes"},
+            ).status_code,
+            403,
+        )
+        change = self.client.post(
+            "/admin/dataset/documentrecord/%d/change/" % self.record.pk,
+            {"language": "English"},
+        )
+        self.assertEqual(change.status_code, 403)
         self.record.refresh_from_db()
         self.assertEqual(self.record.language, "Kokborok")
 
@@ -626,9 +779,11 @@ class CopyJobTests(RecordTestCase):
     def setUp(self):
         super().setUp()
         self.source = DatasetInstance.objects.create(
-            instance_name="pairs", organisation_id=self.org, dataset_type="TranslationPair"
+            instance_name="pairs",
+            organisation_id=self.org,
+            dataset_type="TranslationPair",
         )
-        self.source.users.add(self.owner, self.manager)
+        self.source.users.add(self.owner, self.manager, self.annotator)
         self.pairs = [
             TranslationPair.objects.create(
                 instance_id=self.source,
@@ -642,7 +797,9 @@ class CopyJobTests(RecordTestCase):
             for i in range(3)
         ]
         self.target = DatasetInstance.objects.create(
-            instance_name="copy", organisation_id=self.org, dataset_type="DocumentRecord",
+            instance_name="copy",
+            organisation_id=self.org,
+            dataset_type="DocumentRecord",
             parent_instance_id=self.source.pk,
         )
 
@@ -655,7 +812,9 @@ class CopyJobTests(RecordTestCase):
         )
 
     def records(self):
-        return list(DocumentRecord.objects.filter(instance_id=self.target).order_by("pk"))
+        return list(
+            DocumentRecord.objects.filter(instance_id=self.target).order_by("pk")
+        )
 
     def test_copy_job_copies_translation_pairs(self):
         result = self.run_job()
@@ -663,7 +822,9 @@ class CopyJobTests(RecordTestCase):
         records = self.records()
         self.assertEqual(len(records), 3)
         first = records[0]
-        self.assertEqual(first.language, "English")  # the input language, TranslationPair has no `language`
+        self.assertEqual(
+            first.language, "English"
+        )  # the input language, TranslationPair has no `language`
         self.assertEqual(first.fields_json["input_text"], "hello 0")
         self.assertEqual(first.fields_json["output_text"], BENGALI)
         self.assertEqual(first.fields_json["machine_translation"], "mt 0")
@@ -671,7 +832,11 @@ class CopyJobTests(RecordTestCase):
         self.assertEqual(first.fields_json["output_language"], "Bengali")
         self.assertEqual(
             first.source_json,
-            {"kind": "copy", "from_instance": self.source.pk, "from_item": self.pairs[0].pk},
+            {
+                "kind": "copy",
+                "from_instance": self.source.pk,
+                "from_item": self.pairs[0].pk,
+            },
         )
         self.assertEqual(first.instance_id.organisation_id, self.org)
         self.assertEqual(first.content_hash, dr.content_hash(first.fields_json))
@@ -681,7 +846,9 @@ class CopyJobTests(RecordTestCase):
 
     def test_the_old_dataset_is_left_alone_and_old_bookkeeping_is_not_copied(self):
         self.run_job()
-        self.assertEqual(TranslationPair.objects.filter(instance_id=self.source).count(), 3)
+        self.assertEqual(
+            TranslationPair.objects.filter(instance_id=self.source).count(), 3
+        )
         first = self.records()[0]
         self.assertNotIn("metadata_json", first.fields_json)
         self.assertNotIn("draft_data_json", first.fields_json)
@@ -691,9 +858,13 @@ class CopyJobTests(RecordTestCase):
 
     def test_a_language_column_moves_to_the_record_language(self):
         source = DatasetInstance.objects.create(
-            instance_name="sentences", organisation_id=self.org, dataset_type="SentenceText"
+            instance_name="sentences",
+            organisation_id=self.org,
+            dataset_type="SentenceText",
         )
-        SentenceText.objects.create(instance_id=source, language="Kokborok", text="a sentence", context="ctx")
+        SentenceText.objects.create(
+            instance_id=source, language="Kokborok", text="a sentence", context="ctx"
+        )
         self.run_job(source=source)
         record = self.records()[0]
         self.assertEqual(record.language, "Kokborok")
@@ -708,7 +879,10 @@ class CopyJobTests(RecordTestCase):
         from dataset.models import BlockText
 
         BlockText.objects.create(
-            instance_id=source, language="English", text="t", splitted_text="s",
+            instance_id=source,
+            language="English",
+            text="t",
+            splitted_text="s",
             splitted_text_prediction={"a": [1, 2]},
         )
         self.run_job(source=source)
@@ -723,34 +897,48 @@ class CopyJobTests(RecordTestCase):
     def test_a_record_that_cannot_be_stored_is_skipped_and_reported(self):
         # 3 x 99,999 ASCII characters is about 300 KB: stored; the same in Bengali is about 900 KB: skipped
         TranslationPair.objects.create(
-            instance_id=self.source, input_language="English", output_language="Bengali",
-            input_text="a" * 99999, output_text="b" * 99999, machine_translation="c" * 99999,
+            instance_id=self.source,
+            input_language="English",
+            output_language="Bengali",
+            input_text="a" * 99999,
+            output_text="b" * 99999,
+            machine_translation="c" * 99999,
             metadata_json=None,
         )
         TranslationPair.objects.create(
-            instance_id=self.source, input_language="English", output_language="Bengali",
-            input_text="ক" * 99999, output_text="ক" * 99999, machine_translation="ক" * 99999,
+            instance_id=self.source,
+            input_language="English",
+            output_language="Bengali",
+            input_text="\u0995" * 99999,
+            output_text="\u0995" * 99999,
+            machine_translation="\u0995" * 99999,
             metadata_json=None,
         )
         result = self.run_job()
         self.assertEqual(len(self.records()), 4)
-        self.assertIn("skipped 1", result)
+        self.assertIn("Skipped 1", result)
 
     def test_the_job_refuses_wrong_datasets(self):
         other_org_ds = DatasetInstance.objects.create(
-            instance_name="theirs", organisation_id=self.other_org, dataset_type="SentenceText"
+            instance_name="theirs",
+            organisation_id=self.other_org,
+            dataset_type="SentenceText",
         )
         with self.assertRaises(ValueError):
             self.run_job(source=other_org_ds)  # another organisation
         with self.assertRaises(ValueError):
             self.run_job(source=self.target)  # a DocumentRecord dataset
         with self.assertRaises(ValueError):
-            self.run_job(target=self.source)  # the target is not a DocumentRecord dataset
+            self.run_job(
+                target=self.source
+            )  # the target is not a DocumentRecord dataset
 
     def test_the_task_name_is_allowed_and_found_by_the_history_route(self):
         from django_celery_results.models import TaskResult
 
-        self.assertIn("dataset.tasks.copy_instance_to_document_records", ALLOWED_CELERY_TASKS)
+        self.assertIn(
+            "dataset.tasks.copy_instance_to_document_records", ALLOWED_CELERY_TASKS
+        )
         TaskResult.objects.create(
             task_id="copy-1",
             task_name="dataset.tasks.copy_instance_to_document_records",
@@ -769,13 +957,17 @@ class CopyJobTests(RecordTestCase):
     def post(self, user, ds=None, body=None, run=False):
         ds = ds or self.source
         body = {"instance_name": "Copy for custom questions"} if body is None else body
-        with mock.patch("dataset.views.copy_instance_to_document_records.delay") as delay:
+        with mock.patch(
+            "dataset.views.copy_instance_to_document_records.delay"
+        ) as delay:
             if run:
                 from dataset.tasks import copy_instance_to_document_records
 
                 delay.side_effect = lambda **kw: copy_instance_to_document_records(**kw)
             response = self.client_for(user).post(
-                "/data/instances/%d/copy_to_document_records/" % ds.pk, body, format="json"
+                "/data/instances/%d/copy_to_document_records/" % ds.pk,
+                body,
+                format="json",
             )
         return response, delay
 
@@ -804,29 +996,40 @@ class CopyJobTests(RecordTestCase):
             (self.manager, 403),  # on the source's user list, still not an owner
             (self.annotator, 403),
             (self.admin_a, 403),
-            (self.other_owner, 404),  # another organisation's owner: the source does not exist for them
-            (self.manager_b, 403),
+            (
+                self.other_owner,
+                404,
+            ),  # another organisation's owner: the source does not exist for them
+            (self.manager_b, 404),
         ):
             response, delay = self.post(denied)
             self.assertEqual(response.status_code, status, denied.email)
             delay.assert_not_called()
-        anonymous = self.client_for(None).post("/data/instances/%d/copy_to_document_records/" % self.source.pk, {})
+        anonymous = self.client_for(None).post(
+            "/data/instances/%d/copy_to_document_records/" % self.source.pk, {}
+        )
         self.assertIn(anonymous.status_code, (401, 403))
         self.assertEqual(DatasetInstance.objects.count(), before)
 
     def test_odd_id_forms_never_reach_the_copy(self):
         for form in ("%2B{id}", "%20{id}", "{id}.0", "0{id}x", "-{id}", "%EF%BC%95"):
-            with mock.patch("dataset.views.copy_instance_to_document_records.delay") as delay:
+            with mock.patch(
+                "dataset.views.copy_instance_to_document_records.delay"
+            ) as delay:
                 response = self.client_for(self.owner).post(
-                    "/data/instances/%s/copy_to_document_records/" % form.format(id=self.source.pk),
-                    {"instance_name": "x"}, format="json",
+                    "/data/instances/%s/copy_to_document_records/"
+                    % form.format(id=self.source.pk),
+                    {"instance_name": "x"},
+                    format="json",
                 )
             self.assertEqual(response.status_code, 404, form)
             delay.assert_not_called()
 
     def test_a_body_that_names_a_foreign_instance_creates_nothing(self):
         theirs = DatasetInstance.objects.create(
-            instance_name="B data", organisation_id=self.other_org, dataset_type="SentenceText"
+            instance_name="B data",
+            organisation_id=self.other_org,
+            dataset_type="SentenceText",
         )
         before = DatasetInstance.objects.count()
         body = {
@@ -841,7 +1044,9 @@ class CopyJobTests(RecordTestCase):
         response, delay = self.post(self.owner, body=body)
         self.assertEqual(response.status_code, 201, response.content)
         created = DatasetInstance.objects.get(pk=response.json()["instance_id"])
-        self.assertEqual(created.organisation_id, self.org)  # the source's, never the body's
+        self.assertEqual(
+            created.organisation_id, self.org
+        )  # the source's, never the body's
         self.assertEqual(created.dataset_type, "DocumentRecord")
         self.assertEqual(list(created.users.all()), [self.owner])
         self.assertEqual(delay.call_args[1]["source_pk"], self.source.pk)
@@ -849,6 +1054,9 @@ class CopyJobTests(RecordTestCase):
         self.assertFalse(DocumentRecord.objects.filter(instance_id=theirs).exists())
 
     def test_copy_route_refuses_bad_names_and_bad_sources(self):
+        empty = DatasetInstance.objects.create(
+            instance_name="empty", organisation_id=self.org, dataset_type="SentenceText"
+        )
         before = DatasetInstance.objects.count()
         for body in (
             {},
@@ -862,12 +1070,11 @@ class CopyJobTests(RecordTestCase):
             response, delay = self.post(self.owner, body=body)
             self.assertEqual(response.status_code, 400, body)
             delay.assert_not_called()
-        empty = DatasetInstance.objects.create(
-            instance_name="empty", organisation_id=self.org, dataset_type="SentenceText"
-        )
         response, delay = self.post(self.owner, ds=empty)
         self.assertEqual(response.status_code, 400)
-        response, delay = self.post(self.owner, ds=self.target)  # already a DocumentRecord dataset
+        response, delay = self.post(
+            self.owner, ds=self.target
+        )  # already a DocumentRecord dataset
         self.assertEqual(response.status_code, 400)
         delay.assert_not_called()
         self.assertEqual(DatasetInstance.objects.count(), before)

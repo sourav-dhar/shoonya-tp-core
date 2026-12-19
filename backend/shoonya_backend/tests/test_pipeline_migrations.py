@@ -7,6 +7,7 @@
   every existing row survives, no existing table is rewritten (its file node in ``pg_class`` is unchanged), and the
   new tables appear and disappear.
 """
+
 import io
 import re
 
@@ -67,26 +68,62 @@ class SqlTests(TestCase):
                 self.assertIn(table, NEW_TABLES, statement[:200])
                 self.assertRegex(
                     statement,
-                    r"^(CREATE TABLE|CREATE (UNIQUE )?INDEX|ALTER TABLE \"%s\" ADD CONSTRAINT)" % table,
+                    r"^(CREATE TABLE|CREATE (UNIQUE )?INDEX|ALTER TABLE \"%s\" ADD CONSTRAINT)"
+                    % table,
                 )
-                for word in ("DROP", "TRUNCATE", "UPDATE ", "DELETE", "INSERT", "ADD COLUMN", "ALTER COLUMN", "SET DEFAULT", "CONCURRENTLY"):
-                    self.assertNotIn(word, statement.upper().replace("ON DELETE", "").replace("DEFERRABLE", ""))
+                for word in (
+                    "DROP",
+                    "TRUNCATE",
+                    "UPDATE ",
+                    "DELETE",
+                    "INSERT",
+                    "ADD COLUMN",
+                    "ALTER COLUMN",
+                    "SET DEFAULT",
+                    "CONCURRENTLY",
+                ):
+                    self.assertNotIn(
+                        word,
+                        statement.upper()
+                        .replace("ON DELETE", "")
+                        .replace("DEFERRABLE", ""),
+                    )
         return listing
 
     def test_migrations_are_additive(self):
         dataset_sql = self.check_forward(*DATASET_NEW)
         projects_sql = self.check_forward(*PROJECTS_NEW)
-        self.assertTrue(any(s.startswith('CREATE TABLE "dataset_documentrecord"') for s in dataset_sql))
-        self.assertTrue(any(s.startswith('CREATE TABLE "projects_projectschemaversion"') for s in projects_sql))
+        self.assertTrue(
+            any(
+                s.startswith('CREATE TABLE "dataset_documentrecord"')
+                for s in dataset_sql
+            )
+        )
+        self.assertTrue(
+            any(
+                s.startswith('CREATE TABLE "projects_projectschemaversion"')
+                for s in projects_sql
+            )
+        )
         # the choices change of DatasetInstance.dataset_type produces no SQL at all
         for statement in dataset_sql + projects_sql:
             for table in EXISTING_TABLES:
-                self.assertIsNone(re.match(r'^(ALTER|CREATE|DROP)\b.*?"%s"' % table, statement.split("REFERENCES")[0]), statement[:200])
+                self.assertIsNone(
+                    re.match(
+                        r'^(ALTER|CREATE|DROP)\b.*?"%s"' % table,
+                        statement.split("REFERENCES")[0],
+                    ),
+                    statement[:200],
+                )
 
     def test_the_new_tables_have_the_indexes_the_design_asks_for(self):
         sql = "\n".join(statements(sql_of(*DATASET_NEW)))
-        self.assertRegex(sql, r'CREATE INDEX "[^"]*" ON "dataset_documentrecord" \("content_hash"\)')
-        self.assertRegex(sql, r'CREATE INDEX "[^"]*" ON "dataset_documentrecord" \("external_id"\)')
+        self.assertRegex(
+            sql, r'CREATE INDEX "[^"]*" ON "dataset_documentrecord" \("content_hash"\)'
+        )
+        self.assertRegex(
+            sql, r'CREATE INDEX "[^"]*" ON "dataset_documentrecord" \("external_id"\)'
+        )
         self.assertRegex(sql, r'"source_key" varchar\(64\) NULL UNIQUE')
 
     def test_the_reverse_only_drops_the_new_tables(self):
@@ -95,8 +132,18 @@ class SqlTests(TestCase):
             self.assertTrue(listing)
             for statement in listing:
                 with self.subTest(statement=statement[:90]):
-                    self.assertTrue(statement.startswith("DROP TABLE"), statement[:200])
-                    self.assertIn(target_table(statement), NEW_TABLES)
+                    if statement.startswith("DROP INDEX"):
+                        self.assertRegex(
+                            statement, r'^DROP INDEX IF EXISTS "dataset_doc_'
+                        )
+                    elif statement.startswith("DROP TABLE"):
+                        self.assertIn(target_table(statement), NEW_TABLES)
+                    else:
+                        self.assertRegex(
+                            statement,
+                            r'^ALTER TABLE "(%s)" DROP CONSTRAINT'
+                            % "|".join(NEW_TABLES),
+                        )
 
     def test_no_model_change_is_missing_a_migration(self):
         out = io.StringIO()
@@ -105,21 +152,51 @@ class SqlTests(TestCase):
     def test_the_new_migrations_come_straight_after_the_dialect_ones(self):
         loader = MigrationExecutor(connection).loader
         self.assertEqual(
-            [key for key in loader.graph.node_map[DATASET_NEW].parents if key[0] == "dataset"],
+            [
+                key
+                for key in loader.graph.node_map[DATASET_NEW].parents
+                if key[0] == "dataset"
+            ],
             [DATASET_BEFORE],
         )
         self.assertEqual(
-            [key for key in loader.graph.node_map[PROJECTS_NEW].parents if key[0] == "projects"],
+            [
+                key
+                for key in loader.graph.node_map[PROJECTS_NEW].parents
+                if key[0] == "projects"
+            ],
             [PROJECTS_BEFORE],
         )
 
     def test_the_migrations_do_not_touch_data_or_other_apps(self):
-        """No RunPython / RunSQL: schema only, so nothing can be lost or backfilled."""
+        """Schema only: the one RunPython does nothing going forward and only refuses going back."""
+        from django.db.migrations import RunPython
+
         loader = MigrationExecutor(connection).loader
         for key in (DATASET_NEW, PROJECTS_NEW):
             migration = loader.get_migration(*key)
             kinds = {type(op).__name__ for op in migration.operations}
-            self.assertLessEqual(kinds, {"CreateModel", "AlterField"}, (key, kinds))
+            self.assertLessEqual(
+                kinds,
+                {
+                    "CreateModel",
+                    "AlterField",
+                    "AddIndex",
+                    "AddConstraint",
+                    "AlterUniqueTogether",
+                    "RunPython",
+                },
+                (key, kinds),
+            )
+            for op in migration.operations:
+                if type(op).__name__ == "AlterField":
+                    # the only change to an existing table is the choices of DatasetInstance.dataset_type (no SQL)
+                    self.assertEqual(
+                        (op.model_name, op.name), ("datasetinstance", "dataset_type")
+                    )
+                if type(op).__name__ == "RunPython":
+                    self.assertIs(op.code, RunPython.noop)
+                    self.assertIsNot(op.reverse_code, RunPython.noop)
 
 
 class ForwardAndBackTests(TransactionTestCase):
@@ -146,7 +223,8 @@ class ForwardAndBackTests(TransactionTestCase):
     def file_nodes(self):
         with connection.cursor() as cursor:
             cursor.execute(
-                "SELECT relname, relfilenode FROM pg_class WHERE relname = ANY(%s)", [EXISTING_TABLES]
+                "SELECT relname, relfilenode FROM pg_class WHERE relname = ANY(%s)",
+                [EXISTING_TABLES],
             )
             return dict(cursor.fetchall())
 
@@ -160,7 +238,11 @@ class ForwardAndBackTests(TransactionTestCase):
             instance_name="old data", organisation_id=org, dataset_type="SentenceText"
         )
         for number in range(250):
-            Sentence.objects.create(instance_id=instance, language="Bengali", text="old sentence %d" % number)
+            Sentence.objects.create(
+                instance_id=instance,
+                language="Bengali",
+                text="old sentence %d" % number,
+            )
         for number in range(3):
             Project.objects.create(
                 title="Old project %d" % number,
@@ -173,12 +255,20 @@ class ForwardAndBackTests(TransactionTestCase):
     def snapshot(self):
         with connection.cursor() as cursor:
             counts = {}
-            for table in ("organizations_organization", "dataset_instance", "dataset_datasetbase", "dataset_sentencetext", "projects_project"):
+            for table in (
+                "organizations_organization",
+                "dataset_instance",
+                "dataset_datasetbase",
+                "dataset_sentencetext",
+                "projects_project",
+            ):
                 cursor.execute('SELECT count(*) FROM "%s"' % table)
                 counts[table] = cursor.fetchone()[0]
             cursor.execute("SELECT text FROM dataset_sentencetext ORDER BY text")
             texts = [row[0] for row in cursor.fetchall()]
-            cursor.execute("SELECT title, label_config FROM projects_project ORDER BY title")
+            cursor.execute(
+                "SELECT title, label_config FROM projects_project ORDER BY title"
+            )
             projects = cursor.fetchall()
         return counts, texts, projects
 
@@ -197,32 +287,72 @@ class ForwardAndBackTests(TransactionTestCase):
                 self.migrate(self.TARGET_NEW)
                 self.assertTrue(NEW_TABLES <= self.table_names())
                 self.assertEqual(self.snapshot(), before)
-                self.assertEqual(self.file_nodes(), nodes_before, "an existing table was rewritten")
+                self.assertEqual(
+                    self.file_nodes(), nodes_before, "an existing table was rewritten"
+                )
                 self.use_the_new_tables()
+                self.going_back_is_refused_while_the_tables_hold_rows()
+                self.empty_the_new_tables()
             with self.subTest(round=round_number, direction="back"):
                 self.migrate(self.TARGET_OLD)
                 self.assertFalse(NEW_TABLES & self.table_names())
                 self.assertEqual(self.snapshot(), before)
-                self.assertEqual(self.file_nodes(), nodes_before, "an existing table was rewritten")
+                self.assertEqual(
+                    self.file_nodes(), nodes_before, "an existing table was rewritten"
+                )
+
+    def going_back_is_refused_while_the_tables_hold_rows(self):
+        """Rows in the new tables are never dropped or orphaned: the reverse says no and changes nothing."""
+        from dataset.models import DocumentRecord
+        from projects.models import ProjectSchemaVersion
+
+        for targets, expected in (
+            ([DATASET_BEFORE], "document records exist"),
+            ([PROJECTS_BEFORE], "schema versions exist"),
+        ):
+            with self.assertRaises(RuntimeError) as caught:
+                MigrationExecutor(connection).migrate(targets)
+            self.assertIn(expected, str(caught.exception))
+            self.assertTrue(NEW_TABLES <= self.table_names())
+        self.assertEqual(DocumentRecord.objects.count(), 1)
+        self.assertEqual(ProjectSchemaVersion.objects.count(), 1)
+
+    def empty_the_new_tables(self):
+        from dataset.models import DocumentRecord
+        from projects.models import Project
+
+        DocumentRecord.objects.all().delete()  # also removes the parent rows in dataset_datasetbase
+        Project.objects.get(title="Old project 0").schema_versions.all()._raw_delete(
+            using="default"
+        )
 
     def use_the_new_tables(self):
         """After going forward, the real models work and old rows are usable with the new ones."""
         from dataset.models import DatasetInstance, DocumentRecord
-        from projects.annotation_schema.spec import canonical_dict, parse_schema, schema_sha256
+        from projects.annotation_schema.spec import (
+            canonical_dict,
+            parse_schema,
+            schema_sha256,
+        )
         from projects.models import Project, ProjectSchemaVersion
 
         from .pipeline_payloads import SPEC_EXAMPLE
 
         instance = DatasetInstance.objects.get(instance_name="old data")
         DocumentRecord.objects.create(
-            instance_id=instance, language="English", fields_json={"text": "a new record in an old dataset"}
+            instance_id=instance,
+            language="English",
+            fields_json={"text": "a new record in an old dataset"},
         )
         self.assertEqual(DocumentRecord.objects.count(), 1)
         project = Project.objects.order_by("title").first()
         schema = parse_schema(SPEC_EXAMPLE)
         ProjectSchemaVersion.objects.create(
-            project=project, version=1, schema_json=canonical_dict(schema),
-            schema_sha256=schema_sha256(schema), label_config="<View></View>",
+            project=project,
+            version=1,
+            schema_json=canonical_dict(schema),
+            schema_sha256=schema_sha256(schema),
+            label_config="<View></View>",
         )
         self.assertEqual(project.schema_versions.count(), 1)
 
