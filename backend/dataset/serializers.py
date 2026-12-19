@@ -178,6 +178,16 @@ class SpeechConversationSerializer(serializers.ModelSerializer):
         fields = "__all__"
 
 
+class DocumentRecordSerializer(serializers.ModelSerializer):
+    """
+    Serializer for DocumentRecord data
+    """
+
+    class Meta:
+        model = DocumentRecord
+        fields = "__all__"
+
+
 # Define a mapping between dataset instance type and serializer
 SERIALIZER_MAP = {
     "SentenceText": SentenceTextSerializer,
@@ -189,6 +199,7 @@ SERIALIZER_MAP = {
     "BlockText": BlockTextSerializer,
     "Conversation": ConversationSerializer,
     "SpeechConversation": SpeechConversationSerializer,
+    "DocumentRecord": DocumentRecordSerializer,
 }
 
 # class CollectionDatasetSerializer(serializers.ModelSerializer):

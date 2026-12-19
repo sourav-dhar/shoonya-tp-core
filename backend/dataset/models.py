@@ -1,10 +1,14 @@
 """
 Model definitions for Dataset Management
 """
+from django.core import exceptions as _exceptions
 from django.db import models
 from users.models import User, LANG_CHOICES
 from organizations.models import Organization
 from workspaces.models import Workspace
+
+from . import document_records as _records
+from .validators import validate_fields_json
 
 
 # List of all dataset types
@@ -18,6 +22,7 @@ DATASET_TYPE_CHOICES = [
     ("BlockText", "BlockText"),
     ("Conversation", "Conversation"),
     ("SpeechConversation", "SpeechConversation"),
+    ("DocumentRecord", "DocumentRecord"),
 ]
 
 GENDER_CHOICES = (("M", "Male"), ("F", "Female"), ("O", "Others"))
@@ -122,6 +127,7 @@ ALLOWED_CELERY_TASKS = [
     "dataset.tasks.upload_data_to_data_instance",
     "projects.tasks.export_project_new_record",
     "projects.tasks.export_project_in_place",
+    "dataset.tasks.copy_instance_to_document_records",
 ]
 
 
@@ -695,6 +701,109 @@ class SpeechConversation(DatasetBase):
             "Field where data from this standardised_transcription_editing type will be exported."
         ),
     )
+
+    def __str__(self):
+        return str(self.id)
+
+
+class DocumentRecord(DatasetBase):
+    """
+    One document or row of any shape (design spec B.1): the generic dataset type of configurable annotation forms.
+
+    The columns of the source live in ``fields_json`` (a flat object, rules in ``dataset.document_records``), next to
+    the record's language, where it came from (``source_json``, ``external_id``, ``source_key``) and fingerprints for
+    finding exact (``content_hash``) and near duplicates (``simhash``). The final answers of a custom project are
+    written to ``answers_json``; a withdrawn record (``withdrawn_at``) is left out of every later export.
+    """
+
+    language = models.CharField(
+        verbose_name="language", choices=LANG_CHOICES, max_length=15
+    )
+    fields_json = models.JSONField(
+        verbose_name="fields_json",
+        default=dict,
+        blank=True,
+        validators=[validate_fields_json],
+        help_text=(
+            "Flat object of column key -> text, number, true, false or null (at most 64 keys, 100,000 characters "
+            "per text, 512 KB in all)"
+        ),
+    )
+    external_id = models.CharField(
+        verbose_name="external_id",
+        max_length=255,
+        blank=True,
+        default="",
+        help_text=("The source's own id of the row, e.g. the id of a web document"),
+    )
+    source_key = models.CharField(
+        verbose_name="source_key",
+        max_length=64,
+        unique=True,
+        null=True,
+        blank=True,
+        default=None,
+        help_text=(
+            "SHA-256 of where the row came from; makes a repeated import or copy idempotent. "
+            "Empty for rows nobody needs to repeat (file uploads)"
+        ),
+    )
+    content_hash = models.CharField(
+        verbose_name="content_hash",
+        max_length=64,
+        blank=True,
+        default="",
+        help_text=("SHA-256 of the normalised main text: finds exact duplicates (set on save)"),
+    )
+    simhash = models.BigIntegerField(
+        verbose_name="simhash",
+        null=True,
+        blank=True,
+        help_text=("64-bit SimHash of the main text: finds near duplicates (set on save)"),
+    )
+    source_json = models.JSONField(
+        verbose_name="source_json",
+        default=dict,
+        blank=True,
+        help_text=("Where the row came from: kind upload, copy or hf, with the details of that kind"),
+    )
+    answers_json = models.JSONField(
+        verbose_name="answers_json",
+        null=True,
+        blank=True,
+        help_text=("Final answers written by Export, keyed by project"),
+    )
+    withdrawn_at = models.DateTimeField(
+        verbose_name="withdrawn_at",
+        null=True,
+        blank=True,
+        help_text=("A withdrawn record is left out of every export"),
+    )
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["content_hash"]),
+            models.Index(fields=["external_id"]),
+        ]
+
+    def save(self, force_insert=False, force_update=False, using=None, update_fields=None):
+        """The fingerprints are derived from ``fields_json``, so they are set here whenever it is saved (a save
+        of other columns only, with ``update_fields``, does not pay for them)."""
+        if update_fields is None or "fields_json" in update_fields:
+            problems = _records.fields_problems(self.fields_json)
+            if problems:
+                raise _exceptions.ValidationError(problems)
+            self.content_hash = _records.content_hash(self.fields_json)
+            text = _records.primary_text(self.fields_json)
+            self.simhash = _records.simhash64(text) if text is not None else None
+            if update_fields is not None:
+                update_fields = set(update_fields) | {"content_hash", "simhash"}
+        super().save(
+            force_insert=force_insert,
+            force_update=force_update,
+            using=using,
+            update_fields=update_fields,
+        )
 
     def __str__(self):
         return str(self.id)

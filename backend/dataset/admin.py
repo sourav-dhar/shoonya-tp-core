@@ -51,6 +51,24 @@ class SpeechConversationAdmin(ImportExportActionModelAdmin):
     resource_class = SpeechConversationResource
 
 
+class DocumentRecordAdmin(admin.ModelAdmin):
+    """Records are written by uploads, the copy job and (later) imports; the admin only lists them."""
+
+    list_display = ("id", "instance_id", "language", "external_id", "withdrawn_at")
+    list_filter = ("instance_id", "language")
+    search_fields = ("external_id", "content_hash")
+    list_select_related = ("instance_id",)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
 admin.site.register(SentenceText, SentenceTextAdmin)
 admin.site.register(TranslationPair, TranslationPairAdmin)
 admin.site.register(QuestionAnswer, QuestionAnswerAdmin)
@@ -60,3 +78,4 @@ admin.site.register(OCRDocument, OCRDocumentAdmin)
 admin.site.register(BlockText, BlockTextAdmin)
 admin.site.register(Conversation, ConversationAdmin)
 admin.site.register(SpeechConversation, SpeechConversationAdmin)
+admin.site.register(DocumentRecord, DocumentRecordAdmin)
