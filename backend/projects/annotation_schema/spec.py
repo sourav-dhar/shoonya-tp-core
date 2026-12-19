@@ -19,6 +19,7 @@ from hashlib import sha256
 from typing import Optional, Tuple
 
 from .errors import ProblemCollector
+from . import size
 from .strings import check_owner_string
 
 FORMAT = 1
@@ -442,6 +443,14 @@ class _Parser:
                 "",
                 "too_large",
                 "The schema is too large: at most 64 KiB once written out in full.",
+            )
+            return None
+        if size.estimated_xml_length(schema) > size.MAX_XML_CHARS:
+            self.add(
+                "",
+                "form_too_large",
+                "The form built from this schema would be too large: use shorter texts, "
+                "fewer options or fewer questions.",
             )
             return None
         return schema

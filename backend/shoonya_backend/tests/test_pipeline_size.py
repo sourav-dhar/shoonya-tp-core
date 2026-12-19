@@ -131,24 +131,54 @@ class WorstCaseTests(SimpleTestCase):
         ]
         return schema_of(questions, fields)
 
-    def test_every_worst_case_is_refused_or_generated_under_the_cap(self):
-        for name, text in self.TEXTS.items():
-            data = self.worst(text)
-            try:
-                schema = parse_schema(data)
-            except SchemaError as error:
-                self.assertEqual(
-                    {p.code for p in error.problems}, {"form_too_large"}, name
-                )
-                continue
-            xml = generate_label_config(schema)  # must not raise
-            self.assertLessEqual(len(xml), MAX_LENGTH, name)
-            self.assertLessEqual(len(xml), size.estimated_xml_length(schema), name)
-            check_label_config(xml)
-            validate_label_config(xml)
+    def dense(self, text):
+        """25 questions and 300 options at the maximum counts, with texts sized to stay under the 64 KiB of the
+        validator while the escaped XML is as long as it can get."""
+        one = fit(text, 30, single=True)
+        questions = []
+        for index in range(25):
+            q = question(
+                f"q{index}",
+                "multi_choice" if index % 2 else "single_choice",
+                12,
+                one,
+                fit(text, 80),
+            )
+            q["title"] = fit(text, 20, single=True)
+            questions.append(q)
+        return schema_of(questions)
 
-    def test_the_ampersand_worst_case_is_refused_and_it_is_a_real_overflow(self):
-        data = self.worst(self.TEXTS["ampersand"])
+    def test_every_worst_case_is_refused_or_generated_under_the_cap(self):
+        accepted = refused = 0
+        for name, text in self.TEXTS.items():
+            for build in (self.worst, self.dense):
+                data = build(text)
+                try:
+                    schema = parse_schema(data)
+                except SchemaError as error:
+                    # too large as JSON (64 KiB) or too large as XML: both are the validator's refusals
+                    self.assertLessEqual(
+                        {p.code for p in error.problems},
+                        {"form_too_large", "too_large"},
+                        name,
+                    )
+                    refused += 1
+                    continue
+                xml = generate_label_config(schema)  # must not raise
+                self.assertLessEqual(len(xml), MAX_LENGTH, name)
+                self.assertLessEqual(len(xml), size.estimated_xml_length(schema), name)
+                check_label_config(xml)
+                validate_label_config(xml)
+                accepted += 1
+        self.assertGreater(refused, 0)
+        self.assertGreater(accepted, 0)
+
+    def test_the_dense_ampersand_schema_is_refused_by_size_of_form_not_json(self):
+        data = self.dense(self.TEXTS["ampersand"])
+        self.assertEqual(refusal_codes(data), ["form_too_large"])
+
+    def test_the_ampersand_reproduction_is_a_real_overflow(self):
+        data = schema_of([question("a"), question("b")])
         self.assertIn("form_too_large", refusal_codes(data))
         # it really would not have been generated: lift the cap and measure
         with mock.patch.object(size, "MAX_XML_CHARS", 10**9), mock.patch.object(
@@ -156,6 +186,8 @@ class WorstCaseTests(SimpleTestCase):
         ):
             xml = generate_label_config(parse_schema(data))
         self.assertGreater(len(xml), MAX_LENGTH)
+        with self.assertRaises(Exception):
+            check_label_config(xml)
 
     def test_the_canonical_json_of_the_reproduction_is_small(self):
         with mock.patch.object(size, "MAX_XML_CHARS", 10**9):
@@ -174,7 +206,7 @@ class EstimateTests(SimpleTestCase):
             real = self.real_length(schema)
             estimate = size.estimated_xml_length(schema)
             self.assertGreaterEqual(estimate, real, preset_id)
-            self.assertLess(estimate, 3 * real, preset_id)
+            self.assertLess(estimate, 2 * real + 2000, preset_id)
 
     def test_the_estimate_is_an_upper_bound_for_random_schemas(self):
         rng = seeded_rng(77)
