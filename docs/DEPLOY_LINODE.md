@@ -609,7 +609,7 @@ four `backend-tests-shard (N)` jobs build the image and each run a quarter of `m
 its migration fails the build) and the inherited app tests (below); the job named **`backend-tests`**, the required check,
 runs last, always, and is green only when every one of those jobs succeeded and `scripts/ci/check_shards.py` finds in the
 shard reports that every discovered test ran exactly once in exactly one shard and none failed (a shard that was skipped,
-cancelled or never reported turns it red). Every step has a time limit, and `--verbosity 2` prints each test name, so a hang
+cancelled or never reported turns it red). The build and test steps have a time limit (25 minutes for a shard), the structure of the workflow (the gate's name, `needs`, `always()`, the matrix, no `continue-on-error` or `|| true` on a gating step, pinned actions, no path filters) is checked by `scripts/ci/check_workflow.py` in `test_ci_workflow`, a change to `.github/` or `scripts/ci/` needs its owner's review (`.github/CODEOWNERS`; it is enforced once branch protection requires code-owner review, planned 3.0-9; a pull request runs the workflow of its own commit, so the review is the control), and `--verbosity 2` prints each test name, so a hang
 shows which test it is. A new test file needs no list entry (a file missing from `shard-weights.txt` gets a default
 weight); to rebalance, re-measure with `--report` (see the header of `shard-weights.txt`). One test,
 `test_wave4_body_sweep`, takes a quarter to a third of the suite and so sets the minimum time of the job. A second step runs the inherited app tests outside
