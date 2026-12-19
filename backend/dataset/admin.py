@@ -52,7 +52,9 @@ class SpeechConversationAdmin(ImportExportActionModelAdmin):
 
 
 class DocumentRecordAdmin(admin.ModelAdmin):
-    """Records are written by uploads, the copy job and (later) imports; the admin only lists them."""
+    """Records are written by uploads, the copy job and (later) imports; the admin lists them and a superuser may
+    delete them (the delete page of a dataset or a record refuses to run unless the admin may delete the records
+    it would take along). Nobody adds or changes one here."""
 
     list_display = ("id", "instance_id", "language", "external_id", "withdrawn_at")
     list_filter = ("instance_id", "language")
@@ -66,7 +68,7 @@ class DocumentRecordAdmin(admin.ModelAdmin):
         return False
 
     def has_delete_permission(self, request, obj=None):
-        return False
+        return request.user.is_active and request.user.is_superuser
 
 
 admin.site.register(SentenceText, SentenceTextAdmin)
