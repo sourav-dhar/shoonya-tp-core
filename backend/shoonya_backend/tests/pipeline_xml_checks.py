@@ -189,3 +189,125 @@ def check_choice_values(test, schema, root):
             others = set(codes) - {code}
             test.assertNotIn(label, others)
             test.assertNotIn(code, ("true", "false"))
+
+
+#: the attributes that carry owner text, in the form (tag, attribute)
+TEXT_SLOTS = frozenset(
+    [
+        ("Header", "value"),
+        ("Choice", "value"),
+        ("Label", "value"),
+        ("Label", "hint"),
+        ("TextArea", "placeholder"),
+        ("Choices", "requiredMessage"),
+        ("Rating", "requiredMessage"),
+        ("Number", "requiredMessage"),
+        ("TextArea", "requiredMessage"),
+    ]
+)
+
+REQUIRED = "Please answer: "
+
+
+def expected_texts(schema):
+    """Every owner-text attribute value the form should contain, in document order, written out from the schema
+    without calling the generator (this is the oracle of the invariant tests)."""
+    result = []
+    for field in schema.fields:
+        if field.type == "metadata":
+            result.append(("Header", "value", field.title + ": $f_" + field.name))
+        else:
+            result.append(("Header", "value", field.title))
+        if field.description:
+            result.append(("Header", "value", field.description))
+    for q in emitted_questions(schema):
+        result.append(("Header", "value", q.title))
+        if q.description:
+            result.append(("Header", "value", q.description))
+        message = [(None, "requiredMessage", REQUIRED + q.title)] if q.required else []
+        if q.type in ("single_choice", "multi_choice"):
+            result += [("Choices",) + message[0][1:]] if message else []
+            current = active(q.options)
+            result += [("Choice", "value", o.label) for o in current]
+            result += [
+                ("Header", "value", o.label + ": " + o.description)
+                for o in current
+                if o.description
+            ]
+        elif q.type == "rating":
+            if q.widget == "stars":
+                result += [("Rating",) + message[0][1:]] if message else []
+            else:
+                result += [("Choices",) + message[0][1:]] if message else []
+                texts = dict(q.scale_labels)
+                for level in range(int(q.min), int(q.max) + 1):
+                    label = str(level)
+                    if level in texts:
+                        label += " - " + texts[level]
+                    result.append(("Choice", "value", label))
+        elif q.type == "number":
+            result += [("Number",) + message[0][1:]] if message else []
+        elif q.type == "text":
+            if q.prefill_field is None and q.placeholder:
+                result.append(("TextArea", "placeholder", q.placeholder))
+            result += [("TextArea",) + message[0][1:]] if message else []
+        elif q.type == "span_labels":
+            for label in active(q.labels):
+                result.append(("Label", "value", label.label))
+                if label.description:
+                    result.append(("Label", "hint", label.description))
+    return result
+
+
+def check_texts(test, schema, root):
+    """The owner text in the XML is exactly the owner text of the schema: the same strings, in the same attributes,
+    in the same order, and nowhere else."""
+    found = []
+    for node in root.iter():
+        for key, value in node.attrib.items():
+            if (node.tag, key) in TEXT_SLOTS:
+                found.append((node.tag, key, value))
+    test.assertEqual(found, expected_texts(schema))
+
+
+def check_codes(test, schema, root):
+    """Names, codes, hotkeys, colours and condition values are the schema's, nothing more."""
+    from projects.annotation_schema.palette import COLOURS
+
+    test.assertLessEqual(
+        {n.attrib["background"] for n in root.iter("Label")}, set(COLOURS.values())
+    )
+    wanted_names = {"f_" + f.name for f in schema.fields if f.type != "metadata"}
+    wanted_names |= {"q_" + q.name for q in emitted_questions(schema)}
+    test.assertEqual(
+        {n.attrib["name"] for n in root.iter() if "name" in n.attrib}, wanted_names
+    )
+    codes, keys = [], []
+    for q in emitted_questions(schema):
+        if q.type in ("single_choice", "multi_choice"):
+            codes += [o.code for o in active(q.options)]
+            keys += [o.hotkey for o in active(q.options) if o.hotkey]
+        elif q.type == "rating" and q.widget == "scale":
+            codes += [str(n) for n in range(int(q.min), int(q.max) + 1)]
+        elif q.type == "span_labels":
+            codes += [o.code for o in active(q.labels)]
+            keys += [o.hotkey for o in active(q.labels) if o.hotkey]
+    test.assertEqual(
+        [n.attrib["alias"] for n in root.iter() if n.tag in ("Choice", "Label")], codes
+    )
+    test.assertEqual(
+        [n.attrib["hotkey"] for n in root.iter() if "hotkey" in n.attrib], keys
+    )
+    conditions = [
+        ("q_" + q.visible_when.question, ",".join(q.visible_when.any_of))
+        for q in emitted_questions(schema)
+        if q.visible_when
+    ]
+    test.assertEqual(
+        [
+            (v.attrib["whenTagName"], v.attrib["whenChoiceValue"])
+            for v in root.iter("View")
+            if "visibleWhen" in v.attrib
+        ],
+        conditions,
+    )

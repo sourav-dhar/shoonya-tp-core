@@ -747,6 +747,64 @@ class InputTests(SimpleTestCase):
         with self.assertRaises(ValueError):
             generate_label_config(bad)
 
+    def test_a_hand_built_schema_with_text_that_is_not_normalised_is_refused(self):
+        import dataclasses
+
+        schema = parse_schema(doc([two()]))
+        q = schema.questions[0]
+        option = dataclasses.replace(q.options[0], label="Cafe\u0301")  # not NFC
+        bad_q = dataclasses.replace(q, options=(option,) + q.options[1:])
+        with self.assertRaises(ValueError):
+            generate_label_config(dataclasses.replace(schema, questions=(bad_q,)))
+
+    def test_the_policy_still_runs_on_the_output_when_the_schema_check_is_bypassed(
+        self,
+    ):
+        import dataclasses
+        from unittest import mock
+
+        from projects.label_config_policy import LabelConfigRefused
+
+        schema = parse_schema(doc([two()]))
+        q = schema.questions[0]
+        option = dataclasses.replace(q.options[0], label="a < b")
+        bad_q = dataclasses.replace(q, options=(option,) + q.options[1:])
+        bad = dataclasses.replace(schema, questions=(bad_q,))
+        with mock.patch.object(generator, "_require_parsed", lambda schema: None):
+            with self.assertRaises(LabelConfigRefused):
+                generate_label_config(bad)
+
+    def test_the_builder_refuses_a_tag_or_attribute_off_the_whitelist(self):
+        root = etree.Element("View")
+        for tag in ("HyperText", "Script", "Style2", "view"):
+            with self.assertRaises(ValueError):
+                generator._add(root, tag)
+        for tag, attribute in (
+            ("Header", "onclick"),
+            ("Choice", "style"),
+            ("Text", "valueType"),
+            ("Text", "clickableLinks"),
+            ("TextArea", "maxlength"),
+            ("View", "style"),
+            ("Labels", "required"),
+        ):
+            with self.assertRaises(ValueError, msg=(tag, attribute)):
+                generator._add(root, tag, **{attribute: "x"})
+        with self.assertRaises(TypeError):
+            generator._add(root, "Header", value=5)
+        self.assertEqual(len(root), 0)
+
+    def test_an_owner_string_cannot_close_an_attribute_or_open_an_element(self):
+        # not reachable through the validator (it refuses angle brackets), but the builder must not depend on that:
+        # whatever text it is handed stays one attribute value
+        root = etree.Element("View")
+        text = 'x"/><HyperText name="p" value="&lt;img onerror=1&gt;'
+        generator._add(root, "Header", value=text, size="4")
+        again = etree.fromstring(etree.tostring(root))
+        self.assertEqual(len(again), 1)
+        self.assertEqual(again[0].tag, "Header")
+        self.assertEqual(again[0].attrib["value"], text)
+
     def test_the_input_is_not_changed(self):
         schema = parse_schema(full_schema())
         before = canonical_dict(schema)
@@ -1375,6 +1433,8 @@ class RandomSchemaTests(SimpleTestCase):
             validate_label_config(xml)
             root = checks.check_structure(self, schema, xml)
             checks.check_choice_values(self, schema, root)
+            checks.check_texts(self, schema, root)
+            checks.check_codes(self, schema, root)
             self.assertEqual(xml, generate_label_config(schema), index)
             self.assertEqual(
                 generate_label_config(parse_schema(canonical_dict(schema))), xml, index

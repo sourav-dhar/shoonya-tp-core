@@ -277,6 +277,8 @@ class PresetGenerationTests(SimpleTestCase):
             validate_label_config(xml)
             root = checks.check_structure(self, schema, xml)
             checks.check_choice_values(self, schema, root)
+            checks.check_texts(self, schema, root)
+            checks.check_codes(self, schema, root)
 
     def test_parse_config_gives_question_and_field_names(self):
         types = {

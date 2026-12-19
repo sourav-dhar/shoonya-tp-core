@@ -106,15 +106,17 @@ _NOTE_SIZE = "6"  # descriptions, option legends and metadata lines
 
 
 def _add(parent, tag, **attributes):
-    """A child element. Tag and attribute names are checked against the whitelist; values must be text."""
+    """A child element. Tag and attribute names are checked against the whitelist before anything is created, and
+    every value must be text; lxml escapes the values when the tree is written."""
     if tag not in ALLOWED_TAGS:
         raise ValueError(f"the generator may not emit <{tag}>")
-    node = etree.SubElement(parent, tag)
     for key, value in attributes.items():
         if key not in ALLOWED_ATTRIBUTES[tag]:
             raise ValueError(f"the generator may not set {key} on <{tag}>")
         if type(value) is not str:
             raise TypeError(f"{tag} {key} must be text")
+    node = etree.SubElement(parent, tag)
+    for key, value in attributes.items():
         node.set(key, value)
     return node
 
