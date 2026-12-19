@@ -18,6 +18,9 @@ The shapes are the ones the P0-1 spike rendered in the real annotation screens (
 * answers are option codes (``alias``), never labels;
 * option descriptions are ``Header`` lines under the control (a ``Choice`` has no hint in 1.4.0) or ``hint`` on span
   labels; they never go through a ``Text`` tag;
+* the validator checks each owner string alone, and the wave 5 policy looks at a whole attribute value, so wherever the
+  generator puts its own text next to an owner string it uses `` - `` (never a colon or a bracket after owner text:
+  ``javascript:`` and ``url(`` are what the policy looks for); the joins are listed in ``test_pipeline_joins``;
 * what Label Studio cannot check (a maximum length, a minimum or maximum number of choices, a required span
   question, answers of hidden questions) is the server's job (spec B.7, card P3-1).
 
@@ -28,9 +31,9 @@ from decimal import Decimal
 
 from lxml import etree
 
-from projects.label_config_policy import check_label_config
+from projects.label_config_policy import LabelConfigRefused, check_label_config
 
-from .errors import SchemaError
+from .errors import Problem, SchemaError
 from .palette import COLOURS
 from .spec import CHOICE_TYPES, Schema, canonical_dict, parse_schema
 
@@ -150,7 +153,7 @@ def _field(view, field):
     name = "f_" + field.name
     if field.type == "metadata":
         # shown as a line of text: the title, then the value Label Studio substitutes for the generated reference
-        _add(view, "Header", value=field.title + ": $" + name, size=_NOTE_SIZE)
+        _add(view, "Header", value=field.title + " - $" + name, size=_NOTE_SIZE)
         if field.description:
             _add(view, "Header", value=field.description, size=_NOTE_SIZE)
         return
@@ -190,7 +193,7 @@ def _choices(view, question, options, **extra):
             _add(
                 view,
                 "Header",
-                value=option.label + ": " + option.description,
+                value=option.label + " - " + option.description,
                 size=_NOTE_SIZE,
             )
 
@@ -270,8 +273,9 @@ def _text_question(view, question):
             editable="true",
             transcription="true",
         )
-        if question.placeholder:
-            attributes["placeholder"] = question.placeholder
+    if question.placeholder:
+        # shown when the box is empty (an emptied pre-filled box too)
+        attributes["placeholder"] = question.placeholder
     attributes.update(_required(question))
     _add(view, "TextArea", **attributes)
 
@@ -335,8 +339,10 @@ def generate_label_config(schema):
     """The Label Studio 1.4.0 label config (XML text) for a parsed ``Schema``.
 
     Retired questions and deprecated options are left out. Raises ``TypeError`` for anything but a ``Schema`` and
-    ``ValueError`` for a ``Schema`` the validator would not accept; never raises for a schema ``parse_schema``
-    returned."""
+    ``ValueError`` for a ``Schema`` the validator would not accept. For a schema ``parse_schema`` returned it raises
+    nothing, except ``SchemaError`` (code ``form_refused``) if the wave 5 policy still refuses the finished text:
+    the validator's string rules and ``size.estimated_xml_length`` are meant to make that impossible, and the fuzz
+    tests with the policy's own keywords in every slot check it."""
     _require_parsed(schema)
     root = etree.Element("View")
     style = _add(root, "Style")
@@ -349,7 +355,19 @@ def generate_label_config(schema):
             continue
         _question(root, question)
     xml = etree.tostring(root, encoding="unicode", pretty_print=True)
-    check_label_config(
-        xml
-    )  # the wave 5 policy, as the second line (it raises LabelConfigRefused, a ValueError)
+    try:
+        check_label_config(xml)  # the wave 5 policy, as the second line
+    except LabelConfigRefused:
+        # the validator and the size bound (``size``) are meant to make this unreachable; if a combination still gets
+        # here the caller gets what it already handles for a refused schema, never a different exception
+        raise SchemaError(
+            [
+                Problem(
+                    "",
+                    "form_refused",
+                    "The form built from this schema was refused by the safety check. "
+                    "Change the texts that look like a script address, or shorten them.",
+                )
+            ]
+        ) from None
     return xml

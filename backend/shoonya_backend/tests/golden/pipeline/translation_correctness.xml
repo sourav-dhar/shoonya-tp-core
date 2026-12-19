@@ -5,7 +5,7 @@
     <Text name="f_source" value="$f_source"/>
     <Header value="Translation" size="4"/>
     <Text name="f_translation" value="$f_translation"/>
-    <Header value="Target language: $f_target_language" size="6"/>
+    <Header value="Target language - $f_target_language" size="6"/>
   </View>
   <View>
     <Header value="Is the translation correct?" size="4"/>
@@ -14,9 +14,9 @@
       <Choice value="Has errors" alias="has_errors" hotkey="e"/>
       <Choice value="Wrong" alias="wrong" hotkey="w"/>
     </Choices>
-    <Header value="Correct: Accurate, natural and complete" size="6"/>
-    <Header value="Has errors: Understandable, but with mistakes" size="6"/>
-    <Header value="Wrong: The meaning is lost or it cannot be used" size="6"/>
+    <Header value="Correct - Accurate, natural and complete" size="6"/>
+    <Header value="Has errors - Understandable, but with mistakes" size="6"/>
+    <Header value="Wrong - The meaning is lost or it cannot be used" size="6"/>
   </View>
   <View>
     <Header value="Adequacy: how much of the meaning is kept?" size="4"/>

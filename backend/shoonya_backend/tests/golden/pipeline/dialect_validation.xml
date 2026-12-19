@@ -5,7 +5,7 @@
     <Text name="f_standard_bengali" value="$f_standard_bengali"/>
     <Header value="Dialect text" size="4"/>
     <Text name="f_dialect_text" value="$f_dialect_text"/>
-    <Header value="Claimed dialect: $f_claimed_dialect" size="6"/>
+    <Header value="Claimed dialect - $f_claimed_dialect" size="6"/>
   </View>
   <View>
     <Header value="Is this text in the claimed dialect?" size="4"/>
@@ -15,9 +15,9 @@
       <Choice value="Another dialect" alias="another_dialect" hotkey="a"/>
       <Choice value="Unsure" alias="unsure"/>
     </Choices>
-    <Header value="Yes: It is the claimed dialect" size="6"/>
-    <Header value="Standard Bengali: It is standard Bengali, not a dialect" size="6"/>
-    <Header value="Another dialect: It is a different dialect" size="6"/>
+    <Header value="Yes - It is the claimed dialect" size="6"/>
+    <Header value="Standard Bengali - It is standard Bengali, not a dialect" size="6"/>
+    <Header value="Another dialect - It is a different dialect" size="6"/>
   </View>
   <View visibleWhen="choice-selected" whenTagName="q_is_claimed" whenChoiceValue="another_dialect">
     <Header value="Which dialect is it?" size="4"/>

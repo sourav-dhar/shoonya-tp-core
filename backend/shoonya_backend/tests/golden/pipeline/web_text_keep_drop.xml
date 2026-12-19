@@ -3,8 +3,8 @@
   <View>
     <Header value="Document" size="4"/>
     <Text name="f_text" value="$f_text"/>
-    <Header value="Source address: $f_url" size="6"/>
-    <Header value="Language score: $f_language_score" size="6"/>
+    <Header value="Source address - $f_url" size="6"/>
+    <Header value="Language score - $f_language_score" size="6"/>
   </View>
   <View>
     <Header value="Keep this document?" size="4"/>
@@ -12,7 +12,7 @@
       <Choice value="Keep" alias="keep" hotkey="k"/>
       <Choice value="Drop" alias="drop" hotkey="d"/>
     </Choices>
-    <Header value="Keep: Readable text in the stated language" size="6"/>
+    <Header value="Keep - Readable text in the stated language" size="6"/>
   </View>
   <View visibleWhen="choice-selected" whenTagName="q_decision" whenChoiceValue="drop">
     <Header value="Why drop it?" size="4"/>

@@ -267,7 +267,7 @@ class JoinedValueTests(SimpleTestCase):
                 [
                     '"requiredMessage": REQUIRED_PREFIX + question.title,',
                     'label = label + " - " + texts[level]',
-                    'value=field.title + " - $" + name,',
+                    '_add(view, "Header", value=field.title + " - $" + name, size=_NOTE_SIZE)',
                     'value=option.label + " - " + option.description,',
                 ]
             ),

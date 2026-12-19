@@ -763,7 +763,7 @@ class InputTests(SimpleTestCase):
         import dataclasses
         from unittest import mock
 
-        from projects.label_config_policy import LabelConfigRefused
+        from projects.annotation_schema.errors import SchemaError
 
         schema = parse_schema(doc([two()]))
         q = schema.questions[0]
@@ -771,7 +771,7 @@ class InputTests(SimpleTestCase):
         bad_q = dataclasses.replace(q, options=(option,) + q.options[1:])
         bad = dataclasses.replace(schema, questions=(bad_q,))
         with mock.patch.object(generator, "_require_parsed", lambda schema: None):
-            with self.assertRaises(LabelConfigRefused):
+            with self.assertRaises(SchemaError):
                 generate_label_config(bad)
 
     def test_the_builder_refuses_a_tag_or_attribute_off_the_whitelist(self):
