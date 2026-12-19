@@ -187,9 +187,25 @@ test_at_most_ten_per_run() {
 }
 
 test_oldest_files_are_sent_first() {
-  put 20261219T000005Z-crashed.msg "b'-\\nsecond\\n'"; put 20261219T000001Z-disk-low.msg "b'-\\nfirst\\n'"
+  local n
+  for n in 07 02 09 04 01 08 03 06 05; do put "20261219T0000${n}Z-crashed.msg" "b'-\\nn$n\\n'"; done
   helper
-  assert_eq "$(grep '^SUBJECT:' "$SENT" | head -n 1)" "SUBJECT:Shoonya frontend deploy FAILED: disk-low" "first mail"
+  assert_eq "$(sed -n 's/^B|> //p' "$SENT" | head -n 9 | tr '\n' ' ')" "n01 n02 n03 n04 n05 n06 n07 n08 n09 " "order of the mails"
+}
+
+test_body_is_cut_at_four_kilobytes() {
+  put "$N1" "b'$TAGX\\n' + b''.join(b'%02d ' % i + b'x' * 96 + b'\\n' for i in range(60)) + b'last line\\n'"
+  helper
+  assert_eq "$(sent_count)" 1 "mails"
+  if grep -q 'last line' "$SENT"; then fail "text past 4 KB reached the mail"; fi
+  grep -q 'truncated at 4096' "$SENT" || fail "no truncation note"
+}
+
+test_at_most_eighty_quoted_lines() {
+  put "$N1" "b'$TAGX\\n' + b'x\\n' * 300"
+  helper
+  assert_eq "$(grep -c '^B|> x$' "$SENT")" 80 "quoted lines"
+  grep -q 'truncated' "$SENT" || fail "no truncation note"
 }
 
 test_a_file_changed_after_it_was_read_is_not_deleted() {
@@ -227,11 +243,17 @@ test_a_symlinked_outbox_is_refused() {
 
 test_fifos_and_directories_do_not_hang_or_send() {
   as_user mkfifo "$T/s/outbox/20261219T000000Z-crashed.msg"
+  # a FIFO that already holds data (a writer keeps it open) must not be read as if it were a file
+  as_user bash -c 'exec 3<>"$1"; printf "%s\n" "-" "fifo data" >&3; sleep 20' _ "$T/s/outbox/20261219T000000Z-crashed.msg" &
+  local holder=$!
+  sleep 1
   as_user mkdir "$T/s/outbox/20261219T000001Z-crashed.msg"
   put 20261219T000002Z-disk-low.msg "b'-\\nreal\\n'"
   helper
   assert_rc 0; assert_eq "$(sent_count)" 1 "mails"
   assert_exists "$T/s/outbox/20261219T000000Z-crashed.msg"; assert_exists "$T/s/outbox/20261219T000001Z-crashed.msg"
+  assert_not_sent "fifo data"
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
 }
 
 test_a_huge_outbox_is_handled() {

@@ -818,9 +818,9 @@ test_rollback_refuses_a_poisoned_or_unknown_target() {
   # 3. a recorded digest that is missing (only the pre-puller build may lack one)
   mv "$T/s/digest-$TB" "$T/s/digest-$TB.saved"; puller rollback "$TB"; refused "missing digest"; assert_contains "digest"
   mv "$T/s/digest-$TB.saved" "$T/s/digest-$TB"
-  # 4. a symlink inside the release
-  chmod u+w "$rel/$TB/static/js"; ln -s /etc/hostname "$rel/$TB/static/js/l"
-  puller rollback "$TB"; refused "symlink inside"; rm -f "$rel/$TB/static/js/l"; chmod a-w "$rel/$TB/static/js"
+  # 4. a symlink inside the release (at the top, where neither the digest nor the smoke checks look)
+  ln -s /etc/hostname "$rel/$TB/link"
+  puller rollback "$TB"; refused "symlink inside"; rm -f "$rel/$TB/link"
   # 5. the release directory replaced by a symlink to a copy elsewhere
   mkdir "$T/elsewhere"; cp -a "$rel/$TB/." "$T/elsewhere/"; mv "$rel/$TB" "$T/orig-$TB"; ln -s "$T/elsewhere" "$rel/$TB"
   puller rollback "$TB"; refused "directory replaced by a symlink"; rm -f "$rel/$TB"; mv "$T/orig-$TB" "$rel/$TB"
@@ -868,8 +868,9 @@ test_unskip_refuses_bad_input() {
   puller unskip '../x'; assert_rc 2 "malformed tag"
   puller unskip; assert_rc 2 "no tag"
   puller unskip "$TB" "$TC"; assert_rc 2 "two tags"
-  : > "$T/s/skip-$TB"; chown fpuller "$T/s/skip-$TB"
+  : > "$T/s/skip-$TB"; mkdir "$T/s/skip-d"; chown -R fpuller "$T/s/skip-$TB" "$T/s/skip-d"
   puller unskip "$(printf '%s\n%s' "$TB" "$TC")"; assert_rc 2 "tag with a newline"; assert_exists "$T/s/skip-$TB"
+  puller unskip "d/../skip-$TB"; assert_rc 2 "a path that resolves to a real marker"; assert_exists "$T/s/skip-$TB"
 }
 
 test_rollback_and_unskip_exit_13_while_the_lock_is_held() {
@@ -985,20 +986,21 @@ test_carry_forward_never_overwrites_the_new_build() {
 test_carry_forward_ignores_unsafe_manifest_paths() {
   deploy "$TA" || return
   local js=$T/r/releases
-  ln -s /etc/hostname "$js/$TA/static/js/lnk"
+  ln -s /etc/hostname "$js/$TA/static/js/lnk"; ln -s /etc "$js/$TA/static/evildir"
   python3 -I - "$js/$TA/asset-manifest.json" <<'PY'
 import json, sys
 files = {
     "ok": "/static/js/lazy1.chunk.js",
     "up": "/static/../../x", "abs": "/etc/hostname", "norslash": "static/js/lazy2.chunk.js", "dir": "/static/js",
     "link": "/static/js/lnk", "dslash": "/static//js/lazy2.chunk.js", "dots": "/static/js/../../index.html",
-    "space": "/static/ok bad.js", "num": 5, "dot": "/static/./js/lazy2.chunk.js", "nl": "/static/js/lazy2.chunk.js\n",
+    "chain": "/static/evildir/hostname", "space": "/static/ok bad.js", "num": 5, "dot": "/static/./js/lazy2.chunk.js", "nl": "/static/js/lazy2.chunk.js\n",
 }
 open(sys.argv[1], "w").write(json.dumps({"files": files}))
 PY
   deploy "$TB" --chunk-prefix b || return
   assert_exists "$js/$TB/static/js/lazy1.chunk.js"
   assert_absent "$js/$TB/static/js/lazy2.chunk.js"; assert_absent "$js/$TB/static/js/lnk"; assert_absent "$js/x"; assert_absent "$T/r/x"
+  assert_absent "$js/$TB/static/evildir"
   assert_eq "$(tr '\n' ' ' < "$T/s/carried-$TB")" "static/js/lazy1.chunk.js " "carried record"
 }
 
@@ -1100,6 +1102,7 @@ write_check() {   # write_check good|bad|fail: the stand-in for the web server
     case "$kind" in
       good) printf 'p=$1; [ "$p" = / ] && p=/index.html\ncat "%s/r/current$p"\n' "$T" ;;
       bad) printf 'echo "<html>some other page</html>"\n' ;;
+      main-bad) printf 'p=$1; if [ "$p" = / ]; then cat "%s/r/current/index.html"; else echo "console.log(1)"; fi\n' "$T" ;;
       fail) printf 'exit 7\n' ;;
       flaky) printf 'n=$(wc -l < "%s/calls"); [ "$n" -gt 2 ] || exit 7\np=$1; [ "$p" = / ] && p=/index.html\ncat "%s/r/current$p"\n' "$T" "$T" ;;
     esac
@@ -1125,6 +1128,12 @@ test_post_swap_http_failure_rolls_back() {
   assert_eq "$(history_text)" "$TA $TB $TA " "history"
   assert_eq "$(find "$T/r" -maxdepth 1 -name 'current.new.*' | wc -l | tr -d ' ')" 0 "link leftovers"
   puller; assert_rc 0 "the next run skips it"; assert_contains "skipping $TB"
+}
+
+test_post_swap_check_also_compares_the_main_bundle() {
+  prime || return
+  release "$TB"; write_check main-bad; puller
+  assert_rc 12; assert_current "$TA"; assert_eq "$(outbox_reasons)" "rolled-back-after-check " "alerts"
 }
 
 test_post_swap_check_retries_before_it_rolls_back() {
