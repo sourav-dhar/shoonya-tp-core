@@ -59,7 +59,7 @@ puller() {
       FRONTEND_RELEASES_DIR="$T/r" FRONTEND_STATE_DIR="$T/s" \
       FRONTEND_PULLER_API="file://$T/rel/latest.json" FRONTEND_ASSET_URL_PREFIX="file://$T/rel/download/" \
       FRONTEND_CURL_PROTO="=file" FRONTEND_ALLOWED_SIGNERS="$T/allowed" \
-      FRONTEND_API_HOST=api.example.invalid FRONTEND_HTTP_CHECK=0 FRONTEND_TEST_MODE=1 FRONTEND_ARCHIVE_INSPECTOR="$HERE/../frontend-archive.py" "${PEXTRA[@]}" \
+      FRONTEND_API_HOST=api.example.invalid FRONTEND_POSTCHECK=off FRONTEND_TEST_MODE=1 FRONTEND_ARCHIVE_INSPECTOR="$HERE/../frontend-archive.py" "${PEXTRA[@]}" \
       setpriv --reuid=fpuller --regid=fpuller --clear-groups bash "$PULLER_SCRIPT" "$@" 2>&1)
   RC=$?
 }
@@ -844,11 +844,11 @@ test_rollback_accepts_the_pre_puller_build_without_a_digest() {
   cp -a "$T/r/releases/$TA" "$T/r/releases/$ZERO"; chown -R fpuller "$T/r/releases/$ZERO"
   printf '%s\n%s\n' "$ZERO" "$TA" > "$T/s/history"; chown fpuller "$T/s/history"
   deploy "$TB" || return
-  puller rollback "$ZERO"; assert_rc 0; assert_current "$ZERO"
+  PEXTRA=(FRONTEND_ALLOW_PREPULLER_ROLLBACK=1); puller rollback "$ZERO"; assert_rc 0; assert_current "$ZERO"
   # its smoke checks still apply: an unlisted file under static/ and no carried-forward record is refused
   puller unskip "$TB"; deploy "$TC" || return
   chmod u+w "$T/r/releases/$ZERO/static/js"; printf 'x' > "$T/r/releases/$ZERO/static/js/extra.js"; chown fpuller "$T/r/releases/$ZERO/static/js/extra.js"
-  puller rollback "$ZERO"; assert_rc 2; assert_contains "not in asset-manifest"; assert_current "$TC"
+  PEXTRA=(FRONTEND_ALLOW_PREPULLER_ROLLBACK=1); puller rollback "$ZERO"; assert_rc 2; assert_contains "not in asset-manifest"; assert_current "$TC"
 }
 
 test_unskip_redeploys_next_run() {
@@ -912,7 +912,7 @@ test_status_and_list_are_read_only() {
   before=$(find "$T/s" "$T/r" -printf '%p %T@ %s %m\n' | sort)
   puller status
   assert_rc 0; assert_contains "current: $TA"; assert_contains "last-success:"; assert_contains "skips: $TB"
-  assert_contains "unsent alerts: 1"; assert_contains "api host check: on"; assert_contains "post-swap check: off"
+  assert_contains "unsent alerts: 1"; assert_contains "api host check: on"; assert_contains "post-swap check: OFF"
   case "$OUT" in *example.invalid*|*"$T"*) fail "status prints a host name or a path: $OUT" ;; esac
   puller list
   assert_rc 0; assert_contains "* $TA"; assert_contains "  $TB [skipped]"
@@ -1096,7 +1096,7 @@ test_history_stays_bounded() {
 # files of the release that was just switched in. In most cases here the "web server" is a script that serves
 # whatever `current` points at (so the check only passes when it runs AFTER the switch); two cases use a real
 # local HTTPS server on the loopback port 443.
-post_env() { PEXTRA=(FRONTEND_APP_HOST=app.example.invalid FRONTEND_HTTP_CHECK=1 FRONTEND_CHECK_SLEEP=0 "$@"); }
+post_env() { PEXTRA=(FRONTEND_APP_HOST=app.example.invalid FRONTEND_POSTCHECK=on FRONTEND_CHECK_SLEEP=0 "$@"); }
 write_check() {   # write_check good|bad|fail: the stand-in for the web server
   local kind=$1
   {
@@ -1146,9 +1146,9 @@ test_post_swap_check_retries_before_it_rolls_back() {
   assert_rc 12; assert_current "$TB"; assert_eq "$(calls)" 3 "attempts"
 }
 
-test_post_swap_check_without_an_app_host_is_skipped_with_a_log_line() {
+test_post_swap_check_switched_off_is_skipped_with_a_log_line() {
   prime || return
-  release "$TB"; write_check bad; PEXTRA+=(FRONTEND_APP_HOST=); puller
+  release "$TB"; write_check bad; PEXTRA+=(FRONTEND_APP_HOST= FRONTEND_POSTCHECK=off); puller
   assert_rc 0; assert_current "$TB"; assert_contains "post-swap check skipped"; assert_eq "$(calls)" 0 "requests"
 }
 
@@ -1163,13 +1163,6 @@ test_app_host_must_be_a_host_name() {
     PEXTRA=(FRONTEND_APP_HOST="$v"); puller status; assert_rc 2 "app host '$(printf '%s' "$v" | tr '\n' '~')'"
   done
   PEXTRA=(FRONTEND_APP_HOST=app.example.invalid); puller status; assert_rc 0 "a plain host name"
-}
-
-test_http_check_hooks_are_ignored_without_test_mode() {
-  prime || return
-  release "$TB"; write_check bad
-  PEXTRA=(FRONTEND_TEST_MODE= FRONTEND_APP_HOST=app.example.invalid FRONTEND_HTTP_CHECK=0 FRONTEND_HTTP_CHECK_CMD="$T/check.sh" FRONTEND_CHECK_SLEEP=0)
-  puller status; assert_contains "post-swap check: on"
 }
 
 TLSPID=""
@@ -1371,6 +1364,103 @@ test_old_alert_bookkeeping_is_pruned() {
   assert_absent "$T/s/alert-count-crashed-20200101"; assert_absent "$T/s/alerted-crashed-20200101"
   assert_exists "$T/s/alert-count-crashed-20261219"
   assert_exists "$T/s/alerted-$TA-verify-failed"   # a per-tag marker may be what keeps a stuck tag quiet: never pruned
+}
+
+# ---- 3.0-8a2 review round: pending post-swap check, digest of modes and directories, empty arguments -------------
+
+test_a_pull_without_an_app_host_is_refused_unless_the_check_is_switched_off() {
+  prime || return
+  release "$TB"; write_check bad; PEXTRA=(FRONTEND_APP_HOST= FRONTEND_POSTCHECK=on)
+  puller; assert_rc 1; assert_contains "FRONTEND_APP_HOST"; assert_current "$TA"; assert_absent "$T/s/skip-$TB"
+  PEXTRA=(FRONTEND_APP_HOST= FRONTEND_POSTCHECK=); puller; assert_rc 1 "unset means on"
+  puller pull --dry-run; assert_rc 0 "a dry run may omit it"
+  PEXTRA=(FRONTEND_APP_HOST= FRONTEND_POSTCHECK=bogus); puller status; assert_rc 2 "a bad value"
+  PEXTRA=(FRONTEND_APP_HOST= FRONTEND_POSTCHECK=off); puller; assert_rc 0 "explicit opt-out"; assert_current "$TB"
+  puller status; assert_contains "post-swap check: OFF"
+}
+
+write_kill_check() {   # the web server check that kills the puller (SIGKILL) between the switch and its verdict
+  printf '#!/bin/bash\nkill -9 "$PPID"\nsleep 5\n' > "$T/check.sh"; chmod 755 "$T/check.sh"
+  post_env FRONTEND_HTTP_CHECK_CMD="$T/check.sh"
+}
+
+test_a_puller_killed_after_the_switch_is_caught_by_the_next_run() {
+  prime || return
+  release "$TB"; write_kill_check; puller
+  assert_eq "$RC" 137 "the puller was killed"; assert_current "$TB"; assert_exists "$T/s/postcheck-pending-$TB"
+  puller status; assert_contains "post-swap check pending: $TB"
+  write_check good; puller
+  assert_rc 0; assert_contains "post-swap check passed for $TB"; assert_current "$TB"; assert_absent "$T/s/postcheck-pending-$TB"
+}
+
+test_a_killed_puller_whose_release_fails_the_check_is_rolled_back_by_the_next_run() {
+  prime || return
+  release "$TB"; write_kill_check; puller
+  assert_eq "$RC" 137 "the puller was killed"
+  write_check bad; puller
+  assert_rc 12; assert_current "$TA"; assert_exists "$T/s/skip-$TB"; assert_absent "$T/s/postcheck-pending-$TB"
+  assert_eq "$(outbox_reasons)" "rolled-back-after-check " "alerts"
+}
+
+test_a_pending_marker_of_a_release_that_is_no_longer_live_is_dropped() {
+  prime || return
+  printf '%s\n' "$TA" > "$T/s/postcheck-pending-$TB"; chown fpuller "$T/s/postcheck-pending-$TB"
+  write_check good; puller
+  assert_rc 0; assert_absent "$T/s/postcheck-pending-$TB"; assert_current "$TA"
+}
+
+test_rollback_refuses_when_the_modes_or_the_directories_of_a_release_changed() {
+  prime || return
+  deploy "$TB" || return; deploy "$TC" || return
+  local rel=$T/r/releases
+  as_fp chmod 666 "$rel/$TB/index.html"
+  puller rollback "$TB"; assert_rc 2 "a changed file mode"; assert_contains "changed since"; assert_current "$TC"
+  as_fp chmod 444 "$rel/$TB/index.html"
+  chmod u+w "$rel/$TB"; as_fp mkdir "$rel/$TB/emptydir"; chmod a-w "$rel/$TB"
+  puller rollback "$TB"; assert_rc 2 "an added empty directory"; assert_contains "changed since"
+  chmod u+w "$rel/$TB"; rmdir "$rel/$TB/emptydir"; chmod a-w "$rel/$TB"
+  chmod u+w "$rel/$TB/static"; as_fp chmod 777 "$rel/$TB/static"
+  puller rollback "$TB"; assert_rc 2 "a changed directory mode"
+  as_fp chmod 555 "$rel/$TB/static"
+  puller rollback "$TB"; assert_rc 0 "restored"; assert_current "$TB"
+}
+
+test_the_pre_puller_exemption_needs_an_explicit_flag_and_a_recorded_digest_removes_it() {
+  prime || return
+  cp -a "$T/r/releases/$TA" "$T/r/releases/$ZERO"; chown -R fpuller "$T/r/releases/$ZERO"
+  printf '%s\n%s\n' "$ZERO" "$TA" > "$T/s/history"; chown fpuller "$T/s/history"
+  deploy "$TB" || return
+  PEXTRA=(); puller rollback "$ZERO"; assert_rc 2 "no flag"; assert_contains "digest"; assert_current "$TB"
+  PEXTRA=(FRONTEND_ALLOW_PREPULLER_ROLLBACK=0); puller rollback "$ZERO"; assert_rc 2 "flag off"
+  PEXTRA=(FRONTEND_ALLOW_PREPULLER_ROLLBACK=maybe); puller rollback "$ZERO"; assert_rc 2 "bad value"
+  # a digest recorded by the install makes the flag unnecessary (and it would still be refused if files changed)
+  cp "$T/s/digest-$TA" "$T/s/digest-$ZERO"
+  PEXTRA=(); puller rollback "$ZERO"; assert_rc 0 "digest recorded"; assert_current "$ZERO"
+}
+
+test_empty_tag_arguments_are_usage_errors() {
+  prime || return
+  deploy "$TB" || return
+  puller rollback ''; assert_rc 2 "rollback with an empty argument"; assert_current "$TB"
+  : > "$T/s/skip-$TC"; chown fpuller "$T/s/skip-$TC"
+  puller unskip ''; assert_rc 2 "unskip with an empty argument"; assert_exists "$T/s/skip-$TC"
+}
+
+test_leftover_outbox_temp_files_are_cleaned() {
+  prime || return
+  : > "$T/s/outbox/.tmp.4242"; : > "$T/s/outbox/.tmp.4343"; chown fpuller "$T/s/outbox"/.tmp.*
+  touch -d '2 hours ago' "$T/s/outbox/.tmp.4242"
+  puller; assert_rc 0
+  assert_absent "$T/s/outbox/.tmp.4242"; assert_exists "$T/s/outbox/.tmp.4343"   # a fresh one may belong to a crash-alert that is running now
+}
+
+test_alert_never_overwrites_an_existing_file() {
+  # two alerts of one reason in one second get two files: the name is claimed with a hard link, which cannot replace
+  PEXTRA=(FRONTEND_NOW=202612191200)
+  mkdir -p "$T/s/outbox"; printf 'precious\n' > "$T/s/outbox/20261219T120000Z-crashed.msg"; chown -R fpuller "$T/s"
+  puller crash-alert; assert_rc 0
+  assert_eq "$(cat "$T/s/outbox/20261219T120000Z-crashed.msg")" "precious" "the existing file"
+  assert_eq "$(outbox_count)" 2 "files"
 }
 
 # ---- runner -----------------------------------------------------------------------------------------------

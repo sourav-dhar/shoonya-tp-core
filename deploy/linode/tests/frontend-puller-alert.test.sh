@@ -45,10 +45,15 @@ SH
   chmod 755 "$T/send.sh"
 }
 
-# helper: run the helper as root against the case's outbox with the fake mail program; sets OUT and RC
+# hraw <helper arguments>: run the helper as root in a clean environment with the test paths for its lock and counters
+hraw() {
+  env -i PATH="$PATH" SENT_LOG="$SENT" FAKE_SEND_RC="${FAKE_SEND_RC:-0}" MUTATE="${MUTATE:-}" SLOW="${SLOW:-}" \
+      FRONTEND_ALERT_TEST_MODE=1 FRONTEND_ALERT_LOCK="$T/lock" FRONTEND_ALERT_STATE_DIR="$T/state" ${FRONTEND_ALERT_DAY:+FRONTEND_ALERT_DAY=$FRONTEND_ALERT_DAY} \
+      timeout 60 bash "$ALERT_SCRIPT" "$@" 2>&1
+}
+# helper: run the helper against the case's outbox with the fake mail program; sets OUT and RC
 helper() {
-  OUT=$(env -i PATH="$PATH" SENT_LOG="$SENT" FAKE_SEND_RC="${FAKE_SEND_RC:-0}" MUTATE="${MUTATE:-}" SLOW="${SLOW:-}" \
-      timeout 60 bash "$ALERT_SCRIPT" --outbox "$T/s/outbox" --user fpuller --send "$T/send.sh" 2>&1)
+  OUT=$(hraw --outbox "$T/s/outbox" --user fpuller --send "$T/send.sh")
   RC=$?
 }
 
@@ -91,7 +96,8 @@ test_symlink_to_a_protected_file_is_not_read() {
   helper
   assert_rc 0; assert_eq "$(sent_count)" 0 "mails"
   assert_not_sent TOPSECRET; assert_not_sent PUBLICDATA
-  assert_exists "$T/s/outbox/$N1"; assert_exists "$T/s/outbox/$N2"
+  assert_absent "$T/s/outbox/$N1"; assert_absent "$T/s/outbox/$N2"   # a link is not an alert: it is moved out at once, never followed
+  assert_exists "$T/s/outbox-failed/$N1"; assert_exists "$T/s/outbox-failed/$N2"
   case "$OUT" in *TOPSECRET*|*PUBLICDATA*) fail "the helper printed the target's content" ;; esac
 }
 
@@ -99,7 +105,7 @@ test_a_root_only_file_in_the_outbox_is_not_read() {
   # the helper reads as the puller's user, never as root: a file only root can read is unreadable to it
   printf '%s\nROOTONLY\n' "$TAGX" > "$T/s/outbox/$N1"; chown root "$T/s/outbox/$N1"; chmod 600 "$T/s/outbox/$N1"
   helper
-  assert_rc 0; assert_eq "$(sent_count)" 0 "mails"; assert_not_sent ROOTONLY; assert_exists "$T/s/outbox/$N1"
+  assert_rc 0; assert_eq "$(sent_count)" 0 "mails"; assert_not_sent ROOTONLY; assert_absent "$T/s/outbox/$N1"
 }
 
 test_unknown_names_are_ignored() {
@@ -220,7 +226,7 @@ test_two_runs_at_once_send_once() {
   SLOW=3 helper & local first=$!
   sleep 1
   local out2 rc2
-  out2=$(env -i PATH="$PATH" SENT_LOG="$SENT" timeout 60 bash "$ALERT_SCRIPT" --outbox "$T/s/outbox" --user fpuller --send "$T/send.sh" 2>&1); rc2=$?
+  out2=$(hraw --outbox "$T/s/outbox" --user fpuller --send "$T/send.sh"); rc2=$?
   wait "$first"
   assert_eq "$rc2" 0 "second run exit code"; assert_eq "$(sent_count)" 1 "mails"
   : "$out2"
@@ -228,16 +234,16 @@ test_two_runs_at_once_send_once() {
 
 test_the_user_must_not_be_root() {
   put "$N1" "b'$TAGX\\nx\\n'"
-  OUT=$(env -i PATH="$PATH" SENT_LOG="$SENT" timeout 60 bash "$ALERT_SCRIPT" --outbox "$T/s/outbox" --user root --send "$T/send.sh" 2>&1); RC=$?
+  OUT=$(hraw --outbox "$T/s/outbox" --user root --send "$T/send.sh"); RC=$?
   assert_rc 0; assert_eq "$(sent_count)" 0 "mails"; assert_exists "$T/s/outbox/$N1"
-  OUT=$(env -i PATH="$PATH" SENT_LOG="$SENT" timeout 60 bash "$ALERT_SCRIPT" --outbox "$T/s/outbox" --user nosuchuser --send "$T/send.sh" 2>&1); RC=$?
+  OUT=$(hraw --outbox "$T/s/outbox" --user nosuchuser --send "$T/send.sh"); RC=$?
   assert_rc 0 "unknown user"; assert_eq "$(sent_count)" 0 "mails"
 }
 
 test_a_symlinked_outbox_is_refused() {
   put "$N1" "b'$TAGX\\nx\\n'"
   as_user ln -s "$T/s/outbox" "$T/s/link"
-  OUT=$(env -i PATH="$PATH" SENT_LOG="$SENT" timeout 60 bash "$ALERT_SCRIPT" --outbox "$T/s/link" --user fpuller --send "$T/send.sh" 2>&1); RC=$?
+  OUT=$(hraw --outbox "$T/s/link" --user fpuller --send "$T/send.sh"); RC=$?
   assert_rc 0; assert_eq "$(sent_count)" 0 "mails"; assert_exists "$T/s/outbox/$N1"
 }
 
@@ -258,7 +264,7 @@ time.sleep(20)
   put 20261219T000002Z-disk-low.msg "b'-\\nreal\\n'"
   helper
   assert_rc 0; assert_eq "$(sent_count)" 1 "mails"
-  assert_exists "$T/s/outbox/20261219T000000Z-crashed.msg"; assert_exists "$T/s/outbox/20261219T000001Z-crashed.msg"
+  assert_exists "$T/s/outbox-failed/20261219T000000Z-crashed.msg"; assert_exists "$T/s/outbox-failed/20261219T000001Z-crashed.msg"
   assert_not_sent "fifo data"
   kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
 }
@@ -275,13 +281,13 @@ for i in range(3000): open(os.path.join(d, "junk%05d" % i), "wb").close()
 }
 
 test_a_missing_outbox_is_not_an_error() {
-  OUT=$(env -i PATH="$PATH" SENT_LOG="$SENT" timeout 60 bash "$ALERT_SCRIPT" --outbox "$T/nothing" --user fpuller --send "$T/send.sh" 2>&1); RC=$?
+  OUT=$(hraw --outbox "$T/nothing" --user fpuller --send "$T/send.sh"); RC=$?
   assert_rc 0; assert_eq "$(sent_count)" 0 "mails"
 }
 
 test_a_missing_mail_program_keeps_the_files() {
   put "$N1" "b'$TAGX\\nx\\n'"
-  OUT=$(env -i PATH="$PATH" timeout 60 bash "$ALERT_SCRIPT" --outbox "$T/s/outbox" --user fpuller --send "$T/nothing.sh" 2>&1); RC=$?
+  OUT=$(hraw --outbox "$T/s/outbox" --user fpuller --send "$T/nothing.sh"); RC=$?
   assert_rc 0; assert_exists "$T/s/outbox/$N1"
 }
 
@@ -289,6 +295,152 @@ test_bad_arguments_are_usage_errors() {
   OUT=$(bash "$ALERT_SCRIPT" --bogus 2>&1); RC=$?; assert_rc 2 "unknown option"
   OUT=$(bash "$ALERT_SCRIPT" --user 'a b' 2>&1); RC=$?; assert_rc 2 "user with a space"
   OUT=$(bash "$ALERT_SCRIPT" --outbox 2>&1); RC=$?; assert_rc 2 "option without a value"
+}
+
+# ---- review round: the lock, planted entries, the daily cap ---------------------------------------------------
+
+test_a_lock_held_by_the_puller_user_does_not_silence_the_helper() {
+  put "$N1" "b'$TAGX\\nx\\n'"
+  as_user flock -x "$ALERT_SCRIPT" sleep 8 & local holder=$!   # the puller's user can read the script, so it can lock it
+  sleep 1
+  helper
+  assert_rc 0; assert_eq "$(sent_count)" 1 "mails while the puller's user holds a lock on the script"
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+}
+
+test_a_busy_root_lock_is_logged_and_counted() {
+  put "$N1" "b'$TAGX\\nx\\n'"
+  mkdir -p "$T/state"; flock -x "$T/lock" sleep 8 & local holder=$!
+  sleep 1
+  FRONTEND_ALERT_DAY=20261219 helper
+  assert_rc 0; assert_eq "$(sent_count)" 0 "mails"; assert_exists "$T/s/outbox/$N1"
+  case "$OUT" in *busy*) ;; *) fail "no log line about the busy lock: $OUT" ;; esac
+  assert_eq "$(cat "$T/state/lock-busy-20261219" 2>/dev/null)" 1 "busy counter"
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+  FRONTEND_ALERT_DAY=20261219 helper; assert_eq "$(sent_count)" 1 "mails after the lock is free"
+}
+
+plant_entries() {   # plant_entries <count>: FIFOs, directories and symlinks with valid names and mtimes ten years ahead
+  as_user python3 -I -c '
+import os, sys, time
+d, n = sys.argv[1], int(sys.argv[2])
+future = time.time() + 10 * 365 * 86400
+for i in range(n):
+    f = os.path.join(d, "2020010%dT000000Z-crashed.msg" % i)
+    os.mkfifo(f); os.utime(f, (future, future))
+    g = os.path.join(d, "2020011%dT000000Z-crashed.msg" % i)
+    os.mkdir(g); os.utime(g, (future, future))
+    h = os.path.join(d, "2020012%dT000000Z-crashed.msg" % i)
+    os.symlink("/etc/hostname", h); os.utime(h, (future, future), follow_symlinks=False)
+' "$T/s/outbox" "$1"
+}
+
+test_planted_entries_cannot_occupy_the_run_window() {
+  plant_entries 10
+  printf 'ROOTONLY\n' > "$T/s/outbox/20200130T000000Z-crashed.msg"; chown root "$T/s/outbox/20200130T000000Z-crashed.msg"; chmod 600 "$T/s/outbox/20200130T000000Z-crashed.msg"
+  put "$N1" "b'$TAGX\\nthe real alert\\n'"
+  helper
+  assert_rc 0; assert_eq "$(sent_count)" 1 "mails (the real one)"
+  grep -q 'the real alert' "$SENT" || fail "the real alert was not sent"; assert_not_sent ROOTONLY
+  assert_eq "$(find "$T/s/outbox" -mindepth 1 -printf x | wc -c | tr -d ' ')" 0 "entries left in the outbox"
+  assert_eq "$(find "$T/s/outbox-failed" -mindepth 1 -maxdepth 1 -printf x | wc -c | tr -d ' ')" 31 "entries moved out"
+  assert_exists "$T/s/outbox-failed/20200120T000000Z-crashed.msg"
+}
+
+test_a_symlinked_failed_directory_makes_the_helper_delete_planted_entries() {
+  rm -rf "${T:?}/s/outbox-failed"; mkdir "$T/elsewhere"; chown fpuller "$T/elsewhere"; as_user ln -s "$T/elsewhere" "$T/s/outbox-failed"
+  plant_entries 3
+  put "$N1" "b'$TAGX\\nx\\n'"
+  helper
+  assert_eq "$(sent_count)" 1 "mails"
+  assert_eq "$(find "$T/s/outbox" -mindepth 1 -printf x | wc -c | tr -d ' ')" 0 "entries left in the outbox"
+  assert_eq "$(find "$T/elsewhere" -mindepth 1 -printf x | wc -c | tr -d ' ')" 0 "entries moved through the symlink"
+}
+
+test_the_scan_is_bounded_and_a_real_file_behind_many_planted_names_is_found() {
+  as_user python3 -I -c '
+import os, sys
+d = sys.argv[1]
+for i in range(300): os.mkfifo(os.path.join(d, "20200%03dT000000Z-crashed.msg" % i))
+for i in range(2500): open(os.path.join(d, "junk%05d" % i), "wb").close()
+' "$T/s/outbox"
+  put "$N1" "b'$TAGX\\nx\\n'"
+  helper
+  assert_rc 0; assert_eq "$(sent_count)" 1 "mails"
+}
+
+flood() {   # flood <runs> <files per run> <reason or 'mixed'>: a compromised puller writes valid files before every run
+  local r i reasons=(verify-failed smoke-failed rolled-back-after-check disk-low older-tag fetch-stale crashed manual-rollback) n=0 reason
+  for r in $(seq 1 "$1"); do
+    for i in $(seq 1 "$2"); do
+      n=$((n + 1)); reason=$3; [ "$reason" != mixed ] || reason=${reasons[$((n % 8))]}
+      put "$(printf '20261219T%02d%02d%02dZ-%s.msg' "$r" "$i" 0 "$reason")" "b'-\\nflood $n\\n'"
+    done
+    FRONTEND_ALERT_DAY=20261219 helper
+  done
+}
+
+test_a_flood_is_capped_per_day_across_runs() {
+  flood 5 12 mixed
+  local n; n=$(sent_count)
+  [ "$n" -le 21 ] || fail "$n mails after a flood (cap 20 plus one summary)"
+  [ "$n" -ge 20 ] || fail "only $n mails: the cap should have been reached"
+  assert_eq "$(grep -c '^SUBJECT:Shoonya frontend alerts suppressed$' "$SENT")" 1 "summary mails"
+  assert_eq "$(cat "$T/state/total-20261219")" 21 "counter (the summary counts)"
+}
+
+test_a_flood_of_one_reason_is_capped_per_reason() {
+  flood 5 12 crashed
+  assert_eq "$(grep -c '^SUBJECT:Shoonya frontend deploy FAILED: crashed$' "$SENT")" 5 "mails of the reason"
+  assert_eq "$(grep -c '^SUBJECT:Shoonya frontend alerts suppressed$' "$SENT")" 1 "summary mails"
+  assert_eq "$(find "$T/s/outbox" -name '*.msg' -printf x | wc -c | tr -d ' ')" 0 "files left (the excess is deleted)"
+}
+
+test_the_summary_says_how_many_were_suppressed() {
+  flood 2 12 crashed
+  grep -qE '^B\|[0-9]+ alert files were discarded today' "$SENT" || fail "no count in the summary: $(grep -A4 'suppressed' "$SENT" | head -n 6 | tr '\n' '|')"
+}
+
+test_the_next_day_starts_again() {
+  flood 2 12 crashed
+  : > "$SENT"
+  put "$N1" "b'$TAGX\\nx\\n'"; FRONTEND_ALERT_DAY=20261220 helper
+  assert_eq "$(sent_count)" 1 "mails the next day"
+}
+
+test_the_puller_user_cannot_reset_the_counters() {
+  put "$N1" "b'$TAGX\\nx\\n'"; helper
+  assert_exists "$T/state/total-$(date -u +%Y%m%d)"
+  as_user rm -f "$T/state/total-$(date -u +%Y%m%d)" 2>/dev/null; assert_exists "$T/state/total-$(date -u +%Y%m%d)"
+  if as_user sh -c ': > "$1"' _ "$T/state/total-$(date -u +%Y%m%d)" 2>/dev/null; then fail "the puller's user truncated a counter"; fi
+  if as_user touch "$T/state/forged" 2>/dev/null; then fail "the puller's user created a file in the counter directory"; fi
+  assert_eq "$(stat -c '%U %a' "$T/state")" "root 755" "counter directory"
+  assert_eq "$(stat -c '%U' "$T/lock")" root "lock owner"; assert_eq "$(stat -c '%a' "$T/lock")" 600 "lock mode"
+}
+
+test_a_counter_directory_the_puller_can_write_is_refused() {
+  mkdir "$T/state"; chown fpuller "$T/state"
+  put "$N1" "b'$TAGX\\nx\\n'"; helper
+  assert_rc 0; assert_eq "$(sent_count)" 0 "mails"; assert_exists "$T/s/outbox/$N1"
+  case "$OUT" in *counter*) ;; *) fail "no log line about the counter directory: $OUT" ;; esac
+}
+
+test_the_user_may_have_a_group_of_another_name() {
+  # the helper must use numeric ids: this user's primary group is "users", there is no group called fpx
+  useradd --system -N -g users -M fpx 2>/dev/null || true
+  mkdir -p "$T/s2/outbox"; chown -R fpx "$T/s2"; chmod 700 "$T/s2/outbox"
+  setpriv --reuid=fpx --regid=users --clear-groups python3 -I -c 'open("'"$T"'/s2/outbox/'"$N1"'", "wb").write(b"-\nx\n")'
+  OUT=$(hraw --outbox "$T/s2/outbox" --user fpx --send "$T/send.sh"); RC=$?
+  assert_rc 0; assert_eq "$(sent_count)" 1 "mails"
+}
+
+test_failed_mail_attempts_are_bounded_per_day() {
+  local i
+  for i in $(seq 10 21); do put "20261219T0000${i}Z-crashed.msg" "b'-\\nx\\n'"; done
+  local r
+  for r in 1 2 3 4 5 6 7 8; do FAKE_SEND_RC=1 FRONTEND_ALERT_DAY=20261219 helper; done
+  [ "$(sent_count)" -le 60 ] || fail "$(sent_count) attempts in a day"
+  assert_eq "$(find "$T/s/outbox" -name '*.msg' -printf x | wc -c | tr -d ' ')" 12 "files kept while the mail is down"
 }
 
 # ---- runner -----------------------------------------------------------------------------------------------
