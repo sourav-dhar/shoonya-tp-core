@@ -602,9 +602,17 @@ docker compose -f docker-compose-test.yml down
 ```
 
 Run them before every deploy. **CI:** the `backend-tests` workflow (`.github/workflows/backend-tests.yml`) runs exactly
-this stack on every pull request and on pushes to `master`: it builds the image, runs
-`manage.py test shoonya_backend --noinput`, runs `makemigrations --check --dry-run` (a model change without its migration
-fails the job) and removes the stack (`down -v`); no secret is used. A second step runs the inherited app tests outside
+this stack on every pull request and on pushes to `master`, in parallel jobs, each with its own stack, and no secret is used:
+three `backend-tests-shard (N)` jobs build the image and each run a third of `manage.py test shoonya_backend --noinput
+--verbosity 2` (whole test modules, balanced by `scripts/ci/shard-weights.txt`, through the test runner
+`scripts/ci/ci_runner.py`); one `backend-tests-checks` job runs `makemigrations --check --dry-run` (a model change without
+its migration fails the build) and the inherited app tests (below); the job named **`backend-tests`**, the required check,
+runs last, always, and is green only when every one of those jobs succeeded and `scripts/ci/check_shards.py` finds in the
+shard reports that every discovered test ran exactly once in exactly one shard and none failed (a shard that was skipped,
+cancelled or never reported turns it red). Every step has a time limit, and `--verbosity 2` prints each test name, so a hang
+shows which test it is. A new test file needs no list entry (a file missing from `shard-weights.txt` gets a default
+weight); to rebalance, re-measure with `--report` (see the header of `shard-weights.txt`). One test,
+`test_wave4_body_sweep`, takes a third of the suite and so sets the minimum time of the job. A second step runs the inherited app tests outside
 the gate (`users`, `workspaces` and the apps whose `tests.py` is empty) and compares what fails with
 `scripts/ci/known-failures.txt`: four tests fail on `master` today (`users.tests.UserTestcase` `test_invite_users` and
 `test_sign_up_user`, `workspaces.tests.UserTestcase` `test_archive` and `test_assign_manager`). They are listed, not skipped:

@@ -3,6 +3,11 @@ name: backend-tests
 # Runs the throwaway docker test stack (docker-compose-test.yml: its own Postgres in tmpfs and its own Redis, no
 # published ports, dummy credentials) on every pull request and on master. It is the documented gate of
 # docs/DEPLOY_LINODE.md "Tests". No secret is used.
+#
+# The Django suite is split into SHARD_COUNT shards (whole test modules, balanced by scripts/ci/shard-weights.txt),
+# one job each with its own stack. The job named `backend-tests` (the required check) runs last, on every run, and is
+# green only when every shard job succeeded AND the reports of all shards prove that every discovered test ran
+# exactly once and none failed (scripts/ci/check_shards.py). A failed, skipped, cancelled or missing shard turns it red.
 on:
   pull_request:
   push:
@@ -15,33 +20,115 @@ concurrency:
   group: backend-tests-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  # Keep in step with the matrix `index` list below (a mismatch leaves a report missing, which fails `backend-tests`).
+  SHARD_COUNT: "3"
+
 jobs:
-  backend-tests:
-    name: backend-tests
+  shard:
+    name: backend-tests-shard (${{ matrix.index }})
     runs-on: ubuntu-26.04
-    timeout-minutes: 45
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        index: [0, 1, 2]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
       - name: Build the test image
+        timeout-minutes: 15
         run: docker compose -f docker-compose-test.yml build web
 
-      - name: Django test suite
-        run: docker compose -f docker-compose-test.yml run --rm web python manage.py test shoonya_backend --noinput
+      # --verbosity 2 prints every test name as it runs, so a hang is visible; the step timeout kills a hang
+      # (parked item P16: one run once stalled for 34 minutes with no output).
+      - name: Django test suite, shard ${{ matrix.index }} of ${{ env.SHARD_COUNT }}
+        timeout-minutes: 20
+        run: |
+          mkdir -p ci-report
+          docker compose -f docker-compose-test.yml run --rm -v "$PWD/ci-report:/report" -e PYTHONPATH=/usr/src/scripts/ci web \
+            python manage.py test shoonya_backend --noinput --verbosity 2 \
+            --testrunner ci_runner.ShardRunner \
+            --shard-index "${{ matrix.index }}" --shard-count "$SHARD_COUNT" \
+            --shard-weights /usr/src/scripts/ci/shard-weights.txt \
+            --report "/report/shard-${{ matrix.index }}.json"
+
+      - name: Upload the shard report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: shard-report-${{ matrix.index }}
+          path: ci-report/shard-${{ matrix.index }}.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Tear down the test stack
+        if: ${{ always() }}
+        run: docker compose -f docker-compose-test.yml down -v
+
+  # The two checks that are not part of the sharded suite: they are short and run in a job of their own, in parallel.
+  checks:
+    name: backend-tests-checks
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Build the test image
+        timeout-minutes: 15
+        run: docker compose -f docker-compose-test.yml build web
 
       - name: Migrations match the models
+        timeout-minutes: 5
         run: docker compose -f docker-compose-test.yml run --rm web python manage.py makemigrations --check --dry-run
 
       # The inherited tests outside the gate (users/tests.py, workspaces/tests.py): four of them fail on master and
       # are listed in scripts/ci/known-failures.txt. The step is red on a new failure and on a listed test that
       # now passes, so the list can neither hide a regression nor go stale.
       - name: Inherited app tests, compared with the known failures
+        timeout-minutes: 10
         run: |
           docker compose -f docker-compose-test.yml run --rm web python manage.py test users workspaces organizations tasks dataset projects functions loging notifications --noinput 2>&1 | tee app-tests.log || true
           python3 scripts/ci/check_known_failures.py app-tests.log scripts/ci/known-failures.txt
 
       - name: Tear down the test stack
-        if: always()
+        if: ${{ always() }}
         run: docker compose -f docker-compose-test.yml down -v
+
+  # The required check. It must stay named exactly `backend-tests` and must run (`always()`) even when a shard failed,
+  # was skipped or was cancelled: a skipped job would be reported as skipped, which a required check treats as passed.
+  backend-tests:
+    name: backend-tests
+    needs: [shard, checks]
+    if: ${{ always() }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Every job succeeded
+        env:
+          SHARD_RESULT: ${{ needs.shard.result }}
+          CHECKS_RESULT: ${{ needs.checks.result }}
+        run: |
+          echo "shard jobs: $SHARD_RESULT; migrations and inherited-failures job: $CHECKS_RESULT"
+          test "$SHARD_RESULT" = "success" && test "$CHECKS_RESULT" = "success"
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: ${{ always() }}
+        with:
+          persist-credentials: false
+
+      - name: Download the shard reports
+        if: ${{ always() }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: shard-report-*
+          path: reports
+          merge-multiple: true
+
+      - name: Every test ran exactly once, in one shard, and none failed
+        if: ${{ always() }}
+        run: python3 scripts/ci/check_shards.py reports "$SHARD_COUNT"
