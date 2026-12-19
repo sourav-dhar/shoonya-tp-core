@@ -58,7 +58,7 @@ puller() {
       FRONTEND_RELEASES_DIR="$T/r" FRONTEND_STATE_DIR="$T/s" \
       FRONTEND_PULLER_API="file://$T/rel/latest.json" FRONTEND_ASSET_URL_PREFIX="file://$T/rel/download/" \
       FRONTEND_CURL_PROTO="=file" FRONTEND_ALLOWED_SIGNERS="$T/allowed" \
-      FRONTEND_API_HOST=api.example.invalid FRONTEND_HTTP_CHECK=0 FRONTEND_TEST_MODE=1 "${PEXTRA[@]}" \
+      FRONTEND_API_HOST=api.example.invalid FRONTEND_HTTP_CHECK=0 FRONTEND_TEST_MODE=1 FRONTEND_ARCHIVE_INSPECTOR="$HERE/../frontend-archive.py" "${PEXTRA[@]}" \
       setpriv --reuid=fpuller --regid=fpuller --clear-groups bash "$PULLER_SCRIPT" "$@" 2>&1)
   RC=$?
 }
@@ -215,7 +215,7 @@ test_path_traversal_archive_is_rejected() {
   assert_rc 10; assert_untouched; assert_alert_mentions "archive refused"
   assert_absent "$T/r/evil.txt"; assert_absent "$T/evil.txt"
   release "$TC" --evil traversal-inner; puller
-  assert_rc 10 "traversal in the middle of a name"; assert_alert_mentions ".. in a member name"; assert_absent "$T/r/evil.txt"; assert_absent "$T/evil.txt"
+  assert_rc 10 "traversal in the middle of a name"; assert_alert_mentions "not clean"; assert_absent "$T/r/evil.txt"; assert_absent "$T/evil.txt"
 }
 
 test_absolute_member_is_rejected() {
@@ -464,7 +464,7 @@ test_garbage_block_hiding_a_symlink_is_rejected_by_the_listing() {
   # Python's tarfile stops silently at the garbage block and lists a clean prefix; GNU tar keeps scanning
   prime || return
   release "$TB" --evil gap-symlink; puller
-  assert_rc 10; assert_untouched; assert_alert_mentions "archive refused"; assert_alert_mentions "after the last member"
+  assert_rc 10; assert_untouched; assert_alert_mentions "archive refused"; assert_alert_mentions "after the end of the tar archive"
   assert_absent "$T/r/releases/.incoming-$TB"
 }
 
@@ -486,13 +486,13 @@ test_archive_that_tar_cannot_extract_is_rejected() {
 test_pax_sparse_member_is_rejected() {
   prime || return
   release "$TB" --evil pax-sparse; puller
-  assert_rc 10; assert_untouched; assert_alert_mentions "pax or sparse"
+  assert_rc 10; assert_untouched; assert_alert_mentions "PAX or sparse"
 }
 
 test_pax_after_pax_is_rejected() {
   prime || return
   release "$TB" --evil pax-pax; puller
-  assert_rc 10; assert_untouched; assert_alert_mentions "pax or sparse"
+  assert_rc 10; assert_untouched; assert_alert_mentions "PAX or sparse"
 }
 
 test_global_pax_path_is_rejected() {
@@ -698,6 +698,54 @@ test_a_failing_alert_still_skips_the_tag_and_keeps_the_exit_code() {
   release "$TB" --key "$KEYS/k2"
   PEXTRA=(FRONTEND_NOW=garbage); puller
   assert_rc 10; assert_exists "$T/s/skip-$TB"; assert_untouched
+}
+
+# ---- the vendored inspector and the reviewer's corpus ---------------------------------------------------------
+
+# The archive inspector is the frontend's scripts/release/archive.py, copied byte for byte. Its sha256 is pinned here,
+# in frontend-puller.sh (INSPECTOR_SHA256) and in the PR text; the frontend's own test pins the same value.
+PINNED_INSPECTOR_SHA256=b8ca927bc3d355566d69ecc0f4182e39a18f8b5af7ac542fb5bbfbdb745b0774
+
+test_vendored_inspector_matches_the_pinned_hash() {
+  assert_eq "$(sha256sum "$HERE/../frontend-archive.py" | cut -d' ' -f1)" "$PINNED_INSPECTOR_SHA256" "sha256 of deploy/linode/frontend-archive.py"
+  grep -q "^INSPECTOR_SHA256=$PINNED_INSPECTOR_SHA256 " "$PULLER_SCRIPT" || fail "the puller pins another hash than this test"
+}
+
+test_a_modified_inspector_is_refused_as_a_setup_error() {
+  prime || return
+  release "$TB"
+  { cat "$HERE/../frontend-archive.py"; printf '# changed\n'; } > "$T/inspector.py"; chmod 644 "$T/inspector.py"
+  PEXTRA=(FRONTEND_ARCHIVE_INSPECTOR="$T/inspector.py"); puller
+  assert_rc 1; assert_contains "pinned version"; assert_untouched; assert_absent "$T/s/skip-$TB"
+  PEXTRA=(FRONTEND_ARCHIVE_INSPECTOR="$T/nothing.py"); puller
+  assert_rc 1 "a missing inspector"
+}
+
+# Every archive of the security review's corpus goes through the puller as a signed release. Hostile ones must end in
+# exit 10 (verification refused). The ones the inspector and the name rules accept still never deploy: the corpus
+# builds hold only an index.html, so they stop at the smoke check (exit 11) and the live site stays as it was.
+# Valid archives (no hostile content; reach the smoke check):
+CORPUS_PASS_LISTING=" 000-baseline 08b-gzip-trailing-zeros 17-case-collision 30b-exec-bit 43-areg-trailing-slash-dir 45-dir-0700 49-base256-size 51-no-end-marker 53-gzip-ok-baseline-copy 73-areg 81-second-gzip-zeros "
+# PENDING: hostile (number-parsing and prefix tricks) but still accepted by the inspector version vendored today; the
+# frontend's hardened archive.py refuses them. Until it is vendored they are expected to reach the smoke check
+# (exit 11); delete this list when the final file arrives (they must then be exit 10).
+CORPUS_PENDING_HARDENING=" 60-size-tab 71-size-blank 31-prefix-gnu-magic 32b-prefix-dot-gnu "
+test_corpus_of_hostile_archives() {
+  prime || return
+  "$HERE/corpus/make-corpus.sh" "$T/corpus" >"$T/corpus.log" 2>&1 || { fail "corpus generation failed: $(tail -n 3 "$T/corpus.log")"; return; }
+  local f name n=0 want tag
+  for f in "$T"/corpus/arch*/*.tar.gz; do
+    name=$(basename "$f" .tar.gz); n=$((n + 1))
+    tag=$(printf 'frontend-20261202-1000-%07x' "$n")
+    release "$tag" --archive "$f" || continue
+    puller
+    case "$CORPUS_PASS_LISTING$CORPUS_PENDING_HARDENING" in *" $name "*) want=11 ;; *) want=10 ;; esac
+    if [ -n "${CORPUS_PRINT:-}" ]; then echo "CORPUS $RC $name"; continue; fi
+    [ "$RC" = "$want" ] || fail "corpus $name: expected exit $want, got $RC ($(printf '%s' "$OUT" | tail -n 1 | cut -c1-120))"
+    assert_current "$TA"
+  done
+  [ "$n" -ge 76 ] || fail "the corpus holds only $n archives"
+  assert_eq "$(release_dirs)" "$TA " "directories under releases/"
 }
 
 # ---- runner -----------------------------------------------------------------------------------------------

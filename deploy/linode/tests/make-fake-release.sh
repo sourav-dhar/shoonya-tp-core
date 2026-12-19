@@ -29,6 +29,7 @@
 #   --json-size-archive <n>  size of the archive in latest.json
 #   --big-unpacked <MiB>     add a file of that many MiB of zeros (compresses to almost nothing)
 #   --many <n>               add n empty files
+#   --archive <file>         publish this ready-made archive instead of packing the fake build
 #   --extra-file <relpath>   add a small file the manifest does not list
 #   --manifest-dir-entry     the manifest lists a directory as if it were a file
 #   --locked-dir             a listed file inside a directory of mode 000 (the puller must make it readable)
@@ -46,7 +47,7 @@ mkdir -p "$dir"; dir=$(cd "$dir" && pwd)
 
 key=""; api_host="api.example.invalid"; marker=1; title=1; small_index=0; no_main_file=0; main_bytes=1100000; prerelease=false; draft=false; missing_sig=0
 tamper=0; truncate=0; chunks=2; chunk_prefix=lazy; sums_tag=""; edit_sums=0; extra_sums_line=0; corrupt_sig=0
-url_prefix=""; namespace="shoonya-frontend-release"; json_tag=""; json_size_archive=""; big_mb=0; many=0; evil=""; extra_file=""; manifest_dir=0; locked_dir=0; external_script=""
+url_prefix=""; namespace="shoonya-frontend-release"; json_tag=""; json_size_archive=""; big_mb=0; many=0; evil=""; extra_file=""; use_archive=""; manifest_dir=0; locked_dir=0; external_script=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -75,6 +76,7 @@ while [ $# -gt 0 ]; do
     --big-unpacked) big_mb=$2; shift 2 ;;
     --many) many=$2; shift 2 ;;
     --extra-file) extra_file=$2; shift 2 ;;
+    --archive) use_archive=$2; shift 2 ;;
     --manifest-dir-entry) manifest_dir=1; shift ;;
     --locked-dir) locked_dir=1; shift ;;
     --external-script) external_script=$2; shift 2 ;;
@@ -141,12 +143,20 @@ fi
 
 [ "$locked_dir" = 0 ] || chmod 000 "$build/static/locked"
 
-# pack exactly like the frontend's scripts/release/package.sh
+# pack with the frontend's own packer (the vendored archive.py, as scripts/release/package.sh does); a hostile
+# kind starts from that valid archive and appends its member. Only --locked-dir (a directory of mode 000, which
+# the packer never writes) is packed with GNU tar.
+packer=$(dirname "${BASH_SOURCE[0]}")/../frontend-archive.py
 archive="$dl/$tag.tar.gz"
-if [ -z "$evil" ]; then
+if [ -n "$use_archive" ]; then
+  cp "$use_archive" "$archive"
+elif [ -z "$evil" ] && [ "$locked_dir" = 1 ]; then
   tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-01-01 00:00Z' -C "$build" -cf - . | gzip -n -9 > "$archive"
+elif [ -z "$evil" ]; then
+  python3 -I "$packer" pack "$build" "$archive"
 else
-  tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-01-01 00:00Z' -C "$build" -cf "$work/a.tar" .
+  python3 -I "$packer" pack "$build" "$work/base.tar.gz"
+  gzip -dc "$work/base.tar.gz" > "$work/a.tar"
   python3 -I - "$work/a.tar" "$evil" <<'PY'
 import io, sys, tarfile
 path, kind = sys.argv[1], sys.argv[2]
