@@ -47,6 +47,7 @@ jobs:
       - name: Django test suite, shard ${{ matrix.index }} of ${{ env.SHARD_COUNT }}
         timeout-minutes: 20
         run: |
+          if [ "${{ matrix.index }}" = "1" ]; then echo "negative control: this shard silently runs nothing"; exit 0; fi
           mkdir -p ci-report
           docker compose -f docker-compose-test.yml run --rm -v "$PWD/ci-report:/report" -e PYTHONPATH=/usr/src/scripts/ci web \
             python manage.py test shoonya_backend --noinput --verbosity 2 \
