@@ -20,6 +20,9 @@ from .spec import Schema
 #: shown after a cut value, so an annotator knows the document goes on
 TRUNCATION_MARKER = " [truncated]"
 
+#: what a NUL or a lone surrogate becomes (U+FFFD, the replacement character)
+REPLACEMENT = chr(0xFFFD)
+
 #: a NUL cannot be stored in a Postgres JSON column and a lone surrogate cannot be written as UTF-8
 _UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
 
@@ -41,7 +44,7 @@ def _as_text(value):
 def display_value(value, max_display_chars):
     """The text shown for a stored ``value``: always a string, at most ``max_display_chars`` code points plus the
     truncation marker."""
-    text = _UNSTORABLE.sub("�", _as_text(value))
+    text = _UNSTORABLE.sub(REPLACEMENT, _as_text(value))
     if len(text) > max_display_chars:
         text = text[:max_display_chars] + TRUNCATION_MARKER
     return text

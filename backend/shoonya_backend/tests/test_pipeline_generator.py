@@ -1338,6 +1338,39 @@ class ServerManagedTests(SimpleTestCase):
         )
         checks.check_structure(self, self.evolved(), xml)
 
+    def test_a_deprecated_span_label_is_left_out_and_the_others_keep_their_colour(self):
+        from projects.annotation_schema.palette import COLOURS
+
+        labels = [{"code": f"c{i}", "label": f"L{i}"} for i in range(4)]
+        labels[1]["deprecated"] = True
+        data = doc(
+            [{"name": "sp", "title": "S", "type": "span_labels", "labels": labels}]
+        )
+        schema = parse_schema(data, server_managed=True)
+        xml = generate_label_config(schema)
+        self.assertEqual(
+            [l.attrib["alias"] for l in find(xml, "Label")], ["c0", "c2", "c3"]
+        )
+        order = list(COLOURS.values())
+        self.assertEqual(
+            [l.attrib["background"] for l in find(xml, "Label")],
+            [order[0], order[2], order[3]],
+        )
+        checks.check_structure(self, schema, xml)
+
+    def test_a_question_whose_labels_are_all_deprecated_has_no_control(self):
+        labels = [{"code": "a", "label": "A", "deprecated": True}]
+        data = doc(
+            [
+                {"name": "sp", "title": "S", "type": "span_labels", "labels": labels},
+                two("here"),
+            ]
+        )
+        schema = parse_schema(data, server_managed=True)
+        xml = generate_label_config(schema)
+        self.assertEqual(find(xml, "Labels"), [])
+        checks.check_structure(self, schema, xml)
+
     def test_a_question_with_no_current_option_has_no_control(self):
         data = doc(
             [
@@ -1502,3 +1535,33 @@ def largest_schema():
         "fields": fields,
         "questions": questions,
     }
+
+
+class NoDjangoTests(SimpleTestCase):
+    def test_the_generator_modules_run_with_django_made_unimportable(self):
+        import os
+        import subprocess
+        import sys
+
+        backend = os.path.dirname(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        )
+        code = (
+            "import sys\n"
+            "for m in ('django', 'rest_framework', 'celery'):\n"
+            "    sys.modules[m] = None\n"
+            "from projects.annotation_schema import presets, palette, task_data\n"
+            "from projects.annotation_schema.generator import generate_label_config\n"
+            "schema = presets.preset_schema('web_text_keep_drop')\n"
+            "xml = generate_label_config(schema)\n"
+            "data = task_data.task_data_for(schema, {'text': 'x'}, 'Bengali', 1)\n"
+            "print('OK', xml.count('<Choice '), sorted(data))\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=backend,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stderr.decode()[-500:])
+        self.assertIn(b"OK 17", result.stdout)
