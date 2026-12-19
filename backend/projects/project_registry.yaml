@@ -533,3 +533,32 @@ DataAuditing:
             - corrected_text
             - issues
             - verdict
+
+# Custom questions (configurable annotation schemas, design spec B). One type for every owner-defined form: the form is
+# generated on the server from the project's schema (``label_config_source.py``), never read from this file, and never
+# taken from a request. The template below is only a placeholder for a project that has no schema version.
+# ``hidden_from_type_list``: the type is left out of GET /projects/types/ (the old project-creation page offers no
+# question builder) unless the caller asks with ?include_hidden=1. There is no ``prediction`` here on purpose: custom
+# projects never need a prediction user.
+Custom:
+  description: "Custom questions defined by the project owner"
+  project_types:
+    CustomAnnotation:
+      project_mode: "Annotation"
+      label_studio_jsx_file: "custom/schema_placeholder.jsx"
+      hidden_from_type_list: true
+      input_dataset:
+        class: DocumentRecord
+        fields:
+          - language
+          - fields_json
+          - external_id
+        display_fields:
+          - external_id
+          - language
+      output_dataset:
+        class: DocumentRecord
+        save_type: in_place
+        fields:
+          annotations:
+            - answers_json
