@@ -161,7 +161,10 @@ def check_structure(test, schema, xml):
         for key, value in node.attrib.items():
             if value in ("true", "false"):
                 test.assertIn(key, BOOLEAN_ATTRIBUTES, f"{node.tag} {key}={value}")
-                test.assertEqual(value, "true", f"{node.tag} {key}")
+                if (
+                    key != "editable"
+                ):  # a pre-filled box is written editable="false" on purpose
+                    test.assertEqual(value, "true", f"{node.tag} {key}")
         if "name" in node.attrib:
             names.append(node.attrib["name"])
     test.assertEqual(len(names), len(set(names)), "names are unique")

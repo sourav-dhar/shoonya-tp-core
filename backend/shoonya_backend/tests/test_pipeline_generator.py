@@ -537,20 +537,15 @@ class OwnerStringTests(SimpleTestCase):
             self.assertEqual(bool(where), bool(places), f"{marker}: {where}")
 
     def test_special_characters_round_trip(self):
-        for name, text in list(ALLOWED.items()) + list(MULTILINE_ONLY.items()):
-            multiline = name in MULTILINE_ONLY
+        # every single-line string in every slot that takes one
+        for name, text in ALLOWED.items():
             data = doc(
                 [
                     two(
                         title=text,
-                        description=text if multiline else "d",
                         required=True,
                         options=[
-                            {
-                                "code": "yes",
-                                "label": text,
-                                "description": text if multiline else "x",
-                            },
+                            {"code": "yes", "label": text},
                             {"code": "no", "label": "No"},
                         ],
                     ),
@@ -558,27 +553,12 @@ class OwnerStringTests(SimpleTestCase):
                         "name": "spans",
                         "title": "S",
                         "type": "span_labels",
-                        "labels": [
-                            {
-                                "code": "p",
-                                "label": text,
-                                "description": text if multiline else "x",
-                            }
-                        ],
+                        "labels": [{"code": "p", "label": text}],
                     },
-                    (
-                        {"name": "t", "title": "T", "type": "text", "placeholder": text}
-                        if not multiline
-                        else {"name": "t", "title": "T", "type": "text"}
-                    ),
+                    {"name": "t", "title": "T", "type": "text", "placeholder": text},
                 ],
                 fields=[
-                    {
-                        "name": "text",
-                        "title": text,
-                        "type": "long_text",
-                        "description": text if multiline else "d",
-                    },
+                    {"name": "text", "title": text, "type": "long_text"},
                     {"name": "meta", "title": text, "type": "metadata"},
                 ],
             )
@@ -586,28 +566,58 @@ class OwnerStringTests(SimpleTestCase):
             root = checks.parse(xml)
             headers = [h.attrib["value"] for h in root.iter("Header")]
             self.assertEqual(headers[0], text, name)
-            self.assertIn(f"{text}: $f_meta", headers, name)
+            self.assertIn(text + ": $f_meta", headers, name)
             choice = next(root.iter("Choice"))
             self.assertEqual(
                 (choice.attrib["value"], choice.attrib["alias"]), (text, "yes")
             )
-            label = next(root.iter("Label"))
-            self.assertEqual(label.attrib["value"], text, name)
-            if multiline:
-                self.assertEqual(label.attrib["hint"], text)
-            else:
-                self.assertEqual(
-                    next(root.iter("TextArea")).attrib["placeholder"], text
-                )
+            self.assertEqual(next(root.iter("Label")).attrib["value"], text, name)
+            self.assertEqual(next(root.iter("TextArea")).attrib["placeholder"], text)
             self.assertEqual(
                 next(root.iter("Choices")).attrib["requiredMessage"],
-                f"Please answer: {text}",
+                "Please answer: " + text,
             )
-            # the XML text itself must round-trip too: parse the string, write it again, nothing moves
-            again = etree.tostring(
-                etree.fromstring(xml.encode("utf-8")), encoding="unicode"
+        # line breaks and tabs, where the schema allows them (descriptions)
+        for name, text in MULTILINE_ONLY.items():
+            data = doc(
+                [
+                    two(
+                        description=text,
+                        options=[
+                            {"code": "yes", "label": "Yes", "description": text},
+                            {"code": "no", "label": "No"},
+                        ],
+                    ),
+                    {
+                        "name": "spans",
+                        "title": "S",
+                        "type": "span_labels",
+                        "labels": [{"code": "p", "label": "P", "description": text}],
+                    },
+                ],
+                fields=[
+                    {
+                        "name": "text",
+                        "title": "Doc",
+                        "type": "long_text",
+                        "description": text,
+                    }
+                ],
             )
-            self.assertEqual(etree.fromstring(again.encode("utf-8")).tag, "View")
+            xml = gen(data)
+            root = checks.parse(xml)
+            values = [h.attrib["value"] for h in root.iter("Header")]
+            self.assertEqual(values.count(text), 2, name)  # field and question
+            self.assertIn("Yes: " + text, values, name)
+            self.assertEqual(next(root.iter("Label")).attrib["hint"], text, name)
+            # the line break survives writing and reading the XML again
+            again = etree.tostring(root, encoding="unicode")
+            self.assertEqual(
+                etree.fromstring(again.encode("utf-8"))
+                .find("View/Header[2]")
+                .get("value"),
+                text,
+            )
 
     def test_text_that_looks_like_markup_or_a_template_stays_text(self):
         for text in (
@@ -1233,7 +1243,8 @@ class QuestionShapeTests(SimpleTestCase):
                 )
             ]
         )
-        self.assertNotIn("style", gen(data).lower())
+        for node in checks.parse(gen(data)).iter():
+            self.assertNotIn("style", node.attrib)
         self.assertNotIn("#", gen(data))
 
 

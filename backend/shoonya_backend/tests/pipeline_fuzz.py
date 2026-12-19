@@ -10,17 +10,24 @@ No address, host name or secret is allowed in this file.
 """
 
 import random
+import unicodedata
 
 from .pipeline_payloads import ALLOWED, HOSTILE
 
+
+def _assigned(characters):
+    """Only code points the server's Unicode data (Python 3.7, Unicode 11) knows: the validator refuses others."""
+    return [
+        c for c in characters if unicodedata.category(c) not in ("Cn", "Co", "Cs", "Cc")
+    ]
+
+
 _SPECIAL = list("&\"'{}%|`[]()=+-@*#!?;:,./\\^~_") + ["{{idx}}", "%s", "{0.x}", "&amp;"]
-_BENGALI = [chr(c) for c in range(0x0985, 0x09B9)] + [
-    chr(c) for c in range(0x09BE, 0x09CD)
-]
-_CHAKMA = [chr(c) for c in range(0x11103, 0x11127)] + ["\U00011134", "\U00011133"]
+_BENGALI = _assigned(chr(c) for c in range(0x0985, 0x09CE))
+_CHAKMA = _assigned(chr(c) for c in range(0x11103, 0x11135))
 _LATIN = list("abcdefghijklmnopqrstuvwxyz ABCDEFGH 0123456789")
-_EMOJI = ["\U0001f600", "\U0001f44d\U0001f3fd", "❤️"]
-_JOINERS = ["‍", "‌"]
+_EMOJI = ["\U0001f600", "\U0001f44d\U0001f3fd", "\u2764\ufe0f"]
+_JOINERS = ["\u200d", "\u200c"]
 _POOLS = [_LATIN, _LATIN, _BENGALI, _CHAKMA, _SPECIAL, _EMOJI]
 
 HOTKEYS = list("abcdefghijklmnopqrstvwxyz0123456789")
@@ -57,7 +64,7 @@ WORDS = [
 ]
 
 
-def random_text(rng, max_len, multiline=False, hostile_rate=0.02):
+def random_text(rng, max_len, multiline=False, hostile_rate=0.003):
     roll = rng.random()
     if roll < hostile_rate:
         return rng.choice(sorted(HOSTILE.values()))

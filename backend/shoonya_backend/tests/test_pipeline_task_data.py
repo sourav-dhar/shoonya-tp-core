@@ -83,7 +83,9 @@ class DisplayValueTests(SimpleTestCase):
     ):
         self.assertEqual(display_value("a\x00b", 10), "a�b")
         self.assertEqual(display_value("a\ud800b", 10), "a�b")
-        self.assertEqual(display_value({"k": "a\x00"}, 10), '{"k":"a�"}')
+        # inside JSON text a NUL is already written as the six characters \u0000, which is safe to store
+        self.assertEqual(display_value({"k": "a\x00"}, 20), '{"k":"a\\u0000"}')
+        self.assertEqual(display_value({"k": "a\ud800"}, 20), '{"k":"a\ufffd"}')
         display_value("a\ud800b", 10).encode("utf-8")  # must be encodable
 
     def test_markup_and_dollar_signs_are_data_not_templates(self):
