@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+# Write a fake frontend release the way the frontend's release job would publish it, signed with a throwaway key,
+# plus a latest.json in the GitHub "latest release" API shape. Test helper only: needs GNU tar, python3, ssh-keygen.
+#
+#   make-fake-release.sh <dir> <tag> --key <private key> [options]
+#
+# Output: <dir>/latest.json and <dir>/download/<tag>/{<tag>.tar.gz,SHA256SUMS,SHA256SUMS.sig}
+# (browser_download_url is file://<dir>/download/<tag>/<name> unless --url-prefix says otherwise).
+#
+# Options (each one builds a defect for a fail-closed test):
+#   --api-host <h>           host written into main.<hash>.js as https://<h> (default api.example.invalid; "" = none)
+#   --no-marker              index.html without id="root"
+#   --no-title               index.html without the page title
+#   --prerelease | --draft   mark the release in latest.json
+#   --missing-sig            publish no SHA256SUMS.sig (and no entry for it in latest.json)
+#   --tamper                 flip one byte of the archive after signing (checksum no longer matches)
+#   --truncate               cut the archive file to half its size after latest.json recorded the full size
+#   --chunks <n>             number of lazy chunks (default 2)       --chunk-prefix <p> (default lazy)
+#   --sums-tag <other tag>   SHA256SUMS names <other tag>.tar.gz (a replayed older SHA256SUMS), still validly signed
+#   --edit-sums              append a second line to SHA256SUMS after signing (signature no longer matches)
+#   --extra-sums-line        sign a SHA256SUMS that has two lines
+#   --corrupt-sig            replace SHA256SUMS.sig with junk
+#   --url-prefix <p>         browser_download_url prefix (default file://<dir>/download/)
+#   --namespace <ns>         signature namespace (default shoonya-frontend-release)
+#   --json-tag <t>           tag_name in latest.json (default the tag)
+#   --json-size-archive <n>  size of the archive in latest.json
+#   --big-unpacked <MiB>     add a file of that many MiB of zeros (compresses to almost nothing)
+#   --many <n>               add n empty files
+#   --evil <kind>            append one hostile member: traversal, traversal-inner, absolute, noprefix, newline,
+#                            symlink, hardlink, device, fifo       (--traversal and --symlink-member are aliases)
+set -euo pipefail
+
+usage() { sed -n '2,/^set -e/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' >&2; exit 2; }
+[ $# -ge 2 ] || usage
+dir=$1; tag=$2; shift 2
+mkdir -p "$dir"; dir=$(cd "$dir" && pwd)
+
+key=""; api_host="api.example.invalid"; marker=1; title=1; prerelease=false; draft=false; missing_sig=0
+tamper=0; truncate=0; chunks=2; chunk_prefix=lazy; sums_tag=""; edit_sums=0; extra_sums_line=0; corrupt_sig=0
+url_prefix=""; namespace="shoonya-frontend-release"; json_tag=""; json_size_archive=""; big_mb=0; many=0; evil=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --key) key=$2; shift 2 ;;
+    --api-host) api_host=$2; shift 2 ;;
+    --no-marker) marker=0; shift ;;
+    --no-title) title=0; shift ;;
+    --prerelease) prerelease=true; shift ;;
+    --draft) draft=true; shift ;;
+    --missing-sig) missing_sig=1; shift ;;
+    --tamper) tamper=1; shift ;;
+    --truncate) truncate=1; shift ;;
+    --chunks) chunks=$2; shift 2 ;;
+    --chunk-prefix) chunk_prefix=$2; shift 2 ;;
+    --sums-tag) sums_tag=$2; shift 2 ;;
+    --edit-sums) edit_sums=1; shift ;;
+    --extra-sums-line) extra_sums_line=1; shift ;;
+    --corrupt-sig) corrupt_sig=1; shift ;;
+    --url-prefix) url_prefix=$2; shift 2 ;;
+    --namespace) namespace=$2; shift 2 ;;
+    --json-tag) json_tag=$2; shift 2 ;;
+    --json-size-archive) json_size_archive=$2; shift 2 ;;
+    --big-unpacked) big_mb=$2; shift 2 ;;
+    --many) many=$2; shift 2 ;;
+    --evil) evil=$2; shift 2 ;;
+    --traversal) evil=traversal; shift ;;
+    --symlink-member) evil=symlink; shift ;;
+    *) echo "unknown option $1" >&2; usage ;;
+  esac
+done
+[ -n "$key" ] && [ -r "$key" ] || { echo "--key <private key> is required" >&2; exit 2; }
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+build="$work/build"
+dl="$dir/download/$tag"
+rm -rf "$dl"; mkdir -p "$dl" "$build/static/js"
+
+hash=$(printf '%s' "$tag" | sha256sum | cut -c1-8)
+
+# index.html: at least 500 bytes, like the real build
+{
+  printf '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+  [ "$title" = 1 ] && printf '<title>Shoonya TP Studio</title>'
+  printf '<script defer="defer" src="/static/js/main.%s.js"></script></head><body>' "$hash"
+  if [ "$marker" = 1 ]; then printf '<div id="root" style="height: 100%%;"></div>'; else printf '<div id="app"></div>'; fi
+  printf '<!-- %s -->' "$(head -c 700 /dev/zero | tr '\0' 'x')"
+  printf '</body></html>\n'
+} > "$build/index.html"
+
+# main bundle: 1.1 MB, names the API origin
+{
+  printf 'console.log("%s");\n' "$tag"
+  [ -n "$api_host" ] && printf 'var API="https://%s";\n' "$api_host"
+  head -c 1100000 /dev/zero | tr '\0' 'x'
+  printf '\n'
+} > "$build/static/js/main.$hash.js"
+
+# lazy chunks and the manifest
+manifest_files="{\"main.js\": \"/static/js/main.$hash.js\", \"index.html\": \"/index.html\""
+i=1
+while [ "$i" -le "$chunks" ]; do
+  name="${chunk_prefix}${i}.chunk.js"
+  printf '/* chunk %s of %s */\n' "$i" "$tag" > "$build/static/js/$name"
+  manifest_files="$manifest_files, \"$name\": \"/static/js/$name\""
+  i=$((i + 1))
+done
+printf '{"files": %s}, "entrypoints": ["static/js/main.%s.js"]}\n' "$manifest_files" "$hash" > "$build/asset-manifest.json"
+
+[ "$big_mb" -gt 0 ] && truncate -s "${big_mb}M" "$build/static/js/big.bin"
+if [ "$many" -gt 0 ]; then
+  mkdir -p "$build/static/many"
+  (cd "$build/static/many" && seq 1 "$many" | sed 's/^/f/' | xargs touch)
+fi
+
+# pack exactly like the frontend's scripts/release/package.sh
+archive="$dl/$tag.tar.gz"
+if [ -z "$evil" ]; then
+  tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-01-01 00:00Z' -C "$build" -cf - . | gzip -n -9 > "$archive"
+else
+  tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-01-01 00:00Z' -C "$build" -cf "$work/a.tar" .
+  python3 -I - "$work/a.tar" "$evil" <<'PY'
+import io, sys, tarfile
+path, kind = sys.argv[1], sys.argv[2]
+tf = tarfile.open(path, 'a', format=tarfile.GNU_FORMAT)
+def reg(name, data=b'owned\n'):
+    ti = tarfile.TarInfo(name); ti.size = len(data); ti.mode = 0o644
+    tf.addfile(ti, io.BytesIO(data))
+def special(name, typ, link=''):
+    ti = tarfile.TarInfo(name); ti.type = typ; ti.linkname = link; ti.mode = 0o644
+    tf.addfile(ti)
+if kind == 'traversal': reg('../evil.txt')
+elif kind == 'traversal-inner': reg('./static/../../evil.txt')
+elif kind == 'absolute': reg('/tmp/evil-absolute.txt')
+elif kind == 'noprefix': reg('evil.txt')
+elif kind == 'newline': reg('./evil\nname.txt')
+elif kind == 'symlink': special('./static/js/link', tarfile.SYMTYPE, '/etc/passwd')
+elif kind == 'hardlink': special('./static/js/hard', tarfile.LNKTYPE, './index.html')
+elif kind == 'device': special('./dev0', tarfile.CHRTYPE)
+elif kind == 'fifo': special('./pipe0', tarfile.FIFOTYPE)
+else: sys.exit('unknown evil kind ' + kind)
+tf.close()
+PY
+  gzip -n -9 -c "$work/a.tar" > "$archive"
+fi
+
+archive_size=$(stat -c %s "$archive")
+[ -n "$json_size_archive" ] || json_size_archive=$archive_size
+
+# SHA256SUMS and its signature
+sum=$(sha256sum "$archive" | cut -d' ' -f1)
+printf '%s  %s.tar.gz\n' "$sum" "${sums_tag:-$tag}" > "$dl/SHA256SUMS"
+[ "$extra_sums_line" = 1 ] && printf '%s  other.tar.gz\n' "$sum" >> "$dl/SHA256SUMS"
+if [ "$missing_sig" = 0 ]; then
+  ssh-keygen -Y sign -q -f "$key" -n "$namespace" "$dl/SHA256SUMS" </dev/null
+  [ -s "$dl/SHA256SUMS.sig" ] || { echo "signing produced no signature" >&2; exit 1; }
+fi
+[ "$edit_sums" = 1 ] && printf '%s  extra.tar.gz\n' "$sum" >> "$dl/SHA256SUMS"
+[ "$corrupt_sig" = 1 ] && printf -- '-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----\n' > "$dl/SHA256SUMS.sig"
+sums_size=$(stat -c %s "$dl/SHA256SUMS")
+sig_size=0; [ "$missing_sig" = 0 ] && sig_size=$(stat -c %s "$dl/SHA256SUMS.sig")
+
+# defects applied after latest.json's sizes are fixed
+if [ "$tamper" = 1 ]; then
+  python3 -I - "$archive" <<'PY'
+import sys
+p = sys.argv[1]
+b = bytearray(open(p, 'rb').read())
+b[len(b) // 2] ^= 0xFF
+open(p, 'wb').write(bytes(b))
+PY
+fi
+[ "$truncate" = 1 ] && truncate -s $((archive_size / 2)) "$archive"
+
+# latest.json in the GitHub API shape
+python3 -I - "$dir/latest.json" "${json_tag:-$tag}" "$prerelease" "$draft" "${url_prefix:-file://$dir/download/}" "$tag" \
+  "$json_size_archive" "$sums_size" "$sig_size" "$missing_sig" <<'PY'
+import json, sys
+out, jtag, pre, dra, prefix, tag, asz, ssz, gsz, missing = sys.argv[1:11]
+assets = [
+    {"name": tag + ".tar.gz", "size": int(asz), "browser_download_url": prefix + tag + "/" + tag + ".tar.gz"},
+    {"name": "SHA256SUMS", "size": int(ssz), "browser_download_url": prefix + tag + "/SHA256SUMS"},
+]
+if missing != "1":
+    assets.append({"name": "SHA256SUMS.sig", "size": int(gsz), "browser_download_url": prefix + tag + "/SHA256SUMS.sig"})
+json.dump({"tag_name": jtag, "draft": dra == "true", "prerelease": pre == "true", "assets": assets}, open(out, "w"))
+PY
+chmod -R a+rX "$dir"
