@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
-# Mutation proof for frontend-puller.sh: every check in the pull path is switched off, one at a time, in a copy of
-# the script, and the named test cases must then FAIL. A check whose removal leaves the tests green is not tested.
+# Mutation proof for frontend-puller.sh and frontend-puller-alert.sh: every check is switched off, one at a time, in a
+# copy of the script, and the named test cases must then FAIL. A check whose removal leaves the tests green is not tested.
 #   deploy/linode/tests/run-in-ubuntu.sh deploy/linode/tests/mutation-proof.sh
-# Each check line of the puller ends in a marker comment `# mut:<name>`. Prints KILLED or SURVIVED per mutation and
-# exits non-zero if any mutation survived or did not apply.
+# Each check line ends in a marker comment `# mut:<name>`. Prints KILLED or SURVIVED per mutation and exits non-zero if
+# any mutation survived or did not apply. Checks that overlap on purpose (defence in depth) are proven with layer
+# controls: all layers off must fail, each layer alone must hold.
 set -uo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-SRC=$HERE/../frontend-puller.sh
+SRC=""; TESTSH=""; SCRIPTVAR=""
+use_puller() { SRC=$HERE/../frontend-puller.sh; TESTSH=$HERE/frontend-puller.test.sh; SCRIPTVAR=PULLER_SCRIPT; }
+use_alert() { SRC=$HERE/../frontend-puller-alert.sh; TESTSH=$HERE/frontend-puller-alert.test.sh; SCRIPTVAR=ALERT_SCRIPT; }
+use_puller
 M=$(mktemp -d); chmod 755 "$M"
 trap 'rm -rf "$M"' EXIT
 bad=0; killed=0; total=0; ctl_total=0; ctl_held=0
@@ -20,7 +24,7 @@ run_mut() {
   sed "$@" "$SRC" > "$f"; chmod 644 "$f"
   if cmp -s "$f" "$SRC"; then echo "NOT-APPLIED $name"; bad=$((bad + 1)); return; fi
   if ! bash -n "$f"; then echo "SYNTAX-ERROR $name"; bad=$((bad + 1)); return; fi
-  out=$(CASE="$cases" PULLER_SCRIPT="$f" bash "$HERE/frontend-puller.test.sh" 2>&1) && {
+  out=$(env CASE="$cases" "$SCRIPTVAR=$f" bash "$TESTSH" 2>&1) && {
     echo "SURVIVED $name (cases stayed green: $cases)"; bad=$((bad + 1)); return; }
   failed=$(printf '%s\n' "$out" | sed -n 's/^FAIL \(test_[a-z0-9_]*\)$/\1/p' | tr '\n' ' ')
   echo "KILLED   $name -> failed: ${failed:-?}"
@@ -33,7 +37,7 @@ run_ctl() {
   ctl_total=$((ctl_total + 1))
   sed "$@" "$SRC" > "$f"; chmod 644 "$f"
   if cmp -s "$f" "$SRC" || ! bash -n "$f"; then echo "CONTROL-BROKEN $name"; bad=$((bad + 1)); return; fi
-  if out=$(CASE="$cases" PULLER_SCRIPT="$f" bash "$HERE/frontend-puller.test.sh" 2>&1); then
+  if out=$(env CASE="$cases" "$SCRIPTVAR=$f" bash "$TESTSH" 2>&1); then
     echo "HELD     $name (the remaining layer blocks $cases)"; ctl_held=$((ctl_held + 1))
   else
     echo "CONTROL-FAILED $name: $(printf '%s\n' "$out" | sed -n 's/^FAIL \(test_[a-z0-9_]*\)$/\1/p' | tr '\n' ' ')"; bad=$((bad + 1))
@@ -45,11 +49,11 @@ mut_py() { run_mut "$1" "$2" "s/^\\( *\\).*# mut:$1\$/\\1pass/"; }
 # mut_if <name>: turn the marked `if ...; then` line into `if false; then`
 mut_if() { run_mut "$1" "$2" "/# mut:$1\$/s/.*/if false; then/"; }
 
-mut_sh root-guard        refuses_to_run_as_root
-mut_sh lock              lock_held_exits_quietly
+mut_sh root-guard        refuses_to_run_as_root,every_command_refuses_root
+mut_sh lock              lock_held_exits_quietly,rollback_and_unskip_exit_13_while_the_lock_is_held
 mut_sh writable          unwritable_targets_fail_closed
 mut_sh setup-signers     missing_allowed_signers_fails_closed,placeholder_allowed_signers_is_a_setup_error
-mut_sh setup-tools       missing_tool_is_a_setup_error
+run_mut setup-tools   missing_tool_is_a_setup_error 's/ || die 1 "required tool is missing: \$t"//'
 mut_if host-required     api_host_is_required
 mut_sh cleanup-trap      incoming_is_cleaned_on_failure
 mut_sh cleanup-stale     incoming_is_cleaned_on_failure
@@ -89,12 +93,67 @@ mut_py smoke-filecap     file_over_the_per_file_cap_is_refused
 mut_py smoke-size        smoke_checks_build_size
 mut_py smoke-host        smoke_checks_api_host
 run_mut host-delim    api_host_must_end_at_a_delimiter 's/^DELIM = .*# mut:host-delim$/DELIM = b""/'
-run_mut swap-atomic   swap_keeps_current_resolvable 's|^mv -T "\$NEWLINK" "\$REL/current".*$|rm -f "$REL/current"; ln -s "releases/$TAG" "$REL/current"|'
+run_mut swap-atomic   swap_keeps_current_resolvable 's|^ *mv -T "\$NEWLINK" "\$REL/current".*$|  rm -f "$REL/current"; ln -s "releases/$1" "$REL/current"|'
 run_mut test-mode     test_hooks_are_ignored_without_test_mode 's/^TEST_MODE=0;.*# mut:test-mode$/TEST_MODE=1/'
 mut_sh unset-tar-options tar_options_from_the_environment_are_ignored
 mut_sh fixed-path        path_is_fixed
 run_mut log-sanitize  log_output_has_no_control_characters 's/^\( *\)local msg; msg=.*# mut:log-sanitize$/\1local msg; msg=$*/'
 run_mut alert-nonfatal a_failing_alert_still_skips_the_tag_and_keeps_the_exit_code 's/ || true   # mut:alert-nonfatal$//'
+
+# ---- 3.0-8a2: rollback, unskip, status, carry-forward, retention, post-swap check, disk, stale fetch, rate limits ----
+mut_sh target-tag        unskip_refuses_bad_input
+mut_sh digest-record     rollback_switches_to_previous_and_skips_bad_tag
+mut_sh rb-dir            rollback_refuses_a_poisoned_or_unknown_target
+mut_sh rb-owner          rollback_refuses_a_poisoned_or_unknown_target
+mut_sh rb-history        rollback_refuses_a_poisoned_or_unknown_target
+mut_sh rb-links          rollback_refuses_a_poisoned_or_unknown_target
+mut_sh rb-digest         rollback_refuses_a_poisoned_or_unknown_target
+mut_sh rb-digest-required rollback_refuses_a_poisoned_or_unknown_target
+mut_sh rb-smoke          rollback_checks_the_api_host_again
+mut_sh rb-skipped        rollback_to_named_tag
+run_mut unskip-counters  unskip_redeploys_next_run 's|"\$STATE/skip-\$TARGET" "\$STATE/failures-\$TARGET" "\$STATE/checksum-failures-\$TARGET"|"$STATE/skip-$TARGET"|'
+run_mut smoke-carried-missing rollback_target_with_carried_chunks_passes_its_smoke_checks 's/ and f not in carried//'
+run_mut smoke-carried-broad   rollback_accepts_the_pre_puller_build_without_a_digest 's/ and f not in carried/ and False/'
+mut_sh remove-dirs-only  leftover_read_only_release_directory_is_replaced,incoming_is_cleaned_on_failure
+run_mut remove-chmod-R   retention_removes_read_only_releases_without_reopening_shared_files 's|find "\$1" -type d -exec chmod u+rwx {} \\; 2>/dev/null|chmod -R u+w "$1" 2>/dev/null|'
+run_mut carry-regular    carry_forward_ignores_unsafe_manifest_paths 's/ and not os.path.islink(path) and os.path.isfile(path)//'
+mut_py carry-chain       carry_forward_ignores_unsafe_manifest_paths
+mut_sh carry-call        only_previous_manifest_chunks_are_carried_forward
+mut_sh prev-skip         prune_never_deletes_current_or_previous
+mut_sh retain-needs-current prune_refuses_without_a_live_release
+run_mut retain-current   prune_never_deletes_current_or_previous 's/protected=" \$cur "/protected=" "/'
+mut_sh retain-previous   retention_removes_read_only_releases_without_reopening_shared_files
+mut_sh retain-keep       retention_keeps_five_and_keep_markers
+run_mut retain-names-regex prune_ignores_foreign_names_and_symlinks '/# mut:retain-names$/s/\[\[ \$t =~ \$TAG_RE \]\] && //'
+run_mut retain-names-nolink prune_ignores_foreign_names_and_symlinks '/# mut:retain-names$/s/ && \[ ! -L "\$f" \]//'
+mut_sh retain-newest     retention_keeps_five_and_keep_markers
+mut_sh retain-call       retention_keeps_five_and_keep_markers
+mut_sh history-trim      history_stays_bounded
+mut_sh keep-valid        keep_must_be_a_positive_number
+mut_sh numbers-valid     numeric_settings_are_validated
+mut_sh numbers-valid-stale numeric_settings_are_validated
+mut_sh app-host-valid    app_host_must_be_a_host_name
+mut_sh postswap-compare  post_swap_http_failure_rolls_back,post_swap_builtin_check_asks_only_the_local_web_server
+run_mut postswap-main    post_swap_check_also_compares_the_main_bundle '/# mut:postswap-main$/s/ && served_is "\$main" "\$dir\$main"//'
+mut_sh alert-dedup       older_tag_replay_is_refused
+mut_if alert-cap         alerts_are_capped_per_reason_per_day
+mut_if stale-alert       fetch_failure_is_quiet_until_stale
+mut_sh bookkeeping-prune old_alert_bookkeeping_is_pruned
+mut_if disk-check        low_disk_refuses_and_alerts_once_a_day
+run_mut curl-noproxy     post_swap_builtin_check_asks_only_the_local_web_server "s/--noproxy '\*' //"
+run_mut curl-resolve     post_swap_builtin_check_asks_only_the_local_web_server 's/--resolve "\$APP_HOST:443:127.0.0.1" //'
+run_mut curl-no-redirect post_swap_builtin_check_asks_only_the_local_web_server 's/--max-redirs 0 /--max-redirs 5 -L /'
+run_mut curl-no-q        post_swap_builtin_check_rejects_an_untrusted_certificate 's/curl -q -sS --noproxy/curl -sS --noproxy/'
+
+run_mut app-host-required  a_pull_without_an_app_host_is_refused_unless_the_check_is_switched_off '/# mut:app-host-required$/s/if .*; then/if false; then/'
+mut_sh pending-write     a_puller_killed_after_the_switch_is_caught_by_the_next_run
+mut_sh pending-resolve   a_puller_killed_after_the_switch_is_caught_by_the_next_run,a_killed_puller_whose_release_fails_the_check_is_rolled_back_by_the_next_run
+mut_sh tmp-clean         leftover_outbox_temp_files_are_cleaned
+run_mut alert-claim      alert_never_overwrites_an_existing_file 's/if ln -- "\$tmp" "\$name" 2>\/dev\/null; then break; fi/if mv -T "$tmp" "$name" 2>\/dev\/null; then break; fi/'
+run_mut digest-dirs      rollback_refuses_when_the_modes_or_the_directories_of_a_release_changed '/# mut:digest-modes$/s/find \. -type d -printf .d %m %p\\n.; //'
+run_mut digest-file-modes rollback_refuses_when_the_modes_or_the_directories_of_a_release_changed '/# mut:digest-modes$/s/find \. -type f -printf .f %m %p\\n.; //'
+run_mut prepuller-flag   the_pre_puller_exemption_needs_an_explicit_flag_and_a_recorded_digest_removes_it '/# mut:prepuller-flag$/s/ || \[ "\$ALLOW_PREPULLER" != 1 \]//'
+run_mut have-target      empty_tag_arguments_are_usage_errors '/# mut:target-tag$/s/\[ "\$HAVE_TARGET" = 1 \]/[ -n "$TARGET" ]/'
 
 # The archive checks overlap on purpose (defence in depth). For an archive that every layer is meant to stop, prove
 # (a) with all the layers switched off the archive gets in (the cases fail), and (b) with exactly one layer left on,
@@ -114,6 +173,67 @@ run_mut collision-all-layers-off $COLL "${OFF_INSPECT[@]}" "${OFF_RC[@]}" "${OFF
 run_ctl collision-only-inspector $COLL "${OFF_RC[@]}" "${OFF_COUNT[@]}"
 run_ctl collision-only-tar-rc    $COLL "${OFF_INSPECT[@]}" "${OFF_COUNT[@]}"
 run_ctl collision-only-tree-count $COLL "${OFF_INSPECT[@]}" "${OFF_RC[@]}"
+
+# carry-forward never overwrites a file of the new build (link(2) cannot overwrite either, but cp --update=none reports
+# success for a file it skipped, so without the existence test the carried record would name a file that is not a link)
+mut_sh carry-no-overwrite carry_forward_never_overwrites_the_new_build
+
+# ---- the alert helper ----
+use_alert
+run_mut al-flock         two_runs_at_once_send_once,a_busy_root_lock_is_logged_and_counted '/# mut:al-flock$/s/if ! flock -n 8; then/if false; then/'
+run_mut al-lock-file     a_lock_held_by_the_puller_user_does_not_silence_the_helper '/# mut:al-lock-file$/s/exec 8<"\$LOCK"/exec 8<"$0"/'
+run_mut al-dir-nofollow  a_symlinked_outbox_is_refused '/# mut:al-dir-nofollow$/s/ | os.O_NOFOLLOW//'
+run_mut al-drop-user     a_root_only_file_in_the_outbox_is_not_read '/# mut:al-drop-user$/s/setpriv --reuid="\$puid" --regid="\$pgid" --clear-groups --inh-caps=-all --bounding-set=-all --no-new-privs //'
+run_mut al-clean         body_is_truncated_and_sanitised,hostile_fields_cannot_inject_headers_or_commands '/# mut:al-clean$/s/.*/TABLE = bytes(range(256))/'
+run_mut al-truncate      body_is_truncated_and_sanitised '/# mut:al-truncate$/s/= len(data) > MAXREAD/= False/'
+# the 4 KB cap is applied twice (the read loop stops at 4 KB + 1 byte, the slice cuts to 4 KB): all off must fail, each alone must hold
+OFF_CAP_LOOP=(-e '/# mut:al-cap$/s/while len(data) <= MAXREAD:/while True:/')
+OFF_CAP_SLICE=(-e 's/^    data = data\[:MAXREAD\]$/    pass/')
+run_mut al-cap-all-layers-off body_is_cut_at_four_kilobytes "${OFF_CAP_LOOP[@]}" "${OFF_CAP_SLICE[@]}"
+run_ctl al-cap-only-slice     body_is_cut_at_four_kilobytes "${OFF_CAP_LOOP[@]}"
+run_ctl al-cap-only-loop      body_is_cut_at_four_kilobytes "${OFF_CAP_SLICE[@]}"
+run_mut al-tag           hostile_fields_cannot_inject_headers_or_commands '/# mut:al-tag$/s/if TAG.fullmatch(first):/if True:/'
+run_mut al-wrap          hostile_fields_cannot_inject_headers_or_commands '/# mut:al-wrap$/s/seg, line = line\[:WRAP\], line\[WRAP:\]/seg, line = line, ""/'
+run_mut al-maxlines      at_most_eighty_quoted_lines '/# mut:al-maxlines$/s/if shown >= MAXLINES:/if False:/'
+run_mut al-fingerprint   a_file_changed_after_it_was_read_is_not_deleted '/# mut:al-fingerprint$/s/if fingerprint(st) != fp:/if False:/'
+run_mut al-park-age      failed_send_keeps_the_file_then_parks_it_after_a_day '/# mut:al-park-age$/s/if now - min(st.st_mtime, now) < 24 \* 3600:/if False:/'
+run_mut al-failed-nofollow parking_does_not_follow_a_symlinked_failed_directory '/# mut:al-failed-nofollow$/s/ | os.O_NOFOLLOW//'
+run_mut al-send-args     sends_and_deletes,hostile_fields_cannot_inject_headers_or_commands '/# mut:al-send$/s/"\$SEND" "\$1"/"$SEND" $1/'
+run_mut al-max           at_most_ten_per_run 's/^MAX_PER_RUN=10 /MAX_PER_RUN=1000 /'
+run_mut al-sort          oldest_files_are_sent_first 's/for n in sorted(regular)\[:200\]:/for n in list(regular)[:200]:/'
+# ---- the alert helper, review round ----
+run_mut al-state-dir     a_counter_directory_the_puller_can_write_is_refused '/# mut:al-state-dir$/s/if \[ -L .*; then/if false; then/'
+mut_if al-daily-cap      a_flood_is_capped_per_day_across_runs,a_flood_of_one_reason_is_capped_per_reason
+mut_sh al-fail-cap       failed_mail_attempts_are_bounded_per_day
+mut_py al-drop           a_flood_of_one_reason_is_capped_per_reason
+mut_if al-summary        a_flood_of_one_reason_is_capped_per_reason,the_summary_says_how_many_were_suppressed
+mut_sh al-discard        planted_entries_cannot_occupy_the_run_window
+mut_sh al-discard-unreadable planted_entries_cannot_occupy_the_run_window
+run_mut al-numeric-ids   the_user_may_have_a_group_of_another_name '/# mut:al-drop-user$/s/--regid="\$pgid"/--regid="$PUSER"/'
+# plain files are classified before they are opened (the read refuses links and FIFOs too, but a planted entry must not use up the window)
+run_mut al-classify      the_scan_is_bounded_and_a_real_file_behind_many_planted_names_is_found '/# mut:al-classify$/s/stat.S_ISREG(st.st_mode)/True/'
+# root as the "puller's user" is refused twice (the id check, and a root without capabilities cannot read a 0700 directory)
+OFF_ROOT_CHECK=(-e '/# mut:al-user-not-root$/s/.*/:/')
+OFF_CAPS=(-e '/# mut:al-drop-user$/s/ --inh-caps=-all --bounding-set=-all//')
+run_mut al-user-root-all-layers-off the_user_must_not_be_root "${OFF_ROOT_CHECK[@]}" "${OFF_CAPS[@]}"
+run_ctl al-user-root-only-check     the_user_must_not_be_root "${OFF_CAPS[@]}"
+run_ctl al-user-root-only-caps      the_user_must_not_be_root "${OFF_ROOT_CHECK[@]}"
+# a link or FIFO is never read: it is classified in the listing and refused again by the reader (O_NOFOLLOW, plain-file check)
+OFF_CLASSIFY=(-e '/# mut:al-classify$/s/stat.S_ISREG(st.st_mode)/True/')
+OFF_FNF=(-e '/# mut:al-file-nofollow$/s/ | os.O_NOFOLLOW//')
+OFF_REG=(-e '/# mut:al-regular$/s/if not stat.S_ISREG(st.st_mode):/if False:/')
+run_mut al-link-all-layers-off symlink_to_a_protected_file_is_not_read "${OFF_CLASSIFY[@]}" "${OFF_FNF[@]}"
+run_ctl al-link-only-classify  symlink_to_a_protected_file_is_not_read "${OFF_FNF[@]}"
+run_ctl al-link-only-reader    symlink_to_a_protected_file_is_not_read "${OFF_CLASSIFY[@]}"
+run_mut al-fifo-all-layers-off fifos_and_directories_do_not_hang_or_send "${OFF_CLASSIFY[@]}" "${OFF_REG[@]}"
+run_ctl al-fifo-only-classify  fifos_and_directories_do_not_hang_or_send "${OFF_REG[@]}"
+run_ctl al-fifo-only-reader    fifos_and_directories_do_not_hang_or_send "${OFF_CLASSIFY[@]}"
+# the file name is checked three times (listing, the bash re-check, the reader); all off must fail, each alone must hold
+OFF_NAME_PY=(-e 's|^NAME = re.compile(.*$|NAME = re.compile(r"(.*)-(.*)\\.msg")|')
+OFF_NAME_BASH=(-e '/# mut:al-name-bash$/s/.*/  [[ $name =~ ^.*-(.*)\\.msg$ ]] || continue/')
+run_mut al-name-all-layers-off unknown_names_are_ignored "${OFF_NAME_PY[@]}" "${OFF_NAME_BASH[@]}"
+run_ctl al-name-only-bash      unknown_names_are_ignored "${OFF_NAME_PY[@]}"
+run_ctl al-name-only-python    unknown_names_are_ignored "${OFF_NAME_BASH[@]}"
 
 echo "mutation proof: $killed/$total killed; layer controls: $ctl_held/$ctl_total held"
 [ "$bad" -eq 0 ]
