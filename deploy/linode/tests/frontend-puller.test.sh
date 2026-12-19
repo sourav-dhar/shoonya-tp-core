@@ -1232,6 +1232,123 @@ test_post_swap_builtin_check_rejects_an_untrusted_certificate() {
   stop_tls
 }
 
+# ---- 3.0-8a2: disk, stale fetches, rate limits, crash alerts -------------------------------------------------
+
+DAY1=202612191200
+DAY2=202612201200
+
+test_low_disk_refuses_and_alerts_once_a_day() {
+  prime || return
+  release "$TB"
+  chmod 000 "$T/rel/download"   # a download attempt would end in 15, not 16
+  PEXTRA=(FRONTEND_MIN_FREE_MB=999999999 FRONTEND_NOW=$DAY1)
+  puller; assert_rc 16; assert_untouched; assert_eq "$(outbox_reasons)" "disk-low " "alerts"; assert_absent "$T/s/skip-$TB"
+  puller; assert_rc 16 "second run"; assert_eq "$(outbox_count)" 1 "alerts on the same day"
+  PEXTRA=(FRONTEND_MIN_FREE_MB=999999999 FRONTEND_NOW=$DAY2)
+  puller; assert_rc 16 "next day"; assert_eq "$(outbox_count)" 2 "alerts the next day"
+  chmod 755 "$T/rel/download"; PEXTRA=()
+  puller; assert_rc 0 "enough space again"; assert_current "$TB"
+}
+
+test_low_disk_check_passes_with_enough_space() {
+  prime || return
+  release "$TB"
+  local free_mb; free_mb=$(df -Pm "$T/r" | tail -n 1 | tr -s ' ' | cut -d' ' -f4)
+  PEXTRA=(FRONTEND_MIN_FREE_MB=$((free_mb - 8))); puller
+  assert_rc 0 "free space above the margin plus three times a small archive"; assert_current "$TB"
+}
+
+test_numeric_settings_are_validated() {
+  local v
+  for v in FRONTEND_MIN_FREE_MB FRONTEND_STALE_HOURS; do
+    PEXTRA=("$v=abc"); puller status; assert_rc 2 "$v=abc"
+    PEXTRA=("$v=-1"); puller status; assert_rc 2 "$v=-1"
+  done
+}
+
+test_fetch_failure_is_quiet_until_stale() {
+  prime || return
+  rm -f "$T/rel/latest.json"
+  puller; assert_rc 15 "fresh last-success"; assert_eq "$(outbox_count)" 0 "alerts"
+  touch -d '25 hours ago' "$T/s/last-success"; local before; before=$(stat -c %Y "$T/s/last-success")
+  PEXTRA=(FRONTEND_STALE_HOURS=48); puller; assert_rc 15 "under the configured limit"; assert_eq "$(outbox_count)" 0 "alerts under 48 hours"
+  PEXTRA=(); puller; assert_rc 15 "stale"; assert_eq "$(outbox_reasons)" "fetch-stale " "alerts"
+  puller; assert_rc 15; assert_eq "$(outbox_count)" 1 "alerts on the same day"
+  assert_eq "$(stat -c %Y "$T/s/last-success")" "$before" "a failed fetch does not refresh last-success"
+  PEXTRA=(FRONTEND_NOW=$(date -u -d '+1 day' +%Y%m%d1200)); puller; assert_rc 15 "next day"; assert_eq "$(outbox_count)" 2 "alerts the next day"
+  assert_untouched
+}
+
+test_first_run_starts_the_stale_clock() {
+  rm -f "$T/rel/latest.json"
+  puller; assert_rc 15; assert_exists "$T/s/last-success"; assert_eq "$(outbox_count)" 0 "alerts"
+}
+
+test_alert_files_never_hold_control_characters() {
+  prime || return
+  touch -d '25 hours ago' "$T/s/last-success"
+  PEXTRA=(FRONTEND_PULLER_API="file://$T/rel/x$(printf '\033')[31my$(printf '\001')z"); puller; assert_rc 15
+  assert_eq "$(outbox_count)" 1 "alerts"
+  local f bytes
+  for f in "$T"/s/outbox/*.msg; do
+    bytes=$(tr -d '[:print:]\n\t' < "$f" | wc -c | tr -d ' ')
+    assert_eq "$bytes" 0 "bytes other than printable, newline and tab in $(basename "$f")"
+    [ "$(wc -c < "$f")" -le 4096 ] || fail "alert file over 4 KB"
+  done
+}
+
+test_alerts_are_capped_per_reason_per_day() {
+  local i
+  PEXTRA=(FRONTEND_NOW=$DAY1)
+  for i in 1 2 3 4 5 6 7; do release "$(tagn $i)" --key "$KEYS/k2"; puller; assert_rc 10 "bad release $i"; done
+  assert_eq "$(outbox_count)" 5 "verify-failed alerts after seven bad releases in one day"
+  assert_contains "suppressed"
+  assert_eq "$(find "$T/s" -maxdepth 1 -name 'skip-*' | wc -l | tr -d ' ')" 7 "every bad release is still skipped"
+  release "$(tagn 8)" --no-marker; puller; assert_rc 11
+  assert_eq "$(find "$T/s/outbox" -name '*smoke-failed.msg' | wc -l | tr -d ' ')" 1 "another reason is not blocked by the cap"
+  PEXTRA=(FRONTEND_NOW=$DAY2); release "$(tagn 9)" --key "$KEYS/k2"; puller; assert_rc 10; assert_eq "$(outbox_count)" 7 "the next day"
+}
+
+test_manual_rollback_alerts_every_time() {
+  prime || return
+  deploy "$TB" || return
+  puller rollback; assert_rc 0
+  puller unskip "$TB"; assert_rc 0
+  puller; assert_rc 0 "redeploy"; assert_current "$TB"
+  puller rollback; assert_rc 0
+  assert_eq "$(outbox_reasons)" "manual-rollback manual-rollback " "alerts"
+}
+
+test_crash_alert_once_a_day() {
+  PEXTRA=(FRONTEND_NOW=$DAY1)
+  puller crash-alert; assert_rc 0; assert_eq "$(outbox_reasons)" "crashed " "alerts"
+  puller crash-alert; assert_rc 0; assert_eq "$(outbox_count)" 1 "alerts on the same day"
+  PEXTRA=(FRONTEND_NOW=$DAY2); puller crash-alert; assert_rc 0; assert_eq "$(outbox_count)" 2 "alerts the next day"
+  assert_eq "$(head -n 1 "$(find "$T/s/outbox" -name '*.msg' | head -n 1)")" "-" "first line (no tag)"
+}
+
+test_crash_alert_needs_no_lock_and_no_release_directory() {
+  PEXTRA=(FRONTEND_RELEASES_DIR="$T/nowhere" FRONTEND_API_HOST=)
+  hold_lock
+  puller crash-alert; assert_rc 0; assert_eq "$(outbox_count)" 1 "alerts"; assert_absent "$T/nowhere"
+  drop_lock
+}
+
+test_crash_alert_fails_when_the_state_directory_is_unwritable() {
+  chown root "$T/s"; chmod 755 "$T/s"
+  puller crash-alert; assert_rc 1; assert_contains "state directory"
+  chown fpuller "$T/s"
+}
+
+test_a_real_crash_is_not_an_exit_code_of_the_puller() {
+  # exit codes 10-17 are handled (alerted) by the puller; anything else is a crash for systemd. Nothing the puller
+  # does on purpose exits with another code than these.
+  local allowed=" 0 1 2 10 11 12 13 14 15 16 17 " rc
+  for rc in $(grep -oE '(die|reject|exit) +[0-9]+' "$PULLER_SCRIPT" | grep -oE '[0-9]+$' | sort -un); do
+    case "$allowed" in *" $rc "*) ;; *) fail "the puller exits with the undocumented code $rc" ;; esac
+  done
+}
+
 # ---- runner -----------------------------------------------------------------------------------------------
 
 ALL_CASES=$(declare -F | sed -n 's/^declare -f \(test_.*\)$/\1/p')
