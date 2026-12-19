@@ -205,6 +205,28 @@ class CleanCellTests(TestCase):
         cleaned, _ = dr.clean_cell(datetime.date(2026, 1, 2))
         self.assertEqual(cleaned, "2026-01-02")
 
+    def test_bidi_controls_are_flagged_and_never_removed(self):
+        for code in list(range(0x202A, 0x202F)) + list(range(0x2066, 0x206A)):
+            with self.subTest(code=hex(code)):
+                text = "a" + chr(code) + "b"
+                self.assertEqual(dr.clean_cell(text), (text, ("bidi_control",)))
+
+    def test_joiners_and_marks_need_no_flag(self):
+        for text in [
+            "a\u200db",
+            "a\u200cb",
+            "\u0995\u09cd\u200d\u09b7",
+            "a\u200eb",
+            "a\u200fb",
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(dr.clean_cell(text), (text, ()))
+
+    def test_the_flag_joins_the_others_in_order(self):
+        self.assertEqual(
+            dr.clean_cell("a\u202eb\x00"), ("a\u202eb\ufffd", ("bidi_control", "nul"))
+        )
+
     def test_numbers_that_json_cannot_store_become_null(self):
         for value in [float("nan"), float("inf"), float("-inf")]:
             with self.subTest(value=value):

@@ -7,6 +7,7 @@ Who may reach what (nothing here adds a route that skips the scoped-permission p
   * ProjectSchemaVersion: no route in this card (only the read-only admin, for superusers).
 """
 
+import ast
 import csv
 import hashlib
 import io
@@ -15,7 +16,9 @@ from unittest import mock
 
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.db import IntegrityError, transaction
+import pathlib
+
+from django.db import IntegrityError, connection, transaction
 from django.test import Client
 
 from dataset import document_records as dr
@@ -381,6 +384,60 @@ class UploadTests(RecordTestCase):
         self.assertRegex(first.source_json["uploaded_at"], r"^\d{4}-\d\d-\d\dT")
         self.assertIsNone(first.source_key)
 
+    def test_a_column_name_used_twice_is_refused_not_silently_merged(self):
+        error = upload_failure(self.ds, "language,text,text\nEnglish,one,two\n")
+        self.assertEqual(error.errors[0]["row"], 0)
+        self.assertEqual(error.errors[0]["column"], "(header)")
+        self.assertIn("text", error.errors[0]["message"])
+        self.assertIn("more than once", error.errors[0]["message"])
+        self.assertEqual(DocumentRecord.objects.count(), 0)
+
+    def test_names_that_differ_only_after_slugging_are_still_kept_apart(self):
+        upload(self.ds, "language,Text,text\nEnglish,one,two\n")
+        self.assertEqual(
+            self.records()[0].fields_json, {"text": "one", "text_2": "two"}
+        )
+
+    def test_bidi_controls_in_a_cell_are_noted_and_kept(self):
+        text = "abc \u202e def \u200d joined \u2066x"
+        upload(
+            self.ds,
+            json.dumps([{"language": "English", "text": text, "note": "a\u200db"}]),
+            "json",
+        )
+        record = self.records()[0]
+        self.assertEqual(record.fields_json["text"], text)
+        self.assertEqual(
+            record.fields_json["note"], "a\u200db"
+        )  # a joiner stays, with no flag
+        self.assertEqual(record.source_json["cleaned"], {"text": ["bidi_control"]})
+
+    def test_the_cell_cap_is_explicit(self):
+        import csv as csv_module
+
+        previous = csv_module.field_size_limit(
+            2**31 - 1
+        )  # what the CSV export leaves behind in a worker
+        try:
+            big = "language,text\nEnglish," + "a" * 131072 + "\n"
+            upload(self.ds, big)
+            record = self.records()[0]
+            self.assertEqual(len(record.fields_json["text"]), 100000)
+            self.assertEqual(record.source_json["cleaned"], {"text": ["truncated"]})
+            error = upload_failure(
+                self.ds, "language,text\nEnglish," + "a" * 131073 + "\n"
+            )
+            message = error.errors[0]["message"]
+            self.assertEqual(error.errors[0]["row"], 0)
+            self.assertIn("100,000", message)
+            self.assertIn("131,072", message)
+            self.assertIn("truncated", message)
+            self.assertEqual(
+                csv_module.field_size_limit(), 2**31 - 1
+            )  # put back as it was
+        finally:
+            csv_module.field_size_limit(previous)
+
     def test_a_cell_that_was_cut_or_cleaned_is_noted_in_the_provenance(self):
         body = json.dumps(
             [
@@ -656,19 +713,33 @@ class ProjectSchemaVersionTests(TenantTestCase):
     def test_version_numbers_start_at_one(self):
         with self.assertRaises(ValidationError):  # the clear message of save()
             self.version(0)
-        # and the database itself refuses it, for a writer that goes around save()
+        # and the database itself refuses it, for a writer that goes around the model (raw SQL)
         with self.assertRaises(IntegrityError), transaction.atomic():
-            ProjectSchemaVersion.objects.bulk_create(
-                [
-                    ProjectSchemaVersion(
-                        project=self.project_a,
-                        version=0,
-                        schema_json=self.canonical,
-                        schema_sha256=schema_sha256(self.schema),
-                        label_config="",
-                    )
-                ]
-            )
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "INSERT INTO projects_projectschemaversion "
+                    "(version, schema_json, schema_sha256, label_config, preset_id, created_at, project_id) "
+                    "VALUES (0, %s, %s, %s, %s, now(), %s)",
+                    [
+                        json.dumps(self.canonical),
+                        schema_sha256(self.schema),
+                        "",
+                        "",
+                        self.project_a.pk,
+                    ],
+                )
+
+    def test_bulk_create_is_refused_because_it_skips_the_checks_of_save(self):
+        garbage = ProjectSchemaVersion(
+            project=self.project_a,
+            version=1,
+            schema_json={"garbage": 1},
+            schema_sha256="0" * 64,
+            label_config="",
+        )
+        with self.assertRaises(ValueError), transaction.atomic():
+            ProjectSchemaVersion.objects.bulk_create([garbage])
+        self.assertEqual(ProjectSchemaVersion.objects.count(), 0)
 
     def test_the_active_version_is_the_highest(self):
         self.version(1)
@@ -784,13 +855,6 @@ class AdminTests(RecordTestCase):
             self.client.get("/admin/projects/projectschemaversion/add/").status_code,
             403,
         )
-        self.assertEqual(
-            self.client.post(
-                "/admin/dataset/documentrecord/%d/delete/" % self.record.pk,
-                {"post": "yes"},
-            ).status_code,
-            403,
-        )
         change = self.client.post(
             "/admin/dataset/documentrecord/%d/change/" % self.record.pk,
             {"language": "English"},
@@ -798,6 +862,88 @@ class AdminTests(RecordTestCase):
         self.assertEqual(change.status_code, 403)
         self.record.refresh_from_db()
         self.assertEqual(self.record.language, "Kokborok")
+
+    def test_admin_delete_page_of_a_dataset_with_records_works(self):
+        """The delete page of a dataset lists its records; a read-only record admin used to block it."""
+        self.login(self.superuser)
+        url = "/admin/dataset/datasetinstance/%d/delete/" % self.ds.pk
+        page = self.client.get(url)
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, 'name="post"')
+        self.assertNotContains(page, "have permission to delete")
+        done = self.client.post(url, {"post": "yes"})
+        self.assertEqual(done.status_code, 302)
+        self.assertFalse(DatasetInstance.objects.filter(pk=self.ds.pk).exists())
+        self.assertEqual(DocumentRecord.objects.count(), 0)
+
+    def test_a_superuser_can_delete_a_record_from_the_admin_but_not_change_or_add_one(
+        self,
+    ):
+        self.login(self.superuser)
+        url = "/admin/dataset/documentrecord/%d/delete/" % self.record.pk
+        self.assertEqual(self.client.post(url, {"post": "yes"}).status_code, 302)
+        self.assertEqual(DocumentRecord.objects.count(), 0)
+        self.assertEqual(
+            self.client.get("/admin/dataset/documentrecord/add/").status_code, 403
+        )
+
+    def test_other_users_cannot_delete_records_in_the_admin(self):
+        for user in (self.owner, self.manager):
+            self.login(user)
+            url = "/admin/dataset/documentrecord/%d/delete/" % self.record.pk
+            self.assertIn(
+                self.client.post(url, {"post": "yes"}).status_code, (302, 403)
+            )
+            self.assertEqual(DocumentRecord.objects.count(), 1, user.email)
+
+    def test_admin_delete_page_of_a_project_with_versions_works_and_takes_them_along(
+        self,
+    ):
+        schema = parse_schema(SPEC_EXAMPLE)
+        project = Project.objects.create(
+            title="With versions", organization_id=self.org
+        )
+        ProjectSchemaVersion.objects.create(
+            project=project,
+            version=1,
+            schema_json=canonical_dict(schema),
+            schema_sha256=schema_sha256(schema),
+            label_config="<View/>",
+        )
+        self.login(self.superuser)
+        url = "/admin/projects/project/%d/delete/" % project.pk
+        page = self.client.get(url)
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, 'name="post"')
+        self.assertNotContains(page, "have permission to delete")
+        self.assertEqual(self.client.post(url, {"post": "yes"}).status_code, 302)
+        self.assertFalse(Project.objects.filter(pk=project.pk).exists())
+        self.assertEqual(ProjectSchemaVersion.objects.count(), 0)
+
+    def test_a_schema_version_cannot_be_deleted_on_its_own_in_the_admin(self):
+        schema = parse_schema(SPEC_EXAMPLE)
+        project = Project.objects.create(title="Own", organization_id=self.org)
+        version = ProjectSchemaVersion.objects.create(
+            project=project,
+            version=1,
+            schema_json=canonical_dict(schema),
+            schema_sha256=schema_sha256(schema),
+            label_config="<View/>",
+        )
+        self.login(self.superuser)
+        own = "/admin/projects/projectschemaversion/%d/delete/" % version.pk
+        self.assertEqual(self.client.post(own, {"post": "yes"}).status_code, 403)
+        self.assertEqual(self.client.get(own).status_code, 403)
+        action = self.client.post(
+            "/admin/projects/projectschemaversion/",
+            {
+                "action": "delete_selected",
+                "_selected_action": [version.pk],
+                "post": "yes",
+            },
+        )
+        self.assertIn(action.status_code, (200, 302, 403))
+        self.assertEqual(ProjectSchemaVersion.objects.count(), 1)
 
     def test_the_list_can_be_filtered_by_dataset_and_by_project(self):
         from django.contrib import admin
@@ -1071,6 +1217,24 @@ class CopyJobTests(RecordTestCase):
         self.assertEqual(created.organisation_id, self.other_org)
         self.assertEqual(list(created.users.all()), [])
 
+    def test_copy_route_role_guard_matrix(self):
+        """The role guard itself (``@is_organization_owner``): the sweeps test tenancy only, so removing the
+        decorator is caught here. Everybody below can see the source dataset; only the roles in front may copy it.
+        """
+        self.source.users.add(self.reviewer, self.checker)
+        for user, status in (
+            (self.owner, 201),
+            (self.superuser, 201),
+            (self.manager, 403),  # role 4
+            (self.annotator, 403),  # role 1
+            (self.reviewer, 403),  # role 2
+            (self.checker, 403),  # role 3
+            (self.admin_a, 403),  # role 6
+        ):
+            response, delay = self.post(user)
+            self.assertEqual(response.status_code, status, (user.email, user.role))
+            self.assertEqual(delay.called, status == 201, user.email)
+
     def test_odd_id_forms_never_reach_the_copy(self):
         for form in ("%2B{id}", "%20{id}", "{id}.0", "0{id}x", "-{id}", "%EF%BC%95"):
             with mock.patch(
@@ -1149,3 +1313,45 @@ class CopyJobTests(RecordTestCase):
             reverse("datasetinstance-copy-to-document-records", args=[5]),
             "/data/instances/5/copy_to_document_records/",
         )
+
+
+class SerializerUseTests(TenantTestCase):
+    """``DocumentRecordSerializer`` shows every column, including ``answers_json`` and the hashes: it is for the
+    dataset owner's items table only and must never feed annotator-facing task data (P1-4a, P3).
+    """
+
+    ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+    def sources(self):
+        for path in sorted(self.ROOT.rglob("*.py")):
+            relative = path.relative_to(self.ROOT).as_posix()
+            if "/tests/" in "/" + relative or "/migrations/" in relative:
+                continue
+            yield relative, path.read_text(encoding="utf-8", errors="replace")
+
+    def test_the_serializer_is_named_only_where_it_is_defined(self):
+        users = [r for r, text in self.sources() if "DocumentRecordSerializer" in text]
+        self.assertEqual(users, ["dataset/serializers.py"])
+
+    def test_the_serializer_map_is_used_only_by_the_owner_only_items_route(self):
+        users = [r for r, text in self.sources() if "SERIALIZER_MAP" in text]
+        self.assertEqual(sorted(users), ["dataset/serializers.py", "dataset/views.py"])
+        tree = ast.parse((self.ROOT / "dataset/views.py").read_text(encoding="utf-8"))
+        owners = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and any(
+                isinstance(n, ast.Name) and n.id == "SERIALIZER_MAP"
+                for n in ast.walk(node)
+            ):
+                owners.append(
+                    (
+                        node.name,
+                        [
+                            ast.dump(d)
+                            for d in node.decorator_list
+                            if "is_organization_owner" in ast.dump(d)
+                        ],
+                    )
+                )
+        self.assertEqual([name for name, _ in owners], ["get_data_items"])
+        self.assertTrue(owners[0][1], "get_data_items lost its @is_organization_owner")

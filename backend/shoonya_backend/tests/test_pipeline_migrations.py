@@ -356,6 +356,28 @@ class ForwardAndBackTests(TransactionTestCase):
         )
         self.assertEqual(project.schema_versions.count(), 1)
 
+    def test_going_back_is_refused_while_an_empty_document_record_dataset_exists(self):
+        """No records, but a dataset of the type: old code cannot load its model and answers 500 for it."""
+        from dataset.models import DatasetInstance
+        from organizations.models import Organization
+
+        self.migrate(self.TARGET_OLD)
+        self.migrate(self.TARGET_NEW)
+        org = Organization.objects.create(title="Back test")
+        instance = DatasetInstance.objects.create(
+            instance_name="empty record dataset",
+            organisation_id=org,
+            dataset_type="DocumentRecord",
+        )
+        with self.assertRaises(RuntimeError) as caught:
+            MigrationExecutor(connection).migrate([DATASET_BEFORE])
+        self.assertIn("datasets", str(caught.exception))
+        self.assertTrue(NEW_TABLES <= self.table_names())
+        self.assertTrue(DatasetInstance.objects.filter(pk=instance.pk).exists())
+        instance.delete()
+        self.migrate(self.TARGET_OLD)
+        self.assertFalse(NEW_TABLES & self.table_names())
+
     def test_going_forward_from_a_database_with_no_rows(self):
         self.migrate(self.TARGET_OLD)
         self.migrate(self.TARGET_NEW)
