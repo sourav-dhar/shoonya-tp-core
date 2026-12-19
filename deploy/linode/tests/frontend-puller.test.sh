@@ -1349,6 +1349,17 @@ test_a_real_crash_is_not_an_exit_code_of_the_puller() {
   done
 }
 
+test_old_alert_bookkeeping_is_pruned() {
+  deploy "$TA" || return
+  : > "$T/s/alert-count-crashed-20200101"; : > "$T/s/alerted-crashed-20200101"; : > "$T/s/alerted-$TA-verify-failed"
+  touch -d '40 days ago' "$T/s/alert-count-crashed-20200101" "$T/s/alerted-crashed-20200101" "$T/s/alerted-$TA-verify-failed"
+  : > "$T/s/alert-count-crashed-20261219"; chown fpuller "$T/s"/alert*
+  puller prune; assert_rc 0
+  assert_absent "$T/s/alert-count-crashed-20200101"; assert_absent "$T/s/alerted-crashed-20200101"
+  assert_exists "$T/s/alert-count-crashed-20261219"
+  assert_exists "$T/s/alerted-$TA-verify-failed"   # a per-tag marker may be what keeps a stuck tag quiet: never pruned
+}
+
 # ---- runner -----------------------------------------------------------------------------------------------
 
 ALL_CASES=$(declare -F | sed -n 's/^declare -f \(test_.*\)$/\1/p')
