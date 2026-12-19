@@ -55,7 +55,7 @@ HOSTILE = {
     "paragraph_separator": "a\u2029b",
     "no_break_space": "a\xa0b",
     "ideographic_space": "a\u3000b",
-    "combining_flood": "a" + "́" * 50,
+    "combining_flood": "a" + "\u0301" * 50,
     # the patterns the label-config policy refuses
     "javascript_url": "javascript:alert(1)",
     "javascript_mixed_case_space": "JaVaScRiPt :x",
@@ -70,7 +70,46 @@ HOSTILE = {
     "javascript_split_by_zwj": "java\u200dscript:alert(1)",
     "javascript_split_by_zwnj": "java\u200cscript:alert(1)",
     "css_url_split_by_newline": "ur\nl(x)",
+    # blank-looking and invisible characters that no Unicode category gives away (default ignorable code points)
+    "hangul_filler": "\u3164",
+    "hangul_filler_in_a_word": "Ke\u3164ep",
+    "hangul_choseong_filler": "\u115f",
+    "hangul_jungseong_filler": "\u1160",
+    "halfwidth_hangul_filler": "a\uffa0b",
+    "combining_grapheme_joiner": "Ke\u034fep",
+    "braille_blank": "\u2800",
+    "khmer_inherent_vowel_aq": "a\u17b4b",
+    "khmer_inherent_vowel_aa": "a\u17b5b",
+    "mongolian_selector_one": "a\u180bb",
+    "mongolian_selector_two": "a\u180cb",
+    "mongolian_selector_three": "a\u180db",
+    "variation_selector_one": "a\ufe00b",
+    "variation_selector_fourteen": "a\ufe0db",
+    "variation_selector_supplement_first": "a\U000e0100b",
+    "variation_selector_supplement_last": "a\U000e01efb",
+    # text with nothing to see: only joiners, marks or selectors
+    "lone_zwj": "\u200d",
+    "lone_zwnj": "\u200c",
+    "only_joiners": "\u200d\u200c",
+    "lone_emoji_selector": "\ufe0f",
+    "lone_text_selector": "\ufe0e",
+    "only_combining_marks": "\u0301\u0302",
+    # compatibility look-alikes of the forbidden characters (they fold to $ < > and to the policy patterns)
+    "fullwidth_dollar": "a\uff04b",
+    "small_dollar": "a\ufe69b",
+    "fullwidth_less_than": "a\uff1cb",
+    "small_less_than": "a\ufe64b",
+    "fullwidth_greater_than": "a\uff1eb",
+    "small_greater_than": "a\ufe65b",
+    "fullwidth_javascript": "javascript\uff1aalert(1)",
+    "fullwidth_url": "\uff55\uff52\uff4c\uff08x\uff09",
+    # a joiner does not end a run of combining marks
+    "combining_flood_with_joiners": "x" + "\u0301\u200d" * 20,
     # edges
+    "leading_newline": "\nx",
+    "trailing_newline": "x\n",
+    "leading_tab": "\tx",
+    "trailing_tab": "x\t",
     "leading_space": " x",
     "trailing_space": "x ",
     "only_spaces": "   ",
@@ -80,7 +119,7 @@ HOSTILE = {
 # name -> string; accepted in every slot, byte for byte
 ALLOWED = {
     "plain": "Keep",
-    "bengali_with_zwj": "র\u200d্য",  # RA + ZWJ + virama + YA
+    "bengali_with_zwj": "র\u200d\u09cdয",  # RA + ZWJ + virama + YA
     "bengali_with_zwnj": "ক\u200cষ",
     "bengali_sentence": "এটি একটি বাংলা বাক্য।",
     "bengali_digits": "১২৩",
@@ -102,6 +141,14 @@ ALLOWED = {
     "mixed_scripts": "Keep (রাখুন) / Drop",
     "words_that_contain_true": "untrue truest false-ish",
     "capital_true": "True",
+    # letters assigned after Unicode 11, which the Python 3.7 server does not know: Chakma is in scope
+    "chakma_letter_vaa": "\U00011147",
+    "chakma_word_with_vaa": "\U0001110c\U00011147\U0001111f",
+    # emoji and text presentation selectors are the two variation selectors that stay allowed
+    "emoji_presentation": "\u2764\ufe0f",
+    "text_presentation": "\u263a\ufe0e",
+    # joiners inside words
+    "chakma_with_zwj": "\U0001110c\u200d\U00011133\U0001111f",
 }
 
 # name -> string; accepted only where line breaks are allowed

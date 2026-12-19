@@ -311,9 +311,9 @@ class NamePatternTests(SchemaTestCase):
         "keep\n",
         "keep ",
         " keep",
-        "kеep",  # a Cyrillic e
-        "ｋeep",  # a fullwidth k
-        "a٣",  # an Arabic-Indic digit
+        "k\u0435ep",  # a Cyrillic e
+        "\uff4beep",  # a fullwidth k
+        "a\u0663",  # an Arabic-Indic digit
         "a\u200d",
         "a.b",
         "a$b",
@@ -1080,10 +1080,12 @@ class HotkeyTests(SchemaTestCase):
             self.with_hotkeys("k\n", "d"), "questions[0].options[0].hotkey", "pattern"
         )
         self.assertRefused(
-            self.with_hotkeys("ß", "d"), "questions[0].options[0].hotkey", "pattern"
+            self.with_hotkeys("\xdf", "d"), "questions[0].options[0].hotkey", "pattern"
         )
         self.assertRefused(
-            self.with_hotkeys("٣", "d"), "questions[0].options[0].hotkey", "pattern"
+            self.with_hotkeys("\u0663", "d"),
+            "questions[0].options[0].hotkey",
+            "pattern",
         )
         self.assertRefused(
             self.with_hotkeys("-", "d"), "questions[0].options[0].hotkey", "pattern"
@@ -1473,7 +1475,7 @@ class RatingRuleTests(SchemaTestCase):
             ("", "unknown_key"),
             (" 1", "unknown_key"),
             ("1\n", "unknown_key"),
-            ("٣", "unknown_key"),
+            ("\u0663", "unknown_key"),
             ("10", "out_of_range"),
         ):
             data = self.rating(scale_labels={key: "x"})

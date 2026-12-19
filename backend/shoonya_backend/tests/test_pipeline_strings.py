@@ -73,6 +73,41 @@ EXPECTED_CODE = {
     "javascript_split_by_zwj": "policy",
     "javascript_split_by_zwnj": "policy",
     "css_url_split_by_newline": ("line_break", "policy"),
+    "hangul_filler": "format_character",
+    "hangul_filler_in_a_word": "format_character",
+    "hangul_choseong_filler": "format_character",
+    "hangul_jungseong_filler": "format_character",
+    "halfwidth_hangul_filler": "format_character",
+    "combining_grapheme_joiner": "format_character",
+    "braille_blank": "format_character",
+    "khmer_inherent_vowel_aq": "format_character",
+    "khmer_inherent_vowel_aa": "format_character",
+    "mongolian_selector_one": "format_character",
+    "mongolian_selector_two": "format_character",
+    "mongolian_selector_three": "format_character",
+    "variation_selector_one": "format_character",
+    "variation_selector_fourteen": "format_character",
+    "variation_selector_supplement_first": "format_character",
+    "variation_selector_supplement_last": "format_character",
+    "lone_zwj": "no_visible_text",
+    "lone_zwnj": "no_visible_text",
+    "only_joiners": "no_visible_text",
+    "lone_emoji_selector": "no_visible_text",
+    "lone_text_selector": "no_visible_text",
+    "only_combining_marks": "no_visible_text",
+    "fullwidth_dollar": "dollar",
+    "small_dollar": "dollar",
+    "fullwidth_less_than": "markup",
+    "small_less_than": "markup",
+    "fullwidth_greater_than": "markup",
+    "small_greater_than": "markup",
+    "fullwidth_javascript": "policy",
+    "fullwidth_url": "policy",
+    "combining_flood_with_joiners": "combining_flood",
+    "leading_newline": "edge_space",
+    "trailing_newline": "edge_space",
+    "leading_tab": "edge_space",
+    "trailing_tab": "edge_space",
     "leading_space": "edge_space",
     "trailing_space": "edge_space",
     "only_spaces": "edge_space",
@@ -314,9 +349,39 @@ class HostileStringTests(SimpleTestCase):
         self.assertEqual([p.code for p in problems_of(data)], ["wrong_type"])
 
 
+def _ranges(*pairs):
+    return [code for first, last in pairs for code in range(first, last + 1)]
+
+
+#: Default_Ignorable_Code_Point of the Unicode character database (DerivedCoreProperties.txt, Unicode 17),
+#: written out here, not derived from the code under test, plus the blank-looking Braille pattern
+DEFAULT_IGNORABLE = _ranges(
+    (0x00AD, 0x00AD),
+    (0x034F, 0x034F),
+    (0x061C, 0x061C),
+    (0x115F, 0x1160),
+    (0x17B4, 0x17B5),
+    (0x180B, 0x180F),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x206F),
+    (0x3164, 0x3164),
+    (0xFE00, 0xFE0F),
+    (0xFEFF, 0xFEFF),
+    (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFF8),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0000, 0xE0FFF),
+)
+BLANK_LOOKING = [0x2800]
+#: the four default-ignorable code points that stay allowed: the joiners and the two emoji/text selectors
+STAY_ALLOWED = {0x200C, 0x200D, 0xFE0E, 0xFE0F}
+
+
 class EveryCodePointTests(SimpleTestCase):
     def test_no_invisible_or_unassigned_character_is_accepted(self):
-        """The one that matters: walk the whole code space and look at what the rules let through."""
+        """Walk the whole code space and look at what the rules let through (by Unicode category)."""
         accepted_invisible = []
         accepted_forbidden = []
         for code in range(0x110000):
@@ -338,9 +403,130 @@ class EveryCodePointTests(SimpleTestCase):
                 accepted_invisible.append(code)
             if character in "$<>":
                 accepted_forbidden.append(code)
-        # a space, a tab, a line feed, and the two joiners that Bengali and similar scripts need: nothing else
-        self.assertEqual(accepted_invisible, [0x09, 0x0A, 0x20, 0x200C, 0x200D])
+        # a space, a tab, a line feed, the two joiners that Bengali and similar scripts need, and Chakma
+        # letter VAA (assigned in Unicode 13, which this server's Python 3.7 does not know)
+        self.assertEqual(
+            accepted_invisible, [0x09, 0x0A, 0x20, 0x200C, 0x200D, 0x11147]
+        )
         self.assertEqual(accepted_forbidden, [])
+
+    def test_every_default_ignorable_code_point_is_refused_except_four(self):
+        """Independent of the categories the code looks at: an explicit list from the Unicode data."""
+        accepted = []
+        for code in DEFAULT_IGNORABLE + BLANK_LOOKING:
+            if code in STAY_ALLOWED:
+                continue
+            try:
+                check_owner_string("a" + chr(code) + "b", "x", 100, allow_newlines=True)
+            except SchemaError:
+                continue
+            accepted.append(hex(code))
+        self.assertEqual(accepted, [])
+        for code in STAY_ALLOWED:
+            text = "a" + chr(code) + "b"
+            self.assertEqual(check_owner_string(text, "x", 100), text, msg=hex(code))
+
+    def test_text_needs_something_to_see(self):
+        for text in (
+            "\u200d",
+            "\u0301",
+            "\u0301\u0302",
+            "\ufe0f",
+            "\u200c\u200d\u0301",
+        ):
+            with self.assertRaises(SchemaError, msg=repr(text)) as caught:
+                check_owner_string(text, "x", 100)
+            self.assertEqual(caught.exception.problems[0].code, "no_visible_text")
+        for text in (
+            "a",
+            "5",
+            "!",
+            "\u00a9",
+            "\u0995",
+            "\U00011147",
+            "\U0001f600",
+            "\u2764\ufe0f",
+        ):
+            self.assertEqual(check_owner_string(text, "x", 100), text, msg=repr(text))
+        self.assertEqual(
+            check_owner_string("", "x", 100), ""
+        )  # empty is the caller's min_len business
+
+
+class FloodAndNormalisationTests(SimpleTestCase):
+    def test_the_combining_run_limit_is_exactly_eight(self):
+        self.assertEqual(
+            check_owner_string("x" + "\u0301" * 8, "t", 100), "x" + "\u0301" * 8
+        )
+        with self.assertRaises(SchemaError) as caught:
+            check_owner_string("x" + "\u0301" * 9, "t", 100)
+        self.assertEqual(caught.exception.problems[0].code, "combining_flood")
+        # a run on each of several letters is fine
+        self.assertEqual(
+            check_owner_string(("x" + "\u0301" * 8) * 5, "t", 100),
+            ("x" + "\u0301" * 8) * 5,
+        )
+
+    def test_joiners_do_not_end_a_run_of_marks(self):
+        for count in (1500, 40):
+            with self.assertRaises(SchemaError, msg=str(count)) as caught:
+                check_owner_string("x" + "\u0301\u200d" * count, "t", 4000)
+            self.assertEqual(caught.exception.problems[0].code, "combining_flood")
+
+    def test_a_mark_flood_is_refused_before_normalisation(self):
+        from unittest import mock
+
+        # NFC is quadratic on a flood of marks; the raw text is looked at first (limit four times the exact one)
+        with mock.patch(
+            "projects.annotation_schema.strings.unicodedata.normalize"
+        ) as normalize:
+            with self.assertRaises(SchemaError) as caught:
+                check_owner_string("x" + "\u0301" * 3000, "t", 4000)
+        normalize.assert_not_called()
+        self.assertEqual(caught.exception.problems[0].code, "combining_flood")
+        # a legitimate decomposed text with a few marks per letter still reaches the normaliser
+        text = "e\u0301" * 300
+        self.assertEqual(check_owner_string(text, "t", 4000), "\u00e9" * 300)
+
+    def test_compatibility_forms_of_forbidden_characters_are_refused(self):
+        for text, code in (
+            ("\uff04", "dollar"),
+            ("\ufe69", "dollar"),
+            ("\uff1c", "markup"),
+            ("\uff1e", "markup"),
+            ("\ufe64", "markup"),
+            ("\ufe65", "markup"),
+            ("javascript\uff1a", "policy"),
+            ("\uff55\uff52\uff4c\uff08", "policy"),
+            ("\uff20import", "policy"),  # fullwidth @
+        ):
+            with self.assertRaises(SchemaError, msg=repr(text)) as caught:
+                check_owner_string(text, "t", 100)
+            self.assertEqual(caught.exception.problems[0].code, code, msg=repr(text))
+        # letters that merely have a compatibility form are fine
+        for text in ("\uff21\uff22\uff23", "\u2460", "\ufb01"):
+            self.assertEqual(check_owner_string(text, "t", 100), text)
+
+    def test_the_policy_message_names_what_matched(self):
+        cases = {
+            "javascript:alert(1)": "javascript:",
+            "JaVaScRiPt :x": "javascript:",
+            "vbscript:x": "vbscript:",
+            "url(x)": "url(",
+            "Short URL (link)": "url(",
+            "@import": "@import",
+            "expression(1)": "expression(",
+            "data:text/html,x": "data:text/html",
+            "java\nscript:x": "javascript:",
+        }
+        for text, token in cases.items():
+            with self.assertRaises(SchemaError, msg=text) as caught:
+                check_owner_string(text, "t", 100, allow_newlines=True)
+            problem = caught.exception.problems[0]
+            self.assertEqual(problem.code, "policy", msg=text)
+            self.assertIn(f'"{token}"', problem.message, msg=text)
+            self.assertNotIn("alert", problem.message)
+            self.assertNotIn("Short", problem.message)
 
 
 class AllowedStringTests(SimpleTestCase):
@@ -368,9 +554,22 @@ class AllowedStringTests(SimpleTestCase):
         self.assertEqual(schema.title, "école")
         self.assertEqual(schema.questions[0].options[0].label, "ক\u09cb")
 
-    def test_zwj_and_zwnj_survive_untouched(self):
-        for text in ("র\u200d্য", "ক\u200cষ", "\u200d"):
+    def test_a_joiner_inside_a_word_survives_a_lone_joiner_does_not(self):
+        for text in (
+            "\u09b0\u200d\u09cd\u09af",  # Bengali RA + ZWJ + virama + YA
+            "\u0995\u200c\u09b7",
+            "\U0001110c\u200d\U00011133\U0001111f",  # Chakma
+            "a\u200db",
+        ):
             self.assertEqual(check_owner_string(text, "title", 50), text)
+        for text in ("\u200d", "\u200c", "\u200d\u200c", "\u200d\u200d\u200d"):
+            with self.assertRaises(SchemaError, msg=repr(text)) as caught:
+                check_owner_string(text, "title", 50, min_len=1)
+            self.assertEqual(caught.exception.problems[0].code, "no_visible_text")
+            with self.assertRaises(SchemaError, msg=repr(text)):
+                check_owner_string(
+                    text, "title", 50
+                )  # also where an empty text would be allowed
 
     def test_newline_and_tab_inside_a_description(self):
         for name, payload in MULTILINE_ONLY.items():
@@ -412,7 +611,12 @@ class CheckOwnerStringApiTests(SimpleTestCase):
                 check_owner_string(payload, "title", 100)
             text = str(caught.exception)
             self.assertLess(len(text), 400, msg=name)
-            if len(payload) >= 4 and not name.startswith("boolean_"):
+            # the policy message names the pattern that matched ("@import"), so a payload that IS the pattern is in it
+            if (
+                len(payload) >= 4
+                and not name.startswith("boolean_")
+                and name != "css_import"
+            ):
                 self.assertNotIn(payload, text, msg=name)
             self.assertTrue(text.isprintable(), msg=name)
 
@@ -448,7 +652,7 @@ class PolicyInvariantTests(SimpleTestCase):
     ALPHABET = list(
         "<>&\"'$%{}[]()/\\:;,.@#!?*+=-_ \n\t\r"
         "abcdeijklnoprstuvxz0123456789"
-        "\u200c\u200d\u200b\u202e\u2066\xa0্́ষঅ\x00\x07\ud800\ue000\u0378\U0001f600"
+        "\u200c\u200d\u200b\u202e\u2066\xa0\u0301্ষঅ\x00\x07\ud800\ue000\u0378\U0001f600"
     ) + [
         "javascript:",
         "vbscript:",
