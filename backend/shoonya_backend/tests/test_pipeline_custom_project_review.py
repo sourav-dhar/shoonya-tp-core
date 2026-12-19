@@ -238,8 +238,8 @@ class SamplingTests(CustomProjectCase):
                 "projects.tasks", fromlist=["x"]
             ).create_parameters_for_task_creation(**kw),
         ):
-            with self.captureOnCommitCallbacks(execute=True):
-                with self.assertLogs("projects.tasks", level="WARNING") as logs:
+            with self.assertLogs("projects.tasks", level="WARNING") as logs:
+                with self.captureOnCommitCallbacks(execute=True):
                     response = client.post("/projects/", self.body(), format="json")
         self.assertEqual(response.status_code, 201, response.content[:300])
         project = Project.objects.get(pk=response.json()["id"])

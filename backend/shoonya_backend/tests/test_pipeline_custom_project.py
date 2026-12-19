@@ -184,12 +184,12 @@ class CreationTests(CustomProjectCase):
             self.assertEqual(response.status_code, 400, (bad, response.content[:300]))
             self.assertEqual(Project.objects.count(), before, bad)
 
-    def test_a_schema_and_a_preset_id_use_the_schema(self):
-        body = self.body(preset_id="toxicity")
+    def test_a_schema_and_the_preset_it_is_record_that_preset(self):
+        body = self.body(preset_id=PRESET)
         project = self.made(self.create(self.manager, body, run_tasks=False))
         version = ProjectSchemaVersion.latest_for(project)
         self.assertEqual(version.label_config, golden(PRESET))
-        self.assertEqual(version.preset_id, "toxicity")
+        self.assertEqual(version.preset_id, PRESET)
 
     def test_invalid_schema_is_refused_before_any_row_exists(self):
         bad = presets.preset_json(PRESET)
@@ -1030,7 +1030,8 @@ class DemoCommandTests(CustomProjectCase):
     def run_demo(self, *args, **options):
         out = io.StringIO()
         with override_settings(PROD_SECURITY=False):
-            call_command("pipeline_demo", *args, stdout=out, **options)
+            with mock.patch.dict("os.environ", {"ENV": "dev"}):
+                call_command("pipeline_demo", *args, stdout=out, **options)
         return out.getvalue()
 
     def test_pipeline_demo_command(self):

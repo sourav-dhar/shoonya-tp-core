@@ -1,3 +1,5 @@
+import os
+
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
@@ -12,6 +14,9 @@ from projects.tasks import create_parameters_for_task_creation
 from tasks.models import Task
 from users.models import User
 from workspaces.models import Workspace
+
+#: the values of the ENV setting the demo accepts
+ALLOWED_ENVS = ("dev", "ci")
 
 #: the title of a project is at most 100 characters (``Project.title``)
 MAX_NAME = 100
@@ -57,6 +62,12 @@ class Command(BaseCommand):
             raise CommandError(
                 "This server has PROD_SECURITY set: the demo makes made-up data and is for a local stack. "
                 "Use --allow-prod only if you really mean it."
+            )
+        if os.getenv("ENV") not in ALLOWED_ENVS and not options["allow_prod"]:
+            raise CommandError(
+                "The demo runs only where ENV is dev or ci (this is a second guard next to PROD_SECURITY: a live "
+                "server that forgot one of the two settings is still refused). Use --allow-prod only if you "
+                "really mean it."
             )
         preset_id = options["preset"]
         if preset_id not in presets.preset_ids():

@@ -1263,6 +1263,57 @@ def resolve_project_members(request, project, ids, member_field, refuse_frozen=F
     return users, None
 
 
+#: most datasets one custom project may draw from (the id list is refused before any id is read)
+MAX_CUSTOM_DATASETS = 50
+
+
+def _plain_int(value):
+    return type(value) is int
+
+
+def custom_sampling_problem(data, dataset_ids):
+    """What is wrong with the sampling arguments of a custom project's creation, or ``None``. A bad value would
+    otherwise fail later in the task-creation worker, with the project already created and no task."""
+    mode = data.get("sampling_mode")
+    parameters = data.get("sampling_parameters_json")
+    if mode is None:
+        mode = FULL
+    if mode not in (FULL, RANDOM, BATCH):
+        return "sampling_mode must be f (all), r (random sample) or b (batches)."
+    if mode == FULL:
+        if parameters is not None and not isinstance(parameters, dict):
+            return "sampling_parameters_json must be an object."
+        return None
+    if not isinstance(parameters, dict):
+        return "sampling_parameters_json must be an object for this sampling mode."
+    if mode == RANDOM:
+        if "count" in parameters:
+            records = dataset_models.DocumentRecord.objects.filter(
+                instance_id__in=dataset_ids, withdrawn_at__isnull=True
+            ).count()
+            count = parameters["count"]
+            if not _plain_int(count) or not 1 <= count <= records:
+                return "count must be a whole number from 1 to the number of records (%d)." % records
+        else:
+            fraction = parameters.get("fraction")
+            if (
+                type(fraction) not in (int, float)
+                or isinstance(fraction, bool)
+                or not 0 < fraction <= 1
+            ):
+                return "Give a count (a whole number) or a fraction (more than 0, at most 1) to sample."
+        return None
+    batch_size = parameters.get("batch_size")
+    if not _plain_int(batch_size) or batch_size < 1:
+        return "batch_size must be a whole number of at least 1."
+    numbers = parameters.get("batch_number", [])
+    if not isinstance(numbers, list) or not all(
+        _plain_int(number) and number >= 1 for number in numbers
+    ):
+        return "batch_number must be a list of whole numbers of at least 1."
+    return None
+
+
 class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
     """
     Project ViewSet
@@ -2366,7 +2417,7 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
         ``Response``. Nothing is created here (a schema that is wrong must leave no row behind)."""
         from projects.annotation_schema import presets
         from projects.annotation_schema.errors import SchemaError
-        from projects.annotation_schema.spec import parse_schema
+        from projects.annotation_schema.spec import canonical_dict, parse_schema
 
         def refuse(message, **extra):
             return Response(
@@ -2403,6 +2454,15 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
                 ],
                 more=error.more,
             )
+        if (
+            preset_id is not None
+            and data.get("annotation_schema") is not None
+            and canonical_dict(parsed) != canonical_dict(presets.preset_schema(preset_id))
+        ):
+            # the preset id is recorded on the version: it must not name a preset the schema is not
+            return refuse(
+                "annotation_schema is not the preset named by preset_id: send one of them."
+            )
         try:
             check_filter_string(CUSTOM_PROJECT_TYPE, data.get("filter_string"))
         except LookupRefused as e:
@@ -2417,6 +2477,10 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
             )
         # the data: at least one dataset of the new record type, and only ones this person may use
         wanted = data.get("dataset_id")
+        if isinstance(wanted, list) and len(wanted) > MAX_CUSTOM_DATASETS:
+            return refuse(
+                "dataset_id: at most %d datasets in one project." % MAX_CUSTOM_DATASETS
+            )
         ids = [parse_plain_id(i) for i in wanted] if isinstance(wanted, list) else []
         ids = [] if None in ids else ids
         usable = set(dataset_ids_in_scope(request.user, ids)) if ids else set()
@@ -2431,6 +2495,9 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
             return refuse(
                 "dataset_id: choose at least one dataset of the DocumentRecord type that is available to you."
             )
+        problem = custom_sampling_problem(data, usable)
+        if problem:
+            return refuse(problem)
         return parsed, preset_id or "", ids
 
     def _create_custom_project(self, request, *args, **kwargs):

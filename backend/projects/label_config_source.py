@@ -35,10 +35,14 @@ def registry_template(project_type):
     )
 
 
-def _custom_label_config(project):
+_UNSET = object()
+
+
+def _custom_label_config(project, version=_UNSET):
     from .models import ProjectSchemaVersion
 
-    version = ProjectSchemaVersion.latest_for(project)
+    if version is _UNSET:
+        version = ProjectSchemaVersion.latest_for(project)
     if version is None:
         return registry_template(CUSTOM_PROJECT_TYPE)
     if version.label_config and is_acceptable(version.label_config):
@@ -50,14 +54,30 @@ def _custom_label_config(project):
         return registry_template(CUSTOM_PROJECT_TYPE)
 
 
-def served_label_config(project):
+def latest_versions(project_ids):
+    """``{project id: active ProjectSchemaVersion}`` for the projects that have one, in one query (a list page
+    otherwise asks once per custom project)."""
+    from .models import ProjectSchemaVersion
+
+    rows = (
+        ProjectSchemaVersion.objects.filter(project_id__in=list(project_ids))
+        .order_by("project_id", "-version")
+        .distinct("project_id")
+    )
+    return {row.project_id: row for row in rows}
+
+
+def served_label_config(project, versions=None):
     """The annotation form to show for ``project``.
 
-    Custom projects: the active version's XML, regenerated from its schema when it no longer passes the policy.
-    Fixed types: the stored form, replaced by the type's template when it does not pass the policy (a leftover from
-    before wave 5)."""
+    Custom projects: the active version's XML (regenerated from its schema when it no longer passes the policy;
+    a placeholder if there is no version). ``versions`` is an optional ``latest_versions`` result for a list page.
+    Fixed types: the stored form, replaced by the type's template when it does not pass the policy (a leftover
+    from before wave 5)."""
     if is_custom_project_type(project.project_type):
-        return _custom_label_config(project)
+        if versions is None:
+            return _custom_label_config(project)
+        return _custom_label_config(project, versions.get(project.pk))
     stored = project.label_config
     if stored and not is_acceptable(stored):
         return registry_template(project.project_type)

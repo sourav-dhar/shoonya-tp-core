@@ -2,6 +2,7 @@ from rest_framework import serializers
 
 from .label_config_source import (
     is_custom_project_type,
+    latest_versions,
     registry_template,
     served_label_config,
 )
@@ -98,8 +99,24 @@ class SafeLabelConfigMixin:
     def to_representation(self, instance):
         data = super().to_representation(instance)
         # custom projects: the active schema version's form; fixed types: the stored form unless it breaks the policy
-        data["label_config"] = served_label_config(instance)
+        data["label_config"] = served_label_config(instance, self._active_versions(instance))
         return data
+
+    def _active_versions(self, instance):
+        """On a list page: the active versions of every custom project of the page, read once (None elsewhere)."""
+        if not is_custom_project_type(instance.project_type):
+            return None
+        root = self.root
+        if not isinstance(root, serializers.ListSerializer):
+            return None
+        cache = getattr(root, "_active_schema_versions", None)
+        if cache is None:
+            page = root.instance if isinstance(root.instance, (list, tuple)) else list(root.instance or [])
+            cache = latest_versions(
+                [p.pk for p in page if is_custom_project_type(p.project_type)]
+            )
+            root._active_schema_versions = cache
+        return cache
 
 
 def registry_label_config(project_type):
@@ -190,6 +207,26 @@ class ProjectSerializer(
                         "project_type": "The project type of a custom project cannot be changed, "
                         "and no other project can become a custom one."
                     }
+                )
+        # a custom project: no automatic annotations (they index a registry that has no custom entry), and it stays an
+        # annotation project (its form and task data only exist for that mode)
+        effective_type = attrs.get("project_type") or getattr(self.instance, "project_type", None)
+        if is_custom_project_type(effective_type):
+            metadata = attrs.get("metadata_json")
+            if isinstance(metadata, dict) and any(
+                str(key).startswith("automatic_annotation") for key in metadata
+            ):
+                raise serializers.ValidationError(
+                    {
+                        "metadata_json": "Automatic annotations are not available for a project with custom questions."
+                    }
+                )
+            if (
+                self.instance is not None
+                and attrs.get("project_mode") not in (None, "Annotation")
+            ):
+                raise serializers.ValidationError(
+                    {"project_mode": "A project with custom questions is an Annotation project."}
                 )
         if self.instance is None:
             org = attrs.get("organization_id")

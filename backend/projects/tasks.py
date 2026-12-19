@@ -10,7 +10,7 @@ from celery.utils.log import get_task_logger
 from dataset import models as dataset_models
 from django.forms.models import model_to_dict
 from filters import filter
-from filters.lookups import parse_filter_string
+from filters.lookups import LookupRefused, parse_filter_string
 from users.models import User
 
 from tasks.models import Annotation as Annotation_model
@@ -169,11 +169,26 @@ def create_custom_tasks(items, project):
             ).values_list("input_data_id", flat=True)
         )
     tasks = []
+    unreadable = []
     for item in items:
         if item["id"] in already_tasked:
             continue
-        data = task_data_for(schema, item["fields_json"], item["language"], item["id"])
+        try:
+            data = task_data_for(schema, item["fields_json"], item["language"], item["id"])
+        except (TypeError, ValueError):
+            # a record whose fields_json is not an object (only possible if it was written around the model's checks):
+            # it gets no task, the others do
+            unreadable.append(item["id"])
+            continue
         tasks.append(Task(data=data, project_id=project, input_data_id=item["id"]))
+    if unreadable:
+        logger.warning(
+            "Project %s: %d of %d records could not be read and got no task (record ids: %s)",
+            project.pk,
+            len(unreadable),
+            len(items),
+            unreadable[:50],
+        )
     Task.objects.bulk_create(tasks)
     return tasks
 
@@ -329,6 +344,25 @@ def check_filter_string(project_type, filter_string):
     except Exception:
         model = None
     parse_filter_string(filter_string, model, keep_blank_values=True)
+    if project_type == CUSTOM_PROJECT_TYPE:
+        refuse_numeric_json_lookups(filter_string)
+
+
+#: operators that compare numbers; on a key inside a JSON column the database compares the text (a JSON number is
+#: not ordered like a number there), so they would select the wrong records without saying so (P1-3 finding)
+NUMERIC_LOOKUPS = ("gt", "gte", "lt", "lte", "range")
+
+
+def refuse_numeric_json_lookups(filter_string):
+    """Raise ``LookupRefused`` for ``fields_json__<key>__gt|gte|lt|lte=...`` until the lookup module can compare
+    the numbers in a JSON column."""
+    for key, _ in parse_qsl(filter_string or "", keep_blank_values=True):
+        parts = key.split("__")
+        if parts[0] == "fields_json" and len(parts) > 2 and parts[-1] in NUMERIC_LOOKUPS:
+            raise LookupRefused(
+                "a number comparison (%s) on a key of fields_json is not supported yet; use the text lookups "
+                "(exact, icontains, startswith...) or a real column such as language" % parts[-1]
+            )
 
 
 def filter_data_items(
@@ -353,6 +387,9 @@ def filter_data_items(
     data_items = dataset_model.objects.filter(
         instance_id__in=dataset_instance_ids
     ).order_by("id")
+    if dataset_model is dataset_models.DocumentRecord:
+        # a withdrawn record never becomes a task (design spec D.8; it is also left out of every export)
+        data_items = data_items.filter(withdrawn_at__isnull=True)
 
     # Apply filtering
     query_params = parse_filter_string(
