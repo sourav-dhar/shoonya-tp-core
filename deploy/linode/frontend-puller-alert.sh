@@ -35,7 +35,7 @@ cd / || exit 0
 OUTBOX=/opt/shoonya/frontend-state/outbox
 PUSER=shoonya-frontend
 SEND=/opt/shoonya/backend/deploy/linode/backup-alert.sh
-MAX_PER_RUN=10
+MAX_PER_RUN=10   # mut:al-max
 
 usage() { sed -n '2,/^set -/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2; exit 2; }
 log() {
@@ -56,7 +56,8 @@ done
 [[ $OUTBOX == /* ]] && [[ $SEND == /* ]] || usage
 
 exec 8<"$0" || exit 0
-flock -n 8 || exit 0   # mut:al-flock   (another run is sending: it will handle the files)
+# another run is sending: it will handle the files
+flock -n 8 || exit 0   # mut:al-flock
 
 if [ "$(id -u)" -ne 0 ]; then log "must run as root (it drops to the puller's user to read the outbox)"; exit 0; fi
 puid=$(id -u -- "$PUSER" 2>/dev/null) || { log "the user $PUSER does not exist"; exit 0; }
@@ -102,8 +103,8 @@ def do_read():
     if not stat.S_ISREG(st.st_mode):   # mut:al-regular
         sys.exit(3)
     data = b''
-    while len(data) <= MAXREAD:
-        chunk = os.read(f, MAXREAD + 1 - len(data))
+    while len(data) <= MAXREAD:   # mut:al-cap
+        chunk = os.read(f, MAXREAD + 1)
         if not chunk:
             break
         data += chunk
@@ -126,7 +127,7 @@ def do_read():
     for line in lines:
         while True:
             seg, line = line[:WRAP], line[WRAP:]   # mut:al-wrap
-            if shown >= MAXLINES:
+            if shown >= MAXLINES:   # mut:al-maxlines
                 truncated = True
                 break
             out.append('> ' + seg)
@@ -195,7 +196,7 @@ while IFS= read -r line; do
     "N "*) name=${line#N } ;;
     *) continue ;;
   esac
-  [[ $name =~ ^[0-9]{8}T[0-9]{6}Z-(verify-failed|smoke-failed|rolled-back-after-check|disk-low|older-tag|fetch-stale|crashed|manual-rollback)\.msg$ ]] || continue
+  [[ $name =~ ^[0-9]{8}T[0-9]{6}Z-(verify-failed|smoke-failed|rolled-back-after-check|disk-low|older-tag|fetch-stale|crashed|manual-rollback)\.msg$ ]] || continue   # mut:al-name-bash
   reason=${BASH_REMATCH[1]}
   case "$reason" in   # the subject comes from this list and from nowhere else
     manual-rollback) subject="Shoonya frontend rolled back by hand" ;;

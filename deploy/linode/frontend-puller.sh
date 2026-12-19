@@ -1,40 +1,61 @@
 #!/usr/bin/env bash
 # Pull the newest signed frontend release from GitHub and switch the served build to it, or change nothing.
 #
-#   frontend-puller.sh [pull [--dry-run]]
+#   frontend-puller.sh [pull [--dry-run]]      the default: fetch, verify, switch, check, prune
+#   frontend-puller.sh status | list           read-only (no lock, no writes, no secrets, no host names)
+#   frontend-puller.sh rollback [<tag>]        switch back to the previous (or the named) release; skips the one left
+#   frontend-puller.sh unskip <tag>            forget that a release was refused or rolled back; reset its counters
+#   frontend-puller.sh prune                   apply the retention now (also runs after every deploy)
+#   frontend-puller.sh crash-alert             queue one "crashed" alert a day (run by the unit's OnFailure=)
 #
-# Runs every few minutes as an unprivileged user (never root: exit 2). It holds no secret; its only trust anchor
-# is the allowed-signers file (a public key). It writes only under FRONTEND_RELEASES_DIR and FRONTEND_STATE_DIR.
+# Runs every few minutes as an unprivileged user (never root: exit 2, for every command). It holds no secret; its only
+# trust anchor is the allowed-signers file (a public key). It writes only under FRONTEND_RELEASES_DIR and
+# FRONTEND_STATE_DIR. pull, rollback, unskip and prune hold one lock (puller.lock), so they never overlap.
 # A release is deployed only when ALL of these pass, in this order:
-#   asset URLs under the release prefix and sizes within caps -> download -> signature by the pinned principal in
-#   the pinned namespace -> SHA256SUMS is exactly one line naming this tag's archive -> checksum -> archive listing
-#   (only plain files and directories, ./ names, no .., member and size caps) -> extraction -> smoke checks.
-# Then `current` (a relative symlink) is switched with one rename(2). Anything else leaves the live site untouched.
+#   asset URLs under the release prefix and sizes within caps -> disk space -> download -> signature by the pinned
+#   principal in the pinned namespace -> SHA256SUMS is exactly one line naming this tag's archive -> checksum ->
+#   archive inspector and name rules -> extraction -> smoke checks.
+# Then, in this order: the live release's lazy chunks are hard-linked into the new build (carry-forward: only files
+# its manifest lists under /static/, never over the new build's own files), a digest of the tree is recorded, the
+# release is made read-only, `current` (a relative symlink) is switched with one rename(2), and the web server is asked
+# for the index and the main bundle (post-swap check): on a mismatch the old build is switched back, the tag is
+# skipped and exit 12 follows. Last, the retention keeps `current`, the previous release, `keep-<tag>` markers and the
+# newest FRONTEND_KEEP releases that were not refused. Anything else leaves the live site untouched.
+# rollback only accepts a release this puller deployed (it is in the history), still a plain real directory owned by
+# the puller's user, without a link or special file, whose files still match the digest recorded at deploy time
+# (the pre-puller build frontend-00000000-0000-0000000 has none) and that passes the smoke checks again.
 #
 # Exit codes: 0 deployed, nothing to do, or ignored (draft, prerelease, skipped tag); 1 setup problem (unwritable
-# target, missing allowed-signers file) or crash; 2 usage, or run as root; 10 verification failed (alert, skip the
-# tag); 11 smoke failed (alert, skip); 13 another run holds the lock (quiet); 14 release incomplete (quiet);
-# 15 transient download, size or checksum failure (quiet); 17 the latest tag is older than `current` (alert once).
+# target, missing allowed-signers file) or crash; 2 usage, run as root, or a refused rollback/unskip/prune; 10
+# verification failed (alert, skip the tag); 11 smoke failed (alert, skip); 12 post-swap check failed, rolled back
+# (alert, skip); 13 another run holds the lock (quiet); 14 release incomplete (quiet); 15 transient download, size,
+# checksum or fetch failure (quiet; one alert a day once no fetch has worked for FRONTEND_STALE_HOURS); 16 not enough
+# free disk (alert once a day); 17 the latest tag is older than `current` (alert once). Systemd treats 10-17 as
+# handled; any other code, a signal or a timeout is a crash.
 #
-# Alerts are files in $FRONTEND_STATE_DIR/outbox/ (a root helper turns them into mail; 3.0-8a2). ALERT TEXT IS DATA
-# for that root helper, never code or header material: the helper must use a fixed subject chosen from the reason in
-# the file name, re-validate the first line (the tag) against the tag pattern, quote the body, and never copy any
-# detail into a mail header. The puller itself strips control characters from everything it logs or writes.
+# Alerts are files in $FRONTEND_STATE_DIR/outbox/ (frontend-puller-alert.sh, run as root, turns them into mail).
+# ALERT TEXT IS DATA for that root helper, never code or header material: the helper chooses a fixed subject from the
+# reason in the file name, re-validates the first line (the tag), quotes the body, and never copies any detail into a
+# mail header. The puller itself strips control characters from everything it logs or writes. Rate limits: one alert
+# per tag and reason (one a day when there is no tag), and at most 5 per reason per day, whatever tags are published.
 #
 # Environment (all read by systemd from a root-owned file in production):
 #   FRONTEND_RELEASES_DIR [/opt/shoonya/frontend-releases]   FRONTEND_STATE_DIR [/opt/shoonya/frontend-state]
 #   FRONTEND_ALLOWED_SIGNERS [/etc/shoonya/frontend-release.allowed_signers]
-#   FRONTEND_API_HOST: REQUIRED for a real pull (the bundle must name https://<host>); a dry run may omit it
+#   FRONTEND_API_HOST: REQUIRED for a real pull and for rollback (the bundle must name https://<host>)
+#   FRONTEND_APP_HOST: the web server's host name for the post-swap check (unset: the check is skipped with a log line)
 #   FRONTEND_MAX_FAILURES [6]: checksum mismatches of one tag before it is refused for good
+#   FRONTEND_KEEP [5], FRONTEND_MIN_FREE_MB [200], FRONTEND_STALE_HOURS [24]
 # Test hooks, honoured ONLY when FRONTEND_TEST_MODE=1 (otherwise ignored, so a stray variable cannot redirect a
-# production pull): FRONTEND_PULLER_API, FRONTEND_ASSET_URL_PREFIX, FRONTEND_CURL_PROTO (tests use =file),
-# FRONTEND_NOW (fixed UTC time YYYYMMDDHHMM), FRONTEND_TEST_PATH, FRONTEND_ALLOW_NO_API_HOST=1, FRONTEND_HTTP_CHECK=0
-# (switch the post-swap check off), FRONTEND_HTTP_CHECK_CMD (a program that prints the body served for the path given as
-# its argument, instead of the built-in curl), FRONTEND_HTTP_CHECK_CACERT, FRONTEND_CHECK_SLEEP.
+# production pull or switch a check off): FRONTEND_PULLER_API, FRONTEND_ASSET_URL_PREFIX, FRONTEND_CURL_PROTO (tests use
+# =file), FRONTEND_NOW (fixed UTC time YYYYMMDDHHMM), FRONTEND_TEST_PATH, FRONTEND_ALLOW_NO_API_HOST=1,
+# FRONTEND_HTTP_CHECK=0 (switch the post-swap check off), FRONTEND_HTTP_CHECK_CMD (a program that prints the body served
+# for the path given as its argument, instead of the built-in curl), FRONTEND_HTTP_CHECK_CACERT, FRONTEND_CHECK_SLEEP.
 #
 # Notes. The API fetch has no -L on purpose: a renamed repository answers with a redirect, which ends in exit 15
-# until someone fixes the URL (the 8a2 stale-fetch alert reports it). Releases are made read-only after the smoke
-# checks, so anything that deletes one (stale cleanup here, retention in 8a2) must `chmod -R u+w` it first.
+# until someone fixes the URL (the stale-fetch alert reports it). Releases are read-only once built, so whatever
+# deletes one (stale cleanup, retention) makes only its DIRECTORIES writable first: its files are shared with other
+# releases by hard links, and a chmod of a doomed release must not reopen a release that is kept.
 set -euo pipefail
 umask 077   # mut:umask
 # (state files, the lock, the outbox and the download directory are private; extraction uses 022 below)
@@ -105,7 +126,7 @@ case "$cmd" in
 esac
 if [ -n "$TARGET" ] && ! [[ $TARGET =~ $TAG_RE ]]; then echo "frontend-puller: '$TARGET' is not a release tag" >&2; exit 2; fi   # mut:target-tag
 [[ $MIN_FREE_MB =~ ^[0-9]{1,9}$ ]] || { echo "frontend-puller: FRONTEND_MIN_FREE_MB must be a number" >&2; exit 2; }   # mut:numbers-valid
-[[ $STALE_HOURS =~ ^[0-9]{1,6}$ ]] || { echo "frontend-puller: FRONTEND_STALE_HOURS must be a number" >&2; exit 2; }
+[[ $STALE_HOURS =~ ^[0-9]{1,6}$ ]] || { echo "frontend-puller: FRONTEND_STALE_HOURS must be a number" >&2; exit 2; }   # mut:numbers-valid-stale
 [[ $KEEP =~ ^[1-9][0-9]{0,3}$ ]] || { echo "frontend-puller: FRONTEND_KEEP must be a number from 1 to 9999" >&2; exit 2; }   # mut:keep-valid
 [[ $MAX_FAILURES =~ ^[0-9]+$ ]] || { echo "frontend-puller: FRONTEND_MAX_FAILURES must be a number" >&2; exit 2; }
 [[ $APP_HOST =~ ^([A-Za-z0-9][A-Za-z0-9.-]{0,252})?$ ]] || { echo "frontend-puller: FRONTEND_APP_HOST is not a host name" >&2; exit 2; }   # mut:app-host-valid
@@ -323,7 +344,7 @@ for v in values:
     cur, ok = root, True
     for c in parts[:-1]:   # no symlink on the way, every step a real directory
         cur = os.path.join(cur, c)
-        if os.path.islink(cur) or not os.path.isdir(cur): ok = False; break
+        if os.path.islink(cur) or not os.path.isdir(cur): ok = False; break  # mut:carry-chain
     path = os.path.join(root, *parts)
     if ok and not os.path.islink(path) and os.path.isfile(path): out.add('/'.join(parts))  # mut:carry-regular
 for rel in sorted(out): print(rel)
@@ -376,7 +397,7 @@ verify_release() {
   if [ -L "$dir" ] || [ ! -d "$dir" ]; then WHY="releases/$tag is not a directory"; return 1; fi   # mut:rb-dir
   if [ -n "$(find "$dir" ! -uid "$(id -u)" -print -quit)" ]; then WHY="an entry of releases/$tag belongs to another user"; return 1; fi   # mut:rb-owner
   grep -qxF -- "$tag" "$STATE/history" 2>/dev/null || { WHY="not a release this puller deployed (it is not in the history)"; return 1; }   # mut:rb-history
-  odd=$(find "$dir" \( -type l -o ! \( -type f -o -type d \) \) -print -quit)
+  odd=$(find "$dir" -mindepth 1 \( -type l -o ! \( -type f -o -type d \) \) -print -quit)
   [ -z "$odd" ] || { WHY="an entry is not a plain file or directory"; return 1; }   # mut:rb-links
   if [ -f "$STATE/digest-$tag" ]; then
     want=$(head -c 64 "$STATE/digest-$tag"); got=$(tree_digest "$dir")
@@ -468,6 +489,11 @@ http_get() {
   [ "$code" = 200 ]
 }
 
+# served_is <path> <file>: does the web server answer <path> with exactly the bytes of <file>?
+served_is() {
+  http_get "$1" "$DL/served" && [ "$(sha256sum < "$DL/served")" = "$(sha256sum < "$2")" ]   # mut:postswap-compare
+}
+
 # post_swap_check <tag>: does the web server now serve this release's index.html and main bundle, byte for byte?
 # Three tries a few seconds apart, because the web server may be restarting for a moment.
 post_swap_check() {
@@ -475,8 +501,7 @@ post_swap_check() {
   main=$(grep -aoE '/static/js/main\.[A-Za-z0-9._-]+\.js' "$dir/index.html" | head -n 1)
   [ -n "$main" ] || return 1
   for attempt in 1 2 3; do
-    if http_get / "$DL/served-index" && [ "$(sha256sum < "$DL/served-index")" = "$(sha256sum < "$dir/index.html")" ] \
-       && http_get "$main" "$DL/served-main" && [ "$(sha256sum < "$DL/served-main")" = "$(sha256sum < "$dir$main")" ]; then return 0; fi   # mut:postswap-compare
+    if served_is / "$dir/index.html" && served_is "$main" "$dir$main"; then return 0; fi   # mut:postswap-main
     [ "$attempt" = 3 ] || sleep "$CHECK_SLEEP"
   done
   return 1

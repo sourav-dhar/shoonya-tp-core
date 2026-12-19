@@ -761,6 +761,7 @@ hold_lock() {
   HOLDER=$!; sleep 1
 }
 drop_lock() { kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null; HOLDER=""; }
+as_fp() { setpriv --reuid=fpuller --regid=fpuller --clear-groups "$@"; }   # what a compromised puller could do itself
 skip_files() { find "$T/s" -maxdepth 1 -name 'skip-*' | sed "s|$T/s/skip-||" | sort | tr '\n' ' '; }
 history_text() { tr '\n' ' ' < "$T/s/history" 2>/dev/null; }
 
@@ -819,10 +820,10 @@ test_rollback_refuses_a_poisoned_or_unknown_target() {
   mv "$T/s/digest-$TB" "$T/s/digest-$TB.saved"; puller rollback "$TB"; refused "missing digest"; assert_contains "digest"
   mv "$T/s/digest-$TB.saved" "$T/s/digest-$TB"
   # 4. a symlink inside the release (at the top, where neither the digest nor the smoke checks look)
-  ln -s /etc/hostname "$rel/$TB/link"
-  puller rollback "$TB"; refused "symlink inside"; rm -f "$rel/$TB/link"
+  chmod u+w "$rel/$TB"; as_fp ln -s /etc/hostname "$rel/$TB/link"; chmod a-w "$rel/$TB"
+  puller rollback "$TB"; refused "symlink inside"; chmod u+w "$rel/$TB"; rm -f "$rel/$TB/link"; chmod a-w "$rel/$TB"
   # 5. the release directory replaced by a symlink to a copy elsewhere
-  mkdir "$T/elsewhere"; cp -a "$rel/$TB/." "$T/elsewhere/"; mv "$rel/$TB" "$T/orig-$TB"; ln -s "$T/elsewhere" "$rel/$TB"
+  mkdir "$T/elsewhere"; cp -a "$rel/$TB/." "$T/elsewhere/"; mv "$rel/$TB" "$T/orig-$TB"; as_fp ln -s "$T/elsewhere" "$rel/$TB"
   puller rollback "$TB"; refused "directory replaced by a symlink"; rm -f "$rel/$TB"; mv "$T/orig-$TB" "$rel/$TB"
   # 6. a directory owned by somebody else
   chown -R root "$rel/$TB"; puller rollback "$TB"; refused "foreign owner"; chown -R fpuller "$rel/$TB"
@@ -986,7 +987,8 @@ test_carry_forward_never_overwrites_the_new_build() {
 test_carry_forward_ignores_unsafe_manifest_paths() {
   deploy "$TA" || return
   local js=$T/r/releases
-  ln -s /etc/hostname "$js/$TA/static/js/lnk"; ln -s /etc "$js/$TA/static/evildir"
+  chmod u+w "$js/$TA/static" "$js/$TA/static/js"
+  as_fp ln -s /etc/hostname "$js/$TA/static/js/lnk"; as_fp ln -s /etc "$js/$TA/static/evildir"
   python3 -I - "$js/$TA/asset-manifest.json" <<'PY'
 import json, sys
 files = {
@@ -1058,11 +1060,11 @@ test_prune_ignores_foreign_names_and_symlinks() {
   deploy "$TA" || return; deploy "$TB" || return
   local old=frontend-20260101-0000-0000000
   mkdir "$T/outside"; : > "$T/outside/precious"; ln -s "$T/outside" "$T/r/releases/$old"
-  mkdir "$T/r/releases/notes"; : > "$T/r/releases/readme"; : > "$T/r/releases/frontend-20260102-0000-0000000"
-  chown -R fpuller "$T/outside" "$T/r/releases/notes" "$T/r/releases/readme" "$T/r/releases/frontend-20260102-0000-0000000"
+  mkdir "$T/r/releases/0notes"; : > "$T/r/releases/0readme"; : > "$T/r/releases/frontend-20260102-0000-0000000"
+  chown -R fpuller "$T/outside" "$T/r/releases/0notes" "$T/r/releases/0readme" "$T/r/releases/frontend-20260102-0000-0000000"
   PEXTRA=(FRONTEND_KEEP=1); puller prune; assert_rc 0
-  assert_exists "$T/outside/precious"; assert_exists "$T/r/releases/$old"; assert_exists "$T/r/releases/notes"
-  assert_exists "$T/r/releases/readme"; assert_exists "$T/r/releases/frontend-20260102-0000-0000000"
+  assert_exists "$T/outside/precious"; assert_exists "$T/r/releases/$old"; assert_exists "$T/r/releases/0notes"
+  assert_exists "$T/r/releases/0readme"; assert_exists "$T/r/releases/frontend-20260102-0000-0000000"
   assert_current "$TB"
 }
 
@@ -1183,12 +1185,13 @@ class H(http.server.BaseHTTPRequestHandler):
         mode = open(modefile).read().strip()
         with open(logfile, 'a') as f:
             f.write('%s|%s|%s\n' % (self.path, self.headers.get('Host'), self.headers.get('Cache-Control')))
-        if mode == 'redirect':
-            self.send_response(302); self.send_header('Location', 'https://other.example.invalid/'); self.end_headers(); return
+        path, _, query = self.path.partition('?')
+        if mode == 'redirect' and query != 'r=1':   # the redirect leads back to this very server, where the page is right
+            self.send_response(302); self.send_header('Location', 'https://app.example.invalid' + path + '?r=1'); self.end_headers(); return
         if mode == 'bad':
             body = b'<html>some other page</html>'
         else:
-            p = 'index.html' if self.path in ('/', '') else self.path.lstrip('/')
+            p = 'index.html' if path in ('/', '') else path.lstrip('/')
             try: body = open(os.path.join(root, p), 'rb').read()
             except OSError: self.send_response(404); self.end_headers(); return
         self.send_response(200); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)
@@ -1222,7 +1225,7 @@ test_post_swap_builtin_check_asks_only_the_local_web_server() {
   # another page is served: rolled back
   echo bad > "$T/mode"; release "$TC"; puller
   assert_rc 12 "a different page"; assert_current "$TB"
-  # a redirect is not followed
+  # a redirect is not followed (it would lead back to this server, with the right page)
   echo redirect > "$T/mode"; : > "$T/req.log"; release "$TD"; puller
   assert_rc 12 "a redirect"; assert_current "$TB"
   assert_eq "$(grep -c . "$T/req.log" | tr -d ' ')" 3 "requests: one per attempt, none after the redirect"
@@ -1236,6 +1239,7 @@ test_post_swap_builtin_check_rejects_an_untrusted_certificate() {
   prime || return
   start_tls || return
   post_env   # no FRONTEND_HTTP_CHECK_CACERT: the system trust store does not know the test certificate
+  printf 'insecure\n' > "$T/home/.curlrc"   # a curl config that would switch the verification off must not be read
   release "$TB"; puller
   assert_rc 12; assert_current "$TA"
   stop_tls

@@ -243,8 +243,15 @@ test_a_symlinked_outbox_is_refused() {
 
 test_fifos_and_directories_do_not_hang_or_send() {
   as_user mkfifo "$T/s/outbox/20261219T000000Z-crashed.msg"
-  # a FIFO that already holds data (a writer keeps it open) must not be read as if it were a file
-  as_user bash -c 'exec 3<>"$1"; printf "%s\n" "-" "fifo data" >&3; sleep 20' _ "$T/s/outbox/20261219T000000Z-crashed.msg" &
+  # a FIFO that already holds data and has no writer left (a reader kept it open) must not be read as if it were a file
+  as_user python3 -I -c '
+import os, sys, time
+r = os.open(sys.argv[1], os.O_RDONLY | os.O_NONBLOCK)
+w = os.open(sys.argv[1], os.O_WRONLY)
+os.write(w, b"-\nfifo data\n")
+os.close(w)
+time.sleep(20)
+' "$T/s/outbox/20261219T000000Z-crashed.msg" &
   local holder=$!
   sleep 1
   as_user mkdir "$T/s/outbox/20261219T000001Z-crashed.msg"
