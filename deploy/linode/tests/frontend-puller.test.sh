@@ -745,6 +745,220 @@ test_corpus_of_hostile_archives() {
   assert_eq "$(release_dirs)" "$TA " "directories under releases/"
 }
 
+# ---- 3.0-8a2: rollback, unskip, status, list ----------------------------------------------------------------
+
+TD=frontend-20261204-1000-ddddddd
+TE=frontend-20261205-1000-eeeeeee
+ZERO=frontend-00000000-0000-0000000   # the pre-puller build the server install migrates in (no recorded digest)
+
+# deploy <tag> [maker options]: make the release, run the puller, expect it to become current
+deploy() { local tag=$1; shift; release "$tag" "$@" || return 1; puller; assert_rc 0 "deploy $tag"; assert_current "$tag"; }
+HOLDER=""
+hold_lock() {
+  mkfifo "$T/hold"; chmod 666 "$T/hold"
+  setpriv --reuid=fpuller --regid=fpuller --clear-groups bash -c 'exec 9>"$1"; flock -n 9 || exit 1; read -r -t 30 _ <>"$2"' _ "$T/s/puller.lock" "$T/hold" &
+  HOLDER=$!; sleep 1
+}
+drop_lock() { kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null; HOLDER=""; }
+skip_files() { find "$T/s" -maxdepth 1 -name 'skip-*' | sed "s|$T/s/skip-||" | sort | tr '\n' ' '; }
+history_text() { tr '\n' ' ' < "$T/s/history" 2>/dev/null; }
+
+test_rollback_switches_to_previous_and_skips_bad_tag() {
+  prime || return
+  deploy "$TB" || return
+  puller rollback
+  assert_rc 0; assert_contains "rolled back to $TA"; assert_current "$TA"
+  assert_eq "$(snap)" "$BASE_SNAP" "served index.html is the old build again"
+  assert_eq "$(skip_files)" "$TB " "skip markers"
+  assert_eq "$(outbox_reasons)" "manual-rollback " "alerts"
+  assert_eq "$(history_text)" "$TA $TB $TA " "history"
+  puller; assert_rc 0 "a pull of the same latest"; assert_contains "skipping $TB"; assert_current "$TA"
+  assert_eq "$(snap)" "$BASE_SNAP" "served index.html after the next pull"
+}
+
+test_rollback_to_named_tag() {
+  prime || return
+  deploy "$TB" || return; deploy "$TC" || return
+  puller rollback "$TA"
+  assert_rc 0; assert_current "$TA"; assert_eq "$(skip_files)" "$TC " "only the tag that was live is skipped"
+  # a tag that is not under releases/, a malformed tag, and the live one are all refused without a change
+  puller rollback frontend-20260101-0000-0000000; assert_rc 2 "missing tag"; assert_current "$TA"
+  puller rollback '../../x'; assert_rc 2 "malformed tag"
+  puller rollback "$TA"; assert_rc 2 "already live"; assert_contains "already"
+  puller rollback "$TC"; assert_rc 2 "a skipped tag"; assert_contains "skipped"
+  assert_current "$TA"; assert_eq "$(skip_files)" "$TC " "skip markers after the refusals"
+  puller rollback "$TA" extra; assert_rc 2 "too many arguments"
+}
+
+test_rollback_without_a_previous_release_is_refused() {
+  prime || return
+  puller rollback; assert_rc 2; assert_contains "no earlier release"; assert_current "$TA"; assert_eq "$(skip_files)" "" "skip markers"
+  rm -f "$T/r/current"; puller rollback; assert_rc 2 "no current at all"
+}
+
+test_default_rollback_walks_past_missing_and_skipped_releases() {
+  prime || return
+  deploy "$TB" || return; deploy "$TC" || return
+  chmod -R u+w "$T/r/releases/$TB"; rm -rf "${T:?}/r/releases/$TB"       # pruned by hand
+  puller rollback; assert_rc 0; assert_current "$TA"
+  assert_eq "$(skip_files)" "$TC " "skip markers"
+}
+
+test_rollback_refuses_a_poisoned_or_unknown_target() {
+  prime || return
+  deploy "$TB" || return; deploy "$TC" || return
+  local rel=$T/r/releases
+  refused() { assert_rc 2 "$1"; assert_current "$TC"; assert_eq "$(skip_files)" "" "skip markers after: $1"; assert_eq "$(outbox_count)" 0 "alerts after: $1"; }
+  # 1. a directory nobody deployed (planted)
+  cp -a "$rel/$TB" "$rel/$TD"; puller rollback "$TD"; refused "planted directory"; assert_contains "not a release this puller deployed"
+  # 2. a file changed after the deploy
+  chmod u+w "$rel/$TA/static/js" "$rel/$TA/static/js/lazy1.chunk.js"; printf 'x' >> "$rel/$TA/static/js/lazy1.chunk.js"
+  puller rollback "$TA"; refused "modified file"; assert_contains "changed since"
+  # 3. a recorded digest that is missing (only the pre-puller build may lack one)
+  mv "$T/s/digest-$TB" "$T/s/digest-$TB.saved"; puller rollback "$TB"; refused "missing digest"; assert_contains "digest"
+  mv "$T/s/digest-$TB.saved" "$T/s/digest-$TB"
+  # 4. a symlink inside the release
+  chmod u+w "$rel/$TB/static/js"; ln -s /etc/hostname "$rel/$TB/static/js/l"
+  puller rollback "$TB"; refused "symlink inside"; rm -f "$rel/$TB/static/js/l"; chmod a-w "$rel/$TB/static/js"
+  # 5. the release directory replaced by a symlink to a copy elsewhere
+  mkdir "$T/elsewhere"; cp -a "$rel/$TB/." "$T/elsewhere/"; mv "$rel/$TB" "$T/orig-$TB"; ln -s "$T/elsewhere" "$rel/$TB"
+  puller rollback "$TB"; refused "directory replaced by a symlink"; rm -f "$rel/$TB"; mv "$T/orig-$TB" "$rel/$TB"
+  # 6. a directory owned by somebody else
+  chown -R root "$rel/$TB"; puller rollback "$TB"; refused "foreign owner"; chown -R fpuller "$rel/$TB"
+  # the untouched previous release is still accepted afterwards
+  puller rollback; assert_rc 0 "the intact previous release"; assert_current "$TB"
+}
+
+test_rollback_checks_the_api_host_again() {
+  prime || return
+  deploy "$TB" || return
+  PEXTRA=(FRONTEND_API_HOST=other.invalid); puller rollback "$TA"
+  assert_rc 2; assert_contains "API origin"; assert_current "$TB"; assert_eq "$(skip_files)" "" "skip markers"
+  PEXTRA=(FRONTEND_API_HOST=); puller rollback "$TA"; assert_rc 1 "the host is required"; assert_current "$TB"
+}
+
+test_rollback_accepts_the_pre_puller_build_without_a_digest() {
+  prime || return
+  cp -a "$T/r/releases/$TA" "$T/r/releases/$ZERO"; chown -R fpuller "$T/r/releases/$ZERO"
+  printf '%s\n%s\n' "$ZERO" "$TA" > "$T/s/history"; chown fpuller "$T/s/history"
+  deploy "$TB" || return
+  puller rollback "$ZERO"; assert_rc 0; assert_current "$ZERO"
+  # its smoke checks still apply: an unlisted file under static/ and no carried-forward record is refused
+  puller unskip "$TB"; deploy "$TC" || return
+  chmod u+w "$T/r/releases/$ZERO/static/js"; printf 'x' > "$T/r/releases/$ZERO/static/js/extra.js"
+  puller rollback "$ZERO"; assert_rc 2; assert_contains "not in asset-manifest"; assert_current "$TC"
+}
+
+test_rollback_target_with_carried_chunks_passes_its_smoke_checks() {
+  prime || return
+  deploy "$TB" --chunk-prefix b || return; deploy "$TC" --chunk-prefix c || return
+  assert_exists "$T/r/releases/$TB/static/js/lazy1.chunk.js"
+  puller rollback "$TB"; assert_rc 0; assert_current "$TB"
+}
+
+test_unskip_redeploys_next_run() {
+  prime || return
+  deploy "$TB" || return
+  puller rollback; assert_rc 0
+  puller; assert_rc 0; assert_current "$TA"
+  printf '2\n' > "$T/s/failures-$TB"; printf '1\n' > "$T/s/checksum-failures-$TB"; : > "$T/s/alerted-$TB-verify-failed"
+  chown fpuller "$T/s"/failures-* "$T/s"/checksum-failures-* "$T/s"/alerted-*
+  puller unskip "$TB"; assert_rc 0; assert_contains "unskipped $TB"
+  assert_absent "$T/s/skip-$TB"; assert_absent "$T/s/failures-$TB"; assert_absent "$T/s/checksum-failures-$TB"; assert_absent "$T/s/alerted-$TB-verify-failed"
+  puller; assert_rc 0 "the next run"; assert_contains "deployed $TB"; assert_current "$TB"
+}
+
+test_unskip_refuses_bad_input() {
+  prime || return
+  puller unskip "$TB"; assert_rc 2 "no skip marker"
+  puller unskip '../x'; assert_rc 2 "malformed tag"
+  puller unskip; assert_rc 2 "no tag"
+  puller unskip "$TB" "$TC"; assert_rc 2 "two tags"
+  : > "$T/s/skip-$TB"; chown fpuller "$T/s/skip-$TB"
+  puller unskip "$(printf '%s\n%s' "$TB" "$TC")"; assert_rc 2 "tag with a newline"; assert_exists "$T/s/skip-$TB"
+}
+
+test_rollback_and_unskip_exit_13_while_the_lock_is_held() {
+  prime || return
+  deploy "$TB" || return
+  : > "$T/s/skip-$TC"; chown fpuller "$T/s/skip-$TC"
+  hold_lock
+  puller rollback; assert_rc 13 "rollback"; assert_current "$TB"
+  puller unskip "$TC"; assert_rc 13 "unskip"; assert_exists "$T/s/skip-$TC"
+  puller prune; assert_rc 13 "prune"
+  drop_lock
+  puller rollback; assert_rc 0 "after the lock is released"; assert_current "$TA"
+}
+
+test_newer_release_after_rollback_deploys() {
+  prime || return
+  deploy "$TB" || return
+  puller rollback; assert_rc 0; assert_current "$TA"
+  deploy "$TC" || return
+  assert_eq "$(skip_files)" "$TB " "the old skip marker stays"
+  assert_eq "$(history_text)" "$TA $TB $TA $TC " "history"
+}
+
+test_a_skipped_release_never_blocks_a_later_one() {
+  # skip is per tag: a refused release does not stop the next valid release from deploying
+  prime || return
+  release "$TB" --key "$KEYS/k2"; puller; assert_rc 10; assert_current "$TA"
+  deploy "$TC" || return
+  assert_eq "$(skip_files)" "$TB " "skip markers"
+}
+
+test_status_and_list_are_read_only() {
+  prime || return
+  deploy "$TB" || return
+  puller rollback; assert_rc 0
+  chown -R fpuller "$T/s"
+  local before after; before=$(find "$T/s" "$T/r" -printf '%p %T@ %s %m\n' | sort)
+  hold_lock   # neither command takes the lock
+  puller status
+  assert_rc 0; assert_contains "current: $TA"; assert_contains "last-success:"; assert_contains "skips: $TB"
+  assert_contains "unsent alerts: 1"; assert_contains "api host check: on"; assert_contains "post-swap check: off"
+  case "$OUT" in *example.invalid*|*"$T"*) fail "status prints a host name or a path: $OUT" ;; esac
+  puller list
+  assert_rc 0; assert_contains "* $TA"; assert_contains "  $TB [skipped]"
+  drop_lock
+  after=$(find "$T/s" "$T/r" -printf '%p %T@ %s %m\n' | sort)
+  [ "$before" = "$after" ] || fail "status or list changed a file: $(diff <(printf '%s' "$before") <(printf '%s' "$after") | head -n 4 | tr '\n' '|')"
+}
+
+test_status_without_state_creates_nothing() {
+  PEXTRA=(FRONTEND_STATE_DIR="$T/nostate" FRONTEND_RELEASES_DIR="$T/noreleases")
+  puller status; assert_rc 0; assert_contains "current: none"; assert_contains "last-success: never"
+  puller list; assert_rc 0
+  assert_absent "$T/nostate"; assert_absent "$T/noreleases"
+}
+
+test_status_ignores_hostile_marker_names() {
+  prime || return
+  : > "$T/s/skip-$TB"; : > "$T/s/skip-evil\$(touch pwned)name"; : > "$T/s/skip-$(printf 'esc\033[31mx')"
+  chown -R fpuller "$T/s"
+  puller status; assert_rc 0; assert_contains "skips: $TB"; assert_contains "ignored markers: 2"
+  case "$OUT" in *$'\033'*|*pwned*) fail "status echoed a hostile marker name" ;; esac
+  assert_absent "$T/s/pwned"
+}
+
+test_every_command_refuses_root() {
+  local c
+  for c in pull status list rollback unskip prune crash-alert bogus; do
+    OUT=$(env -i PATH="$PATH" HOME="$T/home" FRONTEND_RELEASES_DIR="$T/r" FRONTEND_STATE_DIR="$T/s2" FRONTEND_API_HOST=api.example.invalid \
+        bash "$PULLER_SCRIPT" "$c" 2>&1); RC=$?
+    assert_rc 2 "$c as root"
+  done
+  assert_absent "$T/s2"
+}
+
+test_unknown_command_and_extra_arguments_are_usage_errors() {
+  puller bogus; assert_rc 2
+  puller status extra; assert_rc 2 "status with an argument"
+  puller list extra; assert_rc 2 "list with an argument"
+  puller crash-alert extra; assert_rc 2 "crash-alert with an argument"
+  puller pull --bogus; assert_rc 2 "pull with an unknown flag"
+}
+
 # ---- runner -----------------------------------------------------------------------------------------------
 
 ALL_CASES=$(declare -F | sed -n 's/^declare -f \(test_.*\)$/\1/p')
