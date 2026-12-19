@@ -45,10 +45,10 @@ SH
   chmod 755 "$T/send.sh"
 }
 
-# helper [args]: run the helper as root against the case's outbox with the fake mail program; sets OUT and RC
+# helper: run the helper as root against the case's outbox with the fake mail program; sets OUT and RC
 helper() {
   OUT=$(env -i PATH="$PATH" SENT_LOG="$SENT" FAKE_SEND_RC="${FAKE_SEND_RC:-0}" MUTATE="${MUTATE:-}" SLOW="${SLOW:-}" \
-      timeout 60 bash "$ALERT_SCRIPT" --outbox "$T/s/outbox" --user fpuller --send "$T/send.sh" "$@" 2>&1)
+      timeout 60 bash "$ALERT_SCRIPT" --outbox "$T/s/outbox" --user fpuller --send "$T/send.sh" 2>&1)
   RC=$?
 }
 
@@ -113,7 +113,7 @@ test_unknown_names_are_ignored() {
   as_user python3 -I -c 'import sys; open(sys.argv[1], "wb").write(b"-\nx\n")' "$T/s/outbox/$(printf 'evil\n%s' "$N1")"
   helper
   assert_rc 0; assert_eq "$(sent_count)" 0 "mails"
-  assert_eq "$(find "$T/s/outbox" -mindepth 1 | wc -l | tr -d ' ')" 8 "files left in place"
+  assert_eq "$(find "$T/s/outbox" -mindepth 1 -printf x | wc -c | tr -d ' ')" 8 "files left in place"
   case "$OUT" in *ignored*) ;; *) fail "no note about the ignored entries: $OUT" ;; esac
 }
 
@@ -146,7 +146,7 @@ test_hostile_fields_cannot_inject_headers_or_commands() {
   local bad
   bad=$(sed -n 's/^B|//p' "$SENT" | grep -vE '^(> .*|Shoonya frontend puller alert|Reason: [a-z-]+|Release: (none|frontend-[0-9]{8}-[0-9]{4}-[0-9a-f]{7}|\(not valid in the file\))|Queued: [0-9]{8}T[0-9]{6}Z|Details from the puller \(quoted, untrusted\):|\(truncated at 4096 bytes\)|\(no details\))$' | head -n 3)
   [ -z "$bad" ] || fail "an unquoted line in a body: $bad"
-  if sed -n 's/^B|//p' "$SENT" | LC_ALL=C grep -q '^[A-Za-z-]*: .*evil@'; then fail "a header-looking line reached the body unquoted"; fi
+  if [ -n "$(sed -n 's/^B|//p' "$SENT" | LC_ALL=C grep '^[A-Za-z-]*: .*evil@')" ]; then fail "a header-looking line reached the body unquoted"; fi
   assert_eq "$(sed -n 's/^B|//p' "$SENT" | LC_ALL=C grep -c '[^ -~]')" 0 "lines with a byte outside printable ASCII"
   [ "$(sed -n 's/^B|//p' "$SENT" | awk '{ if (length($0) > m) m = length($0) } END { print m + 0 }')" -le 210 ] || fail "a body line is longer than 210 characters"
   # a tag line that is not a tag is not echoed as the release
@@ -179,7 +179,7 @@ test_parking_does_not_follow_a_symlinked_failed_directory() {
 
 test_at_most_ten_per_run() {
   local i
-  for i in $(seq 10 21); do put "202612190000${i}Z-crashed.msg" "b'-\\nx\\n'"; done
+  for i in $(seq 10 21); do put "20261219T0000${i}Z-crashed.msg" "b'-\\nx\\n'"; done
   helper
   assert_rc 0; assert_eq "$(sent_count)" 10 "mails in one run"
   assert_eq "$(find "$T/s/outbox" -name '*.msg' | wc -l | tr -d ' ')" 2 "files left for the next run"
