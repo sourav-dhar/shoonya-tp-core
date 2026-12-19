@@ -1,0 +1,774 @@
+#!/usr/bin/env bash
+# Tests of deploy/linode/frontend-puller.sh. Runs inside Ubuntu 24.04 as root:
+#   deploy/linode/tests/run-in-ubuntu.sh deploy/linode/tests/frontend-puller.test.sh
+# Every call of the puller drops to the unprivileged user `fpuller` with setpriv (the puller refuses to run as
+# root; one case checks exactly that). Releases are fake, signed with throwaway keys made in a temp dir, and
+# served from file:// URLs in the GitHub API shape. Prints PASS <n>/<total>, or FAIL lines, and exits non-zero on
+# any failure. CASE=<name>[,<name>] runs only those cases; PULLER_SCRIPT=<path> tests another copy of the script
+# (mutation-proof.sh uses that).
+set -uo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+PULLER_SCRIPT=${PULLER_SCRIPT:-$HERE/../frontend-puller.sh}
+MAKER=$HERE/make-fake-release.sh
+
+for tool in setpriv flock ssh-keygen curl python3 tar; do
+  command -v "$tool" >/dev/null || { echo "FAIL missing tool in the test image: $tool" >&2; exit 1; }
+done
+id fpuller >/dev/null 2>&1 || { echo "FAIL the test user fpuller does not exist (use run-in-ubuntu.sh)" >&2; exit 1; }
+[ "$(id -u)" -eq 0 ] || { echo "FAIL the harness runs as root and drops to fpuller itself" >&2; exit 1; }
+
+# throwaway keys: k1 is trusted, k2 is not. They live in a temp dir and never leave it.
+KEYS=$(mktemp -d)
+ALL_TMP=("$KEYS")
+trap 'rm -rf "${ALL_TMP[@]}"' EXIT
+ssh-keygen -q -t ed25519 -N "" -f "$KEYS/k1" -C test </dev/null
+ssh-keygen -q -t ed25519 -N "" -f "$KEYS/k2" -C test </dev/null
+ALLOWED_LINE="frontend-release namespaces=\"shoonya-frontend-release\" $(cut -d' ' -f1,2 "$KEYS/k1.pub")"
+
+TA=frontend-20261201-1000-aaaaaaa   # the first, older release
+TB=frontend-20261202-1000-bbbbbbb   # the one a case tries to deploy next
+TC=frontend-20261203-1000-ccccccc
+
+T=""; OUT=""; RC=0; BASE_SNAP=""; CASE_FAILS=0; FAILED_NAMES=()
+declare -a PEXTRA=()
+
+fail() { echo "  - $*"; CASE_FAILS=$((CASE_FAILS + 1)); }
+assert_eq() { [ "$1" = "$2" ] || fail "$3: expected '$2', got '$1'"; }
+assert_rc() { [ "$RC" = "$1" ] || fail "${2:-exit code}: expected $1, got $RC; output: $(printf '%s' "$OUT" | tail -n 5 | tr '\n' '|')"; }
+assert_contains() { case "$OUT" in *"$1"*) ;; *) fail "output lacks '$1': $(printf '%s' "$OUT" | tail -n 5 | tr '\n' '|')" ;; esac; }
+assert_exists() { [ -e "$1" ] || [ -L "$1" ] || fail "missing: ${1#"$T"/}"; }
+assert_absent() { { [ ! -e "$1" ] && [ ! -L "$1" ]; } || fail "should not exist: ${1#"$T"/}"; }
+
+new_case() {
+  T=$(mktemp -d); ALL_TMP+=("$T")
+  mkdir -p "$T/r/releases" "$T/s" "$T/rel" "$T/home"
+  printf '%s\n' "$ALLOWED_LINE" > "$T/allowed"
+  chown -R fpuller "$T/r" "$T/s" "$T/home"
+  chmod 755 "$T"; chmod 644 "$T/allowed"
+  PEXTRA=(); BASE_SNAP=""
+}
+
+# release <tag> [maker options]: write a fake release signed by k1 (a later --key wins)
+release() { local tag=$1; shift; "$MAKER" "$T/rel" "$tag" --key "$KEYS/k1" "$@" >"$T/maker.log" 2>&1 || { fail "maker failed: $(tail -n 3 "$T/maker.log")"; return 1; }; }
+
+# puller [args]: run the script as fpuller with the test environment; sets OUT and RC
+puller() {
+  OUT=$(env -i PATH="$PATH" HOME="$T/home" LANG=C \
+      FRONTEND_RELEASES_DIR="$T/r" FRONTEND_STATE_DIR="$T/s" \
+      FRONTEND_PULLER_API="file://$T/rel/latest.json" FRONTEND_ASSET_URL_PREFIX="file://$T/rel/download/" \
+      FRONTEND_CURL_PROTO="=file" FRONTEND_ALLOWED_SIGNERS="$T/allowed" \
+      FRONTEND_API_HOST=api.example.invalid FRONTEND_HTTP_CHECK=0 FRONTEND_TEST_MODE=1 FRONTEND_ARCHIVE_INSPECTOR="$HERE/../frontend-archive.py" "${PEXTRA[@]}" \
+      setpriv --reuid=fpuller --regid=fpuller --clear-groups bash "$PULLER_SCRIPT" "$@" 2>&1)
+  RC=$?
+}
+
+current_tag() { local l; l=$(readlink "$T/r/current" 2>/dev/null) || { echo none; return; }; echo "${l#releases/}"; }
+assert_current() { assert_eq "$(current_tag)" "$1" "current points at"; }
+snap() { sha256sum "$T/r/current/index.html" 2>/dev/null | cut -d' ' -f1 || true; }
+outbox_count() { find "$T/s/outbox" -maxdepth 1 -name '*.msg' 2>/dev/null | wc -l | tr -d ' '; }
+# the text of every alert file (the details a person would read)
+outbox_text() { cat "$T"/s/outbox/*.msg 2>/dev/null || true; }
+assert_alert_mentions() { case "$(outbox_text)" in *"$1"*) ;; *) fail "no alert mentions '$1': $(outbox_text | tr '\n' '|')" ;; esac; }
+outbox_reasons() { find "$T/s/outbox" -maxdepth 1 -name '*.msg' 2>/dev/null | sed 's/.*Z-//; s/\.msg$//' | sort | tr '\n' ' '; }
+release_dirs() { find "$T/r/releases" -mindepth 1 -maxdepth 1 | sed "s|$T/r/releases/||" | sort | tr '\n' ' '; }
+
+# deploy $TA once, so that a failing case has a live release that must stay untouched
+prime() {
+  release "$TA" || return 1
+  puller; assert_rc 0 "priming deploy"
+  assert_current "$TA"
+  BASE_SNAP=$(snap)
+  [ -n "$BASE_SNAP" ] || fail "priming left no index.html"
+}
+# after a refused release: the live site is byte-identical and no partial directory exists
+assert_untouched() {
+  assert_current "$TA"
+  assert_eq "$(snap)" "$BASE_SNAP" "served index.html"
+  assert_eq "$(release_dirs)" "$TA " "directories under releases/"
+  assert_eq "$(find "$T/s" -maxdepth 1 -name 'incoming.*' | wc -l | tr -d ' ')" 0 "download directories left"
+}
+
+# ---- the cases --------------------------------------------------------------------------------------------
+
+test_first_deploy_switches_current() {
+  release "$TA"; puller
+  assert_rc 0; assert_current "$TA"
+  assert_eq "$(cat "$T/s/history" 2>/dev/null)" "$TA" "history"
+  assert_eq "$(stat -c %a "$T/r/releases/$TA/index.html")" 444 "file mode (read-only after deploy)"
+  assert_eq "$(stat -c %a "$T/r/releases/$TA/static")" 555 "directory mode (read-only after deploy)"
+  assert_eq "$(find "$T/r/releases/$TA" -perm /222 | wc -l | tr -d ' ')" 0 "writable entries in the release"
+  assert_eq "$(readlink "$T/r/current")" "releases/$TA" "relative symlink target"
+  assert_eq "$(find "$T/s" -maxdepth 1 -name 'incoming.*' | wc -l | tr -d ' ')" 0 "download directories left"
+  assert_eq "$(release_dirs)" "$TA " "directories under releases/"
+  assert_eq "$(stat -c %U "$T/r/releases/$TA/index.html")" fpuller "owner (no-same-owner)"
+}
+
+test_second_run_is_noop() {
+  release "$TA"; puller; assert_rc 0
+  local before; before=$(release_dirs)
+  puller; assert_rc 0; assert_contains "up to date"
+  assert_eq "$(release_dirs)" "$before" "directories under releases/"
+  assert_eq "$(wc -l < "$T/s/history" | tr -d ' ')" 1 "history lines"
+}
+
+test_bad_signature_never_swaps() {
+  prime || return
+  release "$TB" --key "$KEYS/k2"; puller
+  assert_rc 10; assert_untouched
+  assert_exists "$T/s/skip-$TB"
+  assert_eq "$(outbox_reasons)" "verify-failed " "alerts"
+  puller; assert_rc 0 "a skipped tag is quiet"; assert_eq "$(outbox_count)" 1 "alerts after the second run"
+}
+
+test_signature_in_other_namespace_is_rejected() {
+  prime || return
+  release "$TB" --namespace other; puller
+  assert_rc 10; assert_untouched
+}
+
+test_edited_sums_after_signing_is_rejected() {
+  prime || return
+  release "$TB" --edit-sums; puller
+  assert_rc 10; assert_untouched
+  assert_eq "$(outbox_reasons)" "verify-failed " "alerts"
+}
+
+test_corrupt_signature_file_is_rejected() {
+  prime || return
+  release "$TB" --corrupt-sig; puller
+  assert_rc 10; assert_untouched
+}
+
+test_bad_checksum_retries_then_skips_and_alerts_once() {
+  prime || return
+  PEXTRA=(FRONTEND_MAX_FAILURES=2)
+  release "$TB" --tamper
+  puller; assert_rc 15 "first run"; assert_eq "$(outbox_count)" 0 "alerts after a first checksum failure"
+  puller; assert_rc 10 "second run"; assert_eq "$(outbox_count)" 1 "alerts after the limit"
+  puller; assert_rc 0 "third run (skipped)"; assert_eq "$(outbox_count)" 1 "alerts after the third run"
+  assert_untouched
+}
+
+test_truncated_download_retries_quietly() {
+  prime || return
+  release "$TB" --truncate; puller
+  assert_rc 15; assert_eq "$(outbox_count)" 0 "alerts"; assert_absent "$T/s/skip-$TB"; assert_untouched
+  release "$TB"; puller
+  assert_rc 0 "after the full asset appears"; assert_current "$TB"
+}
+
+test_sums_naming_another_tag_is_rejected() {
+  prime || return
+  release "$TB" --sums-tag "$TA"; puller
+  assert_rc 10; assert_untouched
+}
+
+test_sums_with_two_lines_is_rejected() {
+  prime || return
+  release "$TB" --extra-sums-line; puller
+  assert_rc 10; assert_untouched
+}
+
+test_asset_url_outside_prefix_is_rejected() {
+  prime || return
+  release "$TB" --url-prefix file:///elsewhere/
+  chmod 000 "$T/rel/download"   # a download attempt would fail with 15, not 10
+  puller
+  assert_rc 10; assert_untouched
+}
+
+test_oversize_declared_archive_is_rejected_before_download() {
+  prime || return
+  release "$TB" --json-size-archive 300000000
+  chmod 000 "$T/rel/download"
+  puller
+  assert_rc 10; assert_untouched
+}
+
+test_oversize_declared_signature_is_rejected() {
+  prime || return
+  release "$TB"
+  python3 -I - "$T/rel/latest.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+j = json.load(open(p))
+for a in j["assets"]:
+    if a["name"] == "SHA256SUMS.sig": a["size"] = 70000
+json.dump(j, open(p, "w"))
+PY
+  chmod 000 "$T/rel/download"
+  puller
+  assert_rc 10; assert_untouched
+}
+
+test_size_different_from_json_is_not_deployed() {
+  prime || return
+  release "$TB" --json-size-archive 12345
+  puller
+  assert_rc 15; assert_untouched; assert_eq "$(outbox_count)" 0 "alerts"
+}
+
+test_path_traversal_archive_is_rejected() {
+  prime || return
+  release "$TB" --traversal; puller
+  assert_rc 10; assert_untouched; assert_alert_mentions "archive refused"
+  assert_absent "$T/r/evil.txt"; assert_absent "$T/evil.txt"
+  release "$TC" --evil traversal-inner; puller
+  assert_rc 10 "traversal in the middle of a name"; assert_alert_mentions "not clean"; assert_absent "$T/r/evil.txt"; assert_absent "$T/evil.txt"
+}
+
+test_absolute_member_is_rejected() {
+  prime || return
+  release "$TB" --evil absolute; puller
+  assert_rc 10; assert_untouched; assert_absent /tmp/evil-absolute.txt
+}
+
+test_member_without_dot_slash_prefix_is_rejected() {
+  prime || return
+  release "$TB" --evil noprefix; puller
+  assert_rc 10; assert_untouched
+}
+
+test_member_with_newline_in_name_is_rejected() {
+  prime || return
+  release "$TB" --evil newline; puller
+  assert_rc 10; assert_untouched
+}
+
+test_symlink_member_is_rejected() {
+  prime || return
+  release "$TB" --symlink-member; puller
+  assert_rc 10; assert_untouched
+}
+
+test_hardlink_member_is_rejected() {
+  prime || return
+  release "$TB" --evil hardlink; puller
+  assert_rc 10; assert_untouched
+}
+
+test_device_and_fifo_members_are_rejected() {
+  prime || return
+  release "$TB" --evil device; puller; assert_rc 10 "device"; assert_untouched
+  release "$TC" --evil fifo; puller; assert_rc 10 "fifo"; assert_untouched
+}
+
+test_oversize_unpacked_archive_is_rejected() {
+  prime || return
+  release "$TB" --big-unpacked 201; puller
+  assert_rc 10; assert_untouched
+}
+
+test_too_many_members_are_rejected() {
+  prime || return
+  release "$TB" --many 5001; puller
+  assert_rc 10; assert_untouched
+}
+
+test_smoke_failure_never_swaps() {
+  prime || return
+  release "$TB" --no-marker; puller
+  assert_rc 11; assert_untouched
+  assert_exists "$T/s/skip-$TB"; assert_eq "$(outbox_reasons)" "smoke-failed " "alerts"
+}
+
+test_smoke_checks_index_size() {
+  prime || return
+  release "$TB" --small-index; puller
+  assert_rc 11; assert_untouched
+}
+
+test_smoke_checks_main_bundle_exists() {
+  prime || return
+  PEXTRA=(FRONTEND_API_HOST= FRONTEND_ALLOW_NO_API_HOST=1)
+  release "$TB" --no-main-file --api-host ""; puller
+  assert_rc 11; assert_untouched; assert_alert_mentions "main bundle"
+}
+
+test_smoke_checks_build_size() {
+  prime || return
+  release "$TB" --main-bytes 2000; puller
+  assert_rc 11; assert_untouched; assert_alert_mentions "1-200 MB"
+}
+
+test_smoke_checks_title() {
+  prime || return
+  release "$TB" --no-title; puller
+  assert_rc 11; assert_untouched
+}
+
+test_smoke_checks_manifest_files_exist() {
+  prime || return
+  release "$TB"
+  # a manifest that lists a file the archive does not hold: rebuild the release with one chunk removed from disk
+  mkdir "$T/x" && tar -xzf "$T/rel/download/$TB/$TB.tar.gz" -C "$T/x" && rm "$T/x/static/js/lazy1.chunk.js"
+  tar --sort=name --owner=0 --group=0 --numeric-owner -C "$T/x" -cf - . | gzip -n -9 > "$T/rel/download/$TB/$TB.tar.gz"
+  ( cd "$T/rel/download/$TB" && sha256sum "$TB.tar.gz" > SHA256SUMS && rm -f SHA256SUMS.sig \
+      && ssh-keygen -Y sign -q -f "$KEYS/k1" -n shoonya-frontend-release SHA256SUMS </dev/null )
+  python3 -I - "$T/rel/latest.json" "$T/rel/download/$TB" <<'PY'
+import json, os, sys
+p, d = sys.argv[1:3]
+j = json.load(open(p))
+for a in j["assets"]:
+    a["size"] = os.path.getsize(os.path.join(d, a["name"]))
+json.dump(j, open(p, "w"))
+PY
+  chmod -R a+rX "$T/rel"
+  puller
+  assert_rc 11; assert_untouched
+}
+
+test_smoke_checks_api_host() {
+  prime || return
+  release "$TB" --api-host other.invalid; puller
+  assert_rc 11; assert_untouched
+}
+
+test_prerelease_and_draft_are_ignored() {
+  release "$TA" --prerelease
+  chmod 000 "$T/rel/download"   # any download attempt would end in 15
+  puller; assert_rc 0; puller; assert_rc 0
+  assert_current none; assert_eq "$(release_dirs)" "" "directories under releases/"; assert_eq "$(outbox_count)" 0 "alerts"
+  chmod 755 "$T/rel/download"
+  release "$TA" --draft; chmod 000 "$T/rel/download"
+  puller; assert_rc 0; assert_current none
+}
+
+test_release_with_missing_assets_waits_quietly() {
+  prime || return
+  release "$TB" --missing-sig; puller
+  assert_rc 14; assert_eq "$(outbox_count)" 0 "alerts"; assert_untouched
+  release "$TB"; puller
+  assert_rc 0; assert_current "$TB"
+}
+
+test_lock_held_exits_quietly() {
+  prime || return
+  release "$TB"
+  # the holder is one bash process (no child keeps the lock after it is killed): flock on fd 9, then wait on a fifo
+  mkfifo "$T/hold"; chmod 666 "$T/hold"
+  setpriv --reuid=fpuller --regid=fpuller --clear-groups bash -c 'exec 9>"$1"; flock -n 9 || exit 1; read -r -t 30 _ <>"$2"' _ "$T/s/puller.lock" "$T/hold" &
+  local holder=$!
+  sleep 1
+  puller; assert_rc 13; assert_eq "$(outbox_count)" 0 "alerts"; assert_untouched
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+  puller; assert_rc 0 "after the lock is released"; assert_current "$TB"
+}
+
+test_refuses_to_run_as_root() {
+  release "$TA"
+  OUT=$(env -i PATH="$PATH" HOME="$T/home" FRONTEND_RELEASES_DIR="$T/r" FRONTEND_STATE_DIR="$T/s2" \
+      FRONTEND_PULLER_API="file://$T/rel/latest.json" FRONTEND_ASSET_URL_PREFIX="file://$T/rel/download/" \
+      FRONTEND_CURL_PROTO="=file" FRONTEND_ALLOWED_SIGNERS="$T/allowed" bash "$PULLER_SCRIPT" 2>&1); RC=$?
+  assert_rc 2; assert_absent "$T/s2"; assert_eq "$(find "$T/r" -mindepth 1 | wc -l | tr -d ' ')" 1 "entries written (only releases/)"
+  assert_current none
+}
+
+test_dry_run_changes_nothing() {
+  prime || return
+  release "$TB"
+  local hist; hist=$(cat "$T/s/history")
+  puller pull --dry-run
+  assert_rc 0; assert_contains "would deploy $TB"; assert_untouched
+  assert_eq "$(cat "$T/s/history")" "$hist" "history"
+  assert_eq "$(find "$T/s" -maxdepth 1 -name 'skip-*' | wc -l | tr -d ' ')" 0 "skip files"
+}
+
+test_dry_run_of_a_bad_release_writes_no_alert_or_skip() {
+  prime || return
+  release "$TB" --key "$KEYS/k2"
+  puller pull --dry-run
+  assert_rc 10; assert_untouched; assert_eq "$(outbox_count)" 0 "alerts"; assert_absent "$T/s/skip-$TB"
+}
+
+test_incoming_is_cleaned_on_failure() {
+  prime || return
+  # leftovers of a killed run
+  mkdir -p "$T/r/releases/.incoming-old" "$T/s/incoming.999"
+  : > "$T/r/releases/.incoming-old/f"; : > "$T/s/incoming.999/f"
+  mkdir "$T/r/releases/.incoming-ro" && : > "$T/r/releases/.incoming-ro/f" && chmod 444 "$T/r/releases/.incoming-ro/f" && chmod 555 "$T/r/releases/.incoming-ro"
+  ln -s releases/zzz "$T/r/current.new.77"
+  chown -R fpuller "$T/r" "$T/s"
+  release "$TB" --no-marker; puller
+  assert_rc 11
+  assert_eq "$(find "$T/r/releases" -maxdepth 1 -name '.incoming-*' | wc -l | tr -d ' ')" 0 "releases/.incoming-*"
+  assert_eq "$(find "$T/s" -maxdepth 1 -name 'incoming.*' | wc -l | tr -d ' ')" 0 "incoming.*"
+  assert_absent "$T/r/current.new.77"
+  assert_untouched
+}
+
+test_network_failure_is_quiet_and_changes_nothing() {
+  prime || return
+  rm -f "$T/rel/latest.json"; puller
+  assert_rc 15; assert_eq "$(outbox_count)" 0 "alerts"; assert_untouched
+  PEXTRA=(FRONTEND_PULLER_API="file://$T/rel/nothing-here.json"); puller
+  assert_rc 15; assert_untouched
+}
+
+test_unwritable_targets_fail_closed() {
+  prime || return
+  release "$TB"
+  chown root "$T/r/releases"; chmod 755 "$T/r/releases"
+  puller; assert_rc 1 "unwritable releases dir"; assert_contains "not writable"; assert_untouched; assert_absent "$T/r/releases/$TB"
+  chown fpuller "$T/r/releases"
+  chown root "$T/s"; chmod 755 "$T/s"
+  puller; assert_rc 1 "unwritable state dir"; assert_contains "not writable"; assert_untouched
+  chown fpuller "$T/s"
+}
+
+test_missing_allowed_signers_fails_closed() {
+  prime || return
+  release "$TB"; rm -f "$T/allowed"; puller
+  assert_rc 1; assert_untouched; assert_absent "$T/s/skip-$TB"
+}
+
+test_older_tag_replay_is_refused() {
+  release "$TB"; puller; assert_rc 0; assert_current "$TB"
+  local old=frontend-20261101-0900-ddddddd
+  release "$old"; puller            # a validly signed, older release served as the latest
+  assert_rc 17; assert_current "$TB"; assert_eq "$(outbox_reasons)" "older-tag " "alerts"
+  puller; assert_rc 17 "second run"; assert_eq "$(outbox_count)" 1 "alerts after the second run"
+  assert_eq "$(release_dirs)" "$TB " "directories under releases/"
+}
+
+test_malformed_json_is_rejected() {
+  prime || return
+  printf '{"tag_name": ' > "$T/rel/latest.json"; puller; assert_rc 10 "truncated json"
+  printf '[]' > "$T/rel/latest.json"; puller; assert_rc 10 "json list"
+  printf '{"tag_name": "%s", "draft": false, "prerelease": false, "assets": "x"}' "$TB" > "$T/rel/latest.json"
+  puller; assert_rc 10 "assets not a list"
+  assert_untouched; assert_eq "$(outbox_reasons)" "verify-failed " "one alert a day"
+}
+
+test_hostile_tag_in_json_is_rejected() {
+  prime || return
+  release "$TB"
+  local t
+  for t in '../../etc/passwd' "$TB/../x" 'frontend-20261202-1000-BBBBBBB' 'frontend-latest' "$TB
+extra" '$(touch pwned)'; do
+    python3 -I - "$T/rel/latest.json" "$t" <<'PY'
+import json, sys
+p, t = sys.argv[1:3]
+j = json.load(open(p)); j["tag_name"] = t
+json.dump(j, open(p, "w"))
+PY
+    puller; assert_rc 10 "tag '$(printf '%s' "$t" | tr '\n' '~')'"
+  done
+  assert_untouched; assert_absent "$T/r/pwned"; assert_absent "$T/pwned"; assert_absent "$T/etc"
+}
+
+# ---- the second review round -------------------------------------------------------------------------------
+
+test_garbage_block_hiding_a_symlink_is_rejected_by_the_listing() {
+  # Python's tarfile stops silently at the garbage block and lists a clean prefix; GNU tar keeps scanning
+  prime || return
+  release "$TB" --evil gap-symlink; puller
+  assert_rc 10; assert_untouched; assert_alert_mentions "archive refused"; assert_alert_mentions "magic is not the GNU ustar one"
+  assert_absent "$T/r/releases/.incoming-$TB"
+}
+
+test_garbage_block_hiding_a_symlink_never_gets_in() {
+  # the same archive, judged only by its outcome (each defence layer is proven alone with this case)
+  prime || return
+  release "$TB" --evil gap-symlink; puller
+  assert_rc 10; assert_untouched
+  assert_eq "$(find "$T/r" -name leak | wc -l | tr -d ' ')" 0 "leaked symlinks anywhere under the releases directory"
+}
+
+test_archive_that_tar_cannot_extract_is_rejected() {
+  # the listing is clean (a file ./coll, then ./coll/b) but GNU tar exits 2
+  prime || return
+  release "$TB" --evil collision; puller
+  assert_rc 10; assert_untouched
+}
+
+test_pax_sparse_member_is_rejected() {
+  prime || return
+  release "$TB" --evil pax-sparse; puller
+  assert_rc 10; assert_untouched; assert_alert_mentions "a header has the type"
+}
+
+test_pax_after_pax_is_rejected() {
+  prime || return
+  release "$TB" --evil pax-pax; puller
+  assert_rc 10; assert_untouched; assert_alert_mentions "a header has the type"
+}
+
+test_global_pax_path_is_rejected() {
+  prime || return
+  release "$TB" --evil pax-global-path; puller
+  assert_rc 10; assert_untouched
+}
+
+test_names_outside_the_allow_list_are_rejected() {
+  prime || return
+  release "$TB" --evil space; puller; assert_rc 10 "a space in a name"; assert_untouched; assert_alert_mentions "A-Za-z0-9._@+/-"
+  release "$TC" --evil unicode; puller; assert_rc 10 "a non-ASCII name"; assert_untouched
+}
+
+test_dotfiles_and_dash_names_are_rejected() {
+  prime || return
+  release "$TB" --evil dotfile; puller; assert_rc 10 "a dotfile"; assert_untouched; assert_alert_mentions "dot or dash"
+  release "$TC" --evil dashname; puller; assert_rc 10 "a name starting with -"; assert_untouched
+}
+
+test_unlisted_file_under_static_is_refused() {
+  prime || return
+  release "$TB" --extra-file static/js/extra.js; puller
+  assert_rc 11; assert_untouched; assert_alert_mentions "not in asset-manifest"
+}
+
+test_unlisted_top_level_file_is_allowed() {
+  prime || return
+  release "$TB" --extra-file robots.txt; puller
+  assert_rc 0; assert_current "$TB"
+}
+
+test_service_worker_is_refused() {
+  prime || return
+  release "$TB" --extra-file service-worker.js; puller
+  assert_rc 11; assert_untouched; assert_alert_mentions "service worker"
+}
+
+test_file_over_the_per_file_cap_is_refused() {
+  prime || return
+  release "$TB" --big-unpacked 60; puller
+  assert_rc 11; assert_untouched; assert_alert_mentions "50 MB"
+}
+
+test_script_from_another_origin_is_refused() {
+  prime || return
+  release "$TB" --external-script https://cdn.example.invalid/x.js; puller
+  assert_rc 11; assert_untouched; assert_alert_mentions "another origin"
+  release "$TC" --external-script //cdn.example.invalid/x.js; puller
+  assert_rc 11 "protocol-relative"; assert_untouched
+}
+
+test_manifest_entry_that_is_a_directory_is_refused() {
+  prime || return
+  release "$TB" --manifest-dir-entry; puller
+  assert_rc 11; assert_untouched
+}
+
+test_unreadable_directory_in_the_archive_is_made_readable() {
+  prime || return
+  release "$TB" --locked-dir; puller
+  assert_rc 0; assert_current "$TB"
+  assert_eq "$(stat -c %a "$T/r/releases/$TB/static/locked")" 555 "mode of the formerly locked directory"
+  setpriv --reuid=nobody --regid=nogroup --clear-groups cat "$T/r/current/static/locked/asset.js" >/dev/null 2>&1 || fail "another user cannot read the formerly locked file"
+}
+
+test_api_host_is_required() {
+  prime || return
+  release "$TB"; PEXTRA=(FRONTEND_API_HOST=); puller
+  assert_rc 1; assert_contains "FRONTEND_API_HOST"; assert_untouched; assert_absent "$T/s/skip-$TB"
+  puller pull --dry-run; assert_rc 0 "a dry run may omit it"
+  PEXTRA=(FRONTEND_API_HOST= FRONTEND_ALLOW_NO_API_HOST=1); puller; assert_rc 0 "explicit test-mode opt-out"; assert_current "$TB"
+}
+
+test_api_host_must_end_at_a_delimiter() {
+  prime || return
+  release "$TB" --api-host api.example.invalid.evil.example; puller
+  assert_rc 11; assert_untouched; assert_alert_mentions "API origin"
+}
+
+test_current_that_is_not_a_release_link_is_refused() {
+  prime || return
+  release "$TB"
+  rm "$T/r/current"; ln -s "$T/r/releases/$TA" "$T/r/current"; chown -h fpuller "$T/r/current"   # an absolute target
+  puller; assert_rc 17 "absolute symlink"; assert_eq "$(outbox_reasons)" "older-tag " "alerts"; assert_eq "$(release_dirs)" "$TA " "directories"
+  rm "$T/r/current"; mkdir "$T/r/current"; chown fpuller "$T/r/current"
+  puller; assert_rc 17 "a plain directory"; assert_eq "$(release_dirs)" "$TA " "directories"
+}
+
+test_placeholder_allowed_signers_is_a_setup_error() {
+  prime || return
+  release "$TB"; printf '# frontend release public key: copied from shoonya-tp-studio ops/release/allowed_signers (3.0-7b)\n' > "$T/allowed"
+  puller
+  assert_rc 1; assert_contains "allowed-signers"; assert_untouched; assert_absent "$T/s/skip-$TB"; assert_eq "$(outbox_count)" 0 "alerts"
+}
+
+test_missing_tool_is_a_setup_error() {
+  prime || return
+  release "$TB"
+  mkdir "$T/bin"; local f
+  for f in /usr/bin/*; do [ "${f##*/}" = ssh-keygen ] || ln -s "$f" "$T/bin/${f##*/}"; done
+  PEXTRA=(FRONTEND_TEST_PATH="$T/bin"); puller
+  assert_rc 1; assert_contains "ssh-keygen"; assert_untouched; assert_absent "$T/s/skip-$TB"
+}
+
+test_download_blips_do_not_count_toward_the_checksum_limit() {
+  prime || return
+  PEXTRA=(FRONTEND_MAX_FAILURES=2)
+  release "$TB" --truncate
+  puller; assert_rc 15; puller; assert_rc 15; puller; assert_rc 15
+  release "$TB" --tamper
+  puller; assert_rc 15 "first checksum mismatch"; assert_eq "$(outbox_count)" 0 "alerts"; assert_absent "$T/s/skip-$TB"
+  puller; assert_rc 10 "second checksum mismatch reaches the limit"
+}
+
+test_state_files_are_private() {
+  prime || return
+  release "$TB" --key "$KEYS/k2"; puller; assert_rc 10
+  assert_eq "$(stat -c %a "$T/s/outbox")" 700 "outbox mode"
+  assert_eq "$(stat -c %a "$T/s/puller.lock")" 600 "lock mode"
+  assert_eq "$(stat -c %a "$T/s/history")" 600 "history mode"
+  assert_eq "$(stat -c %a "$T/s/skip-$TB")" 600 "skip marker mode"
+  assert_eq "$(find "$T/s/outbox" -name '*.msg' -perm /077 | wc -l | tr -d ' ')" 0 "outbox files readable by others"
+}
+
+test_leftover_read_only_release_directory_is_replaced() {
+  prime || return
+  mkdir -p "$T/r/releases/$TB/static" && : > "$T/r/releases/$TB/static/old.js"
+  chmod 444 "$T/r/releases/$TB/static/old.js"; chmod 555 "$T/r/releases/$TB/static" "$T/r/releases/$TB"; chown -R fpuller "$T/r/releases/$TB"
+  release "$TB"; puller
+  assert_rc 0; assert_current "$TB"; assert_absent "$T/r/releases/$TB/static/old.js"
+}
+
+test_swap_keeps_current_resolvable() {
+  # a reader hammers current/index.html while eight releases are switched in one after another
+  release frontend-20261201-1000-aaaaaa1; puller; assert_rc 0 "first deploy"
+  local stop="$T/stop" log="$T/reader.log" i
+  python3 -I -c '
+import os, sys, time
+path, stop, log = sys.argv[1:4]
+ok = bad = 0
+while not os.path.exists(stop):
+    try: os.stat(path); ok += 1
+    except OSError: bad += 1
+open(log, "w").write("%d %d\n" % (ok, bad))
+' "$T/r/current/index.html" "$stop" "$log" &
+  local reader=$!
+  for i in 2 3 4 5 6 7 8 9; do
+    release "frontend-2026120$i-1000-aaaaaa$i"; puller; assert_rc 0 "deploy $i"
+  done
+  : > "$stop"; wait "$reader"
+  read -r ok bad < "$log"
+  [ "${bad:-1}" = 0 ] || fail "current/index.html did not resolve $bad times during the swaps ($ok good reads)"
+  [ "${ok:-0}" -gt 1000 ] || fail "the reader made only ${ok:-0} reads"
+}
+
+test_url_under_the_prefix_with_another_tag_is_rejected() {
+  prime || return
+  release "$TB"; cp -R "$T/rel/download/$TB" "$T/rel/download/$TC"; chmod -R a+rX "$T/rel"
+  python3 -I - "$T/rel/latest.json" "$TB" "$TC" "$T/rel/download/" <<'PY'
+import json, sys
+p, tb, tc, prefix = sys.argv[1:5]
+j = json.load(open(p))
+for a in j["assets"]:
+    a["browser_download_url"] = "file://" + prefix + tc + "/" + a["name"]   # a real file, but another tag's directory
+json.dump(j, open(p, "w"))
+PY
+  puller
+  assert_rc 10; assert_untouched
+}
+
+test_test_hooks_are_ignored_without_test_mode() {
+  prime || return
+  release "$TB"
+  # without FRONTEND_TEST_MODE=1 the file:// API and prefix are ignored and the real GitHub URL is used; a dead proxy keeps it offline
+  PEXTRA=(FRONTEND_TEST_MODE= https_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9); puller
+  assert_rc 15; assert_untouched
+}
+
+test_tar_options_from_the_environment_are_ignored() {
+  prime || return
+  release "$TB"; PEXTRA=(TAR_OPTIONS=--exclude=index.html); puller
+  assert_rc 0; assert_current "$TB"; assert_exists "$T/r/releases/$TB/index.html"
+}
+
+test_path_is_fixed() {
+  prime || return
+  release "$TB"; mkdir "$T/evil"
+  printf '#!/bin/sh\ntouch "%s/pwned"\nexit 0\n' "$T" > "$T/evil/tar"; chmod 755 "$T/evil/tar"
+  PEXTRA=(PATH="$T/evil:$PATH"); puller
+  assert_rc 0; assert_current "$TB"; assert_absent "$T/pwned"
+}
+
+test_log_output_has_no_control_characters() {
+  prime || return
+  PEXTRA=(FRONTEND_PULLER_API="file://$T/rel/x$(printf '\033')[31my"); puller
+  assert_rc 15
+  case "$OUT" in *$'\033'*) fail "the output contains an ESC byte" ;; esac
+}
+
+test_a_failing_alert_still_skips_the_tag_and_keeps_the_exit_code() {
+  prime || return
+  release "$TB" --key "$KEYS/k2"
+  PEXTRA=(FRONTEND_NOW=garbage); puller
+  assert_rc 10; assert_exists "$T/s/skip-$TB"; assert_untouched
+}
+
+# ---- the vendored inspector and the reviewer's corpus ---------------------------------------------------------
+
+# The archive inspector is the frontend's scripts/release/archive.py, copied byte for byte. Its sha256 is pinned here,
+# in frontend-puller.sh (INSPECTOR_SHA256) and in the PR text; the frontend's own test pins the same value.
+PINNED_INSPECTOR_SHA256=bfa94e9f3766535ac35b8341bdd3321c45cdacbe0cb4c0f328183aa6fb21f781
+
+test_vendored_inspector_matches_the_pinned_hash() {
+  assert_eq "$(sha256sum "$HERE/../frontend-archive.py" | cut -d' ' -f1)" "$PINNED_INSPECTOR_SHA256" "sha256 of deploy/linode/frontend-archive.py"
+  grep -q "^INSPECTOR_SHA256=$PINNED_INSPECTOR_SHA256 " "$PULLER_SCRIPT" || fail "the puller pins another hash than this test"
+}
+
+test_a_modified_inspector_is_refused_as_a_setup_error() {
+  prime || return
+  release "$TB"
+  { cat "$HERE/../frontend-archive.py"; printf '# changed\n'; } > "$T/inspector.py"; chmod 644 "$T/inspector.py"
+  PEXTRA=(FRONTEND_ARCHIVE_INSPECTOR="$T/inspector.py"); puller
+  assert_rc 1; assert_contains "pinned version"; assert_untouched; assert_absent "$T/s/skip-$TB"
+  PEXTRA=(FRONTEND_ARCHIVE_INSPECTOR="$T/nothing.py"); puller
+  assert_rc 1 "a missing inspector"
+}
+
+# Every archive of the security review's corpus goes through the puller as a signed release. Hostile ones must end in
+# exit 10 (verification refused). The ones the inspector and the name rules accept still never deploy: the corpus
+# builds hold only an index.html, so they stop at the smoke check (exit 11) and the live site stays as it was.
+# Valid archives (reach the smoke check; the inspector also refuses the non-canonical forms 43, 49, 51 and 73, which a
+# real tar never writes):
+CORPUS_PASS_LISTING=" 000-baseline 08b-gzip-trailing-zeros 17-case-collision 30b-exec-bit 45-dir-0700 53-gzip-ok-baseline-copy 81-second-gzip-zeros "
+test_corpus_of_hostile_archives() {
+  prime || return
+  "$HERE/corpus/make-corpus.sh" "$T/corpus" >"$T/corpus.log" 2>&1 || { fail "corpus generation failed: $(tail -n 3 "$T/corpus.log")"; return; }
+  local f name n=0 want tag
+  for f in "$T"/corpus/arch*/*.tar.gz; do
+    name=$(basename "$f" .tar.gz); n=$((n + 1))
+    tag=$(printf 'frontend-20261202-1000-%07x' "$n")
+    release "$tag" --archive "$f" || continue
+    puller
+    case "$CORPUS_PASS_LISTING" in *" $name "*) want=11 ;; *) want=10 ;; esac
+    if [ -n "${CORPUS_PRINT:-}" ]; then echo "CORPUS $RC $name"; continue; fi
+    [ "$RC" = "$want" ] || fail "corpus $name: expected exit $want, got $RC ($(printf '%s' "$OUT" | tail -n 1 | cut -c1-120))"
+    assert_current "$TA"
+  done
+  [ "$n" -ge 76 ] || fail "the corpus holds only $n archives"
+  assert_eq "$(release_dirs)" "$TA " "directories under releases/"
+}
+
+# ---- runner -----------------------------------------------------------------------------------------------
+
+ALL_CASES=$(declare -F | sed -n 's/^declare -f \(test_.*\)$/\1/p')
+if [ -n "${CASE:-}" ]; then
+  SELECTED=""
+  IFS=',' read -r -a want <<<"$CASE"
+  for c in "${want[@]}"; do
+    case "$c" in test_*) ;; *) c="test_$c" ;; esac
+    grep -qx "$c" <<<"$ALL_CASES" || { echo "FAIL unknown case $c" >&2; exit 1; }
+    SELECTED="$SELECTED $c"
+  done
+else
+  SELECTED=$ALL_CASES
+fi
+
+total=0; passed=0
+for c in $SELECTED; do
+  total=$((total + 1)); CASE_FAILS=0
+  new_case
+  echo "== $c"
+  $c
+  if [ "$CASE_FAILS" -eq 0 ]; then passed=$((passed + 1)); else FAILED_NAMES+=("$c"); echo "FAIL $c"; fi
+done
+
+if [ "$passed" -eq "$total" ]; then echo "PASS $passed/$total"; exit 0; fi
+echo "FAIL $passed/$total: ${FAILED_NAMES[*]}"
+exit 1
