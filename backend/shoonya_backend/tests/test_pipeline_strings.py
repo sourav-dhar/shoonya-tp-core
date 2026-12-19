@@ -503,6 +503,10 @@ class FloodAndNormalisationTests(SimpleTestCase):
             with self.assertRaises(SchemaError, msg=repr(text)) as caught:
                 check_owner_string(text, "t", 100)
             self.assertEqual(caught.exception.problems[0].code, code, msg=repr(text))
+        # a scheme split by a line break AND written with a fullwidth colon
+        with self.assertRaises(SchemaError) as caught:
+            check_owner_string("java\nscript\uff1a", "t", 100, allow_newlines=True)
+        self.assertEqual(caught.exception.problems[0].code, "policy")
         # letters that merely have a compatibility form are fine
         for text in ("\uff21\uff22\uff23", "\u2460", "\ufb01"):
             self.assertEqual(check_owner_string(text, "t", 100), text)
