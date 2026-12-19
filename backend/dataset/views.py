@@ -524,7 +524,9 @@ class DatasetInstanceViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
             dataset_type="DocumentRecord",
             parent_instance_id=source.pk,
         )
-        target.users.add(request.user)
+        if request.user.organization_id == target.organisation_id_id:
+            # a superuser of another organisation sees every dataset anyway and must not become one of its users
+            target.users.add(request.user)
         # ``pk`` first and as text: the dataset's task history looks for it like that
         copy_instance_to_document_records.delay(pk=str(target.pk), source_pk=source.pk)
         return Response(

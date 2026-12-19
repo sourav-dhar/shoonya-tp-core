@@ -233,6 +233,21 @@ class DocumentRecordModelTests(RecordTestCase):
         self.make(fields_json={"c%d" % i: "a" * 100000 for i in range(5)})
         self.make(fields_json={"k" * 64: 1})
 
+    def test_duplicates_are_found_by_the_content_hash(self):
+        """The owner's "remove duplicates" route takes column names: content_hash is one."""
+        from dataset.tasks import deduplicate_dataset_instance_items
+
+        first = self.make(fields_json={"text": "the same  text", "url": "a"})
+        self.make(fields_json={"text": "the same text\n", "url": "b"})
+        other = self.make(fields_json={"text": "another text", "url": "c"})
+        self.assertEqual(
+            first.content_hash,
+            DocumentRecord.objects.exclude(pk=other.pk).last().content_hash,
+        )
+        result = deduplicate_dataset_instance_items(self.ds.pk, ["content_hash"])
+        self.assertIn("Deleted 1 duplicate", result)
+        self.assertEqual(DocumentRecord.objects.filter(instance_id=self.ds).count(), 2)
+
     def test_the_language_is_validated(self):
         record = DocumentRecord(instance_id=self.ds, language="Klingon", fields_json={})
         with self.assertRaises(ValidationError):
@@ -1038,6 +1053,23 @@ class CopyJobTests(RecordTestCase):
         )
         self.assertIn(anonymous.status_code, (401, 403))
         self.assertEqual(DatasetInstance.objects.count(), before)
+
+    def test_a_superuser_of_another_organisation_is_not_added_to_the_users(self):
+        theirs = DatasetInstance.objects.create(
+            instance_name="B data",
+            organisation_id=self.other_org,
+            dataset_type="SentenceText",
+        )
+        SentenceText.objects.create(
+            instance_id=theirs, language="English", text="b text"
+        )
+        response, _ = self.post(
+            self.superuser, ds=theirs
+        )  # the superuser belongs to organisation A
+        self.assertEqual(response.status_code, 201, response.content)
+        created = DatasetInstance.objects.get(pk=response.json()["instance_id"])
+        self.assertEqual(created.organisation_id, self.other_org)
+        self.assertEqual(list(created.users.all()), [])
 
     def test_odd_id_forms_never_reach_the_copy(self):
         for form in ("%2B{id}", "%20{id}", "{id}.0", "0{id}x", "-{id}", "%EF%BC%95"):
