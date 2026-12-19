@@ -381,3 +381,146 @@ class ProjectBookmark(models.Model):
     class Meta:
         unique_together = ("user", "project")
         ordering = ["-bookmarked_at"]
+
+
+class ProjectSchemaVersionQuerySet(models.QuerySet):
+    """A schema version is never changed or removed one by one (design spec B.5): the project's active version is
+    the highest one, so deleting or rewriting a row would silently change what annotators are asked.
+
+    A project that is deleted still takes its versions with it (the database cascade does not go through here)."""
+
+    def update(self, **kwargs):
+        raise ValueError(ProjectSchemaVersion.IMMUTABLE_MESSAGE)
+
+    def delete(self):
+        raise ValueError(ProjectSchemaVersion.IMMUTABLE_MESSAGE)
+
+
+class ProjectSchemaVersion(models.Model):
+    """One immutable version of a custom project's annotation schema (design spec B.5).
+
+    ``schema_json`` is the canonical form of the schema (``annotation_schema.spec.canonical_dict``: defaults
+    filled in, with the server's own ``retired`` and ``deprecated`` marks) and ``schema_sha256`` its hash, both
+    checked when the row is created. ``label_config`` is the generated XML of that version, ``changes_json`` the
+    difference from the previous one. Only the server's publish function writes these rows; there is no update
+    route and the model refuses an update."""
+
+    IMMUTABLE_MESSAGE = (
+        "A schema version is never changed or deleted; publish a new version instead."
+    )
+
+    project = models.ForeignKey(
+        Project, on_delete=models.CASCADE, related_name="schema_versions"
+    )
+    version = models.PositiveIntegerField(help_text=("1 for the first version, then 2, 3..."))
+    schema_json = models.JSONField(help_text=("Canonical form of the schema"))
+    schema_sha256 = models.CharField(
+        max_length=64, help_text=("SHA-256 of the canonical JSON of the schema")
+    )
+    label_config = models.TextField(help_text=("The label config generated from this version"))
+    changes_json = models.JSONField(
+        null=True, blank=True, help_text=("Difference from the previous version")
+    )
+    preset_id = models.CharField(
+        max_length=64, blank=True, default="", help_text=("The preset this version started from, if any")
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    objects = ProjectSchemaVersionQuerySet.as_manager()
+
+    class Meta:
+        unique_together = ("project", "version")
+        ordering = ["version"]
+        constraints = [
+            models.CheckConstraint(
+                check=models.Q(version__gte=1), name="schema_version_starts_at_one"
+            )
+        ]
+
+    def __str__(self):
+        return "project %s, schema version %s" % (self.project_id, self.version)
+
+    @classmethod
+    def from_schema(
+        cls,
+        project,
+        version,
+        schema,
+        label_config,
+        created_by=None,
+        preset_id="",
+        changes_json=None,
+        server_managed=False,
+    ):
+        """An unsaved version for ``schema`` (decoded JSON or a parsed ``Schema``): canonical form and hash are
+        set here, so the caller cannot get them wrong. ``server_managed=True`` accepts the ``retired`` and
+        ``deprecated`` marks (only for a schema the server read back from its own storage). Raises
+        ``SchemaError`` for a schema the validator refuses."""
+        from .annotation_schema.spec import (
+            Schema,
+            canonical_dict,
+            parse_schema,
+            schema_sha256,
+        )
+
+        parsed = (
+            schema
+            if isinstance(schema, Schema)
+            else parse_schema(schema, server_managed=server_managed)
+        )
+        return cls(
+            project=project,
+            version=version,
+            schema_json=canonical_dict(parsed),
+            schema_sha256=schema_sha256(parsed),
+            label_config=label_config,
+            changes_json=changes_json,
+            preset_id=preset_id,
+            created_by=created_by,
+        )
+
+    @classmethod
+    def latest_for(cls, project):
+        """The project's active version (the highest), or ``None``."""
+        return cls.objects.filter(project=project).order_by("-version").first()
+
+    def parsed(self):
+        """The ``Schema`` of this version (parsed as the server's own storage: marks allowed)."""
+        from .annotation_schema.spec import parse_schema
+
+        return parse_schema(self.schema_json, server_managed=True)
+
+    def _check_stored_form(self):
+        import json
+
+        from django.core.exceptions import ValidationError
+
+        from .annotation_schema.errors import SchemaError
+        from .annotation_schema.spec import canonical_dict, parse_schema, schema_sha256
+
+        if not isinstance(self.version, int) or isinstance(self.version, bool) or self.version < 1:
+            raise ValidationError("The version number must be 1 or more.")
+        try:
+            schema = parse_schema(self.schema_json, server_managed=True)
+        except SchemaError as error:
+            raise ValidationError("The schema is not valid:\n%s" % error)
+        if canonical_dict(schema) != json.loads(json.dumps(self.schema_json)):
+            raise ValidationError("The schema must be stored in its canonical form.")
+        if self.schema_sha256 != schema_sha256(schema):
+            raise ValidationError("The hash does not match the schema.")
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValueError(self.IMMUTABLE_MESSAGE)
+        self._check_stored_form()
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValueError(self.IMMUTABLE_MESSAGE)
