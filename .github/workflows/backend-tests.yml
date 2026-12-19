@@ -55,6 +55,19 @@ jobs:
             --shard-weights /usr/src/scripts/ci/shard-weights.txt \
             --report "/report/shard-${{ matrix.index }}.json"
 
+      # Diagnosis only (it cannot turn a red job green): when the suite fails or is stopped by its time limit, what was
+      # Postgres doing (a running query, a lock nobody grants) and how stale are the table statistics.
+      - name: Postgres state of a failed or stalled run
+        if: ${{ failure() || cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          docker compose -f docker-compose-test.yml exec -T db psql -U test -d postgres \
+            -c "select pid, datname, state, wait_event_type, wait_event, now() - query_start as running, left(query, 600) as query from pg_stat_activity where state <> 'idle' and pid <> pg_backend_pid()" \
+            -c "select pid, locktype, mode, granted from pg_locks where not granted"
+          docker compose -f docker-compose-test.yml exec -T db psql -U test -d test_main \
+            -c "select relname, n_live_tup, n_dead_tup, last_autovacuum, last_autoanalyze from pg_stat_user_tables order by n_dead_tup desc limit 15"
+
       - name: Upload the shard report
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
