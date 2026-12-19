@@ -896,6 +896,13 @@ class AdminTests(RecordTestCase):
             )
             self.assertEqual(DocumentRecord.objects.count(), 1, user.email)
 
+    def test_a_staff_user_who_is_not_a_superuser_cannot_delete_records(self):
+        staff = self.make_user("staff@a.test", User.ORGANIZATION_OWNER, is_staff=True)
+        self.login(staff)
+        url = "/admin/dataset/documentrecord/%d/delete/" % self.record.pk
+        self.assertEqual(self.client.post(url, {"post": "yes"}).status_code, 403)
+        self.assertEqual(DocumentRecord.objects.count(), 1)
+
     def test_admin_delete_page_of_a_project_with_versions_works_and_takes_them_along(
         self,
     ):
