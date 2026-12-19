@@ -4,7 +4,8 @@
 # The image (tag shoonya-deploy-test:24.04-2) is built on first use: openssh-client, curl, python3, util-linux
 # (flock, setpriv), openssl (a throwaway TLS certificate for the post-swap check test), shellcheck, and a system user `fpuller` that stands in for the server's unprivileged user.
 # Environment passed through when set: CASE (comma-separated test names), PULLER_SCRIPT (script under test).
-# Uses a uniquely named container that is removed on exit; no compose project, no published port.
+# Uses a uniquely named container that is removed on exit; no compose project, no published port, no network at all
+# (--network none: the tests only talk to the loopback interface).
 set -euo pipefail
 
 [ $# -ge 1 ] || { echo "usage: $0 <test script relative to the repository root> [args]" >&2; exit 2; }
@@ -23,6 +24,6 @@ DOCKERFILE
 fi
 
 script=$1; shift
-exec docker run --rm --name "shoonya-deploy-test-$$-$RANDOM" \
+exec docker run --rm --network none --name "shoonya-deploy-test-$$-$RANDOM" \
   -v "$repo":/w:ro -e CASE -e PULLER_SCRIPT \
   "$image" bash "/w/$script" "$@"

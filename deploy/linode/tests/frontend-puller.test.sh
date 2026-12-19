@@ -801,7 +801,7 @@ test_rollback_without_a_previous_release_is_refused() {
 test_default_rollback_walks_past_missing_and_skipped_releases() {
   prime || return
   deploy "$TB" || return; deploy "$TC" || return
-  chmod -R u+w "$T/r/releases/$TB"; rm -rf "${T:?}/r/releases/$TB"       # pruned by hand
+  find "$T/r/releases/$TB" -type d -exec chmod u+w {} \;; rm -rf "${T:?}/r/releases/$TB"       # pruned by hand (directories only: the files are shared)
   puller rollback; assert_rc 0; assert_current "$TA"
   assert_eq "$(skip_files)" "$TC " "skip markers"
 }
@@ -1380,7 +1380,7 @@ test_a_pull_without_an_app_host_is_refused_unless_the_check_is_switched_off() {
 }
 
 write_kill_check() {   # the web server check that kills the puller (SIGKILL) between the switch and its verdict
-  printf '#!/bin/bash\nkill -9 "$PPID"\nsleep 5\n' > "$T/check.sh"; chmod 755 "$T/check.sh"
+  printf '#!/bin/bash\nkill -9 "$PPID"\n' > "$T/check.sh"; chmod 755 "$T/check.sh"
   post_env FRONTEND_HTTP_CHECK_CMD="$T/check.sh"
 }
 
@@ -1434,7 +1434,7 @@ test_the_pre_puller_exemption_needs_an_explicit_flag_and_a_recorded_digest_remov
   PEXTRA=(FRONTEND_ALLOW_PREPULLER_ROLLBACK=0); puller rollback "$ZERO"; assert_rc 2 "flag off"
   PEXTRA=(FRONTEND_ALLOW_PREPULLER_ROLLBACK=maybe); puller rollback "$ZERO"; assert_rc 2 "bad value"
   # a digest recorded by the install makes the flag unnecessary (and it would still be refused if files changed)
-  cp "$T/s/digest-$TA" "$T/s/digest-$ZERO"
+  cp "$T/s/digest-$TA" "$T/s/digest-$ZERO"; chown fpuller "$T/s/digest-$ZERO"
   PEXTRA=(); puller rollback "$ZERO"; assert_rc 0 "digest recorded"; assert_current "$ZERO"
 }
 

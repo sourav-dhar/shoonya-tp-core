@@ -18,12 +18,14 @@
 # Then, in this order: the live release's lazy chunks are hard-linked into the new build (carry-forward: only files
 # its manifest lists under /static/, never over the new build's own files), a digest of the tree is recorded, the
 # release is made read-only, `current` (a relative symlink) is switched with one rename(2), and the web server is asked
-# for the index and the main bundle (post-swap check): on a mismatch the old build is switched back, the tag is
-# skipped and exit 12 follows. Last, the retention keeps `current`, the previous release, `keep-<tag>` markers and the
+# for the index and the main bundle (post-swap check, three tries 10 seconds apart): on a mismatch the old build is
+# switched back, the tag is skipped and exit 12 follows. A marker postcheck-pending-<tag> exists from before the switch
+# until the verdict, so a run killed in between is caught by the next run, which runs the check (or goes back). Last, the retention keeps `current`, the previous release, `keep-<tag>` markers and the
 # newest FRONTEND_KEEP releases that were not refused. Anything else leaves the live site untouched.
 # rollback only accepts a release this puller deployed (it is in the history), still a plain real directory owned by
-# the puller's user, without a link or special file, whose files still match the digest recorded at deploy time
-# (the pre-puller build frontend-00000000-0000-0000000 has none) and that passes the smoke checks again.
+# the puller's user, without a link or special file, whose files, modes and directories still match the digest
+# recorded at deploy time (the pre-puller build frontend-00000000-0000-0000000 has none: it needs the explicit flag
+# FRONTEND_ALLOW_PREPULLER_ROLLBACK=1 until the install records a digest for it) and that passes the smoke checks again.
 #
 # Exit codes: 0 deployed, nothing to do, or ignored (draft, prerelease, skipped tag); 1 setup problem (unwritable
 # target, missing allowed-signers file) or crash; 2 usage, run as root, or a refused rollback/unskip/prune; 10
@@ -43,14 +45,18 @@
 #   FRONTEND_RELEASES_DIR [/opt/shoonya/frontend-releases]   FRONTEND_STATE_DIR [/opt/shoonya/frontend-state]
 #   FRONTEND_ALLOWED_SIGNERS [/etc/shoonya/frontend-release.allowed_signers]
 #   FRONTEND_API_HOST: REQUIRED for a real pull and for rollback (the bundle must name https://<host>)
-#   FRONTEND_APP_HOST: the web server's host name for the post-swap check (unset: the check is skipped with a log line)
+#   FRONTEND_APP_HOST: the web server's host name for the post-swap check. A pull REFUSES to run (exit 1) without it,
+#   unless FRONTEND_POSTCHECK=off says knowingly that there is no check (then `status` shows "post-swap check: OFF")
+#   FRONTEND_ALLOW_PREPULLER_ROLLBACK [0]: 1 lets rollback accept the pre-puller build, which has no recorded digest;
+#   leave it 0 once the install has recorded digest-frontend-00000000-0000-0000000 (a digest makes the flag unnecessary)
 #   FRONTEND_MAX_FAILURES [6]: checksum mismatches of one tag before it is refused for good
 #   FRONTEND_KEEP [5], FRONTEND_MIN_FREE_MB [200], FRONTEND_STALE_HOURS [24]
 # Test hooks, honoured ONLY when FRONTEND_TEST_MODE=1 (otherwise ignored, so a stray variable cannot redirect a
 # production pull or switch a check off): FRONTEND_PULLER_API, FRONTEND_ASSET_URL_PREFIX, FRONTEND_CURL_PROTO (tests use
 # =file), FRONTEND_NOW (fixed UTC time YYYYMMDDHHMM), FRONTEND_TEST_PATH, FRONTEND_ALLOW_NO_API_HOST=1,
-# FRONTEND_HTTP_CHECK=0 (switch the post-swap check off), FRONTEND_HTTP_CHECK_CMD (a program that prints the body served
-# for the path given as its argument, instead of the built-in curl), FRONTEND_HTTP_CHECK_CACERT, FRONTEND_CHECK_SLEEP.
+# FRONTEND_HTTP_CHECK_CMD (a program that prints the body served
+# for the path given as its argument, instead of the built-in curl), FRONTEND_HTTP_CHECK_CACERT, FRONTEND_CHECK_SLEEP [10],
+# FRONTEND_ALERT_STATE_DIR (where `status` looks for the mail helper's counters).
 #
 # Notes. The API fetch has no -L on purpose: a renamed repository answers with a redirect, which ends in exit 15
 # until someone fixes the URL (the stale-fetch alert reports it). Releases are read-only once built, so whatever
@@ -69,13 +75,13 @@ PREFIX=https://github.com/sourav-dhar/shoonya-tp-studio/releases/download/
 PROTO="=https"
 NOW_OVERRIDE=""
 INSPECTOR_OVERRIDE=""
-CHECK_CMD=""; CHECK_CACERT=""; CHECK_SLEEP=2
+CHECK_CMD=""; CHECK_CACERT=""; CHECK_SLEEP=10; ALERT_COUNT_DIR=/var/lib/frontend-puller-alert
 if [ "$TEST_MODE" = 1 ]; then
   API=${FRONTEND_PULLER_API:-$API}; PREFIX=${FRONTEND_ASSET_URL_PREFIX:-$PREFIX}; PROTO=${FRONTEND_CURL_PROTO:-$PROTO}
   NOW_OVERRIDE=${FRONTEND_NOW:-}
   [ -z "${FRONTEND_TEST_PATH:-}" ] || export PATH=$FRONTEND_TEST_PATH
   INSPECTOR_OVERRIDE=${FRONTEND_ARCHIVE_INSPECTOR:-}
-  CHECK_CMD=${FRONTEND_HTTP_CHECK_CMD:-}; CHECK_CACERT=${FRONTEND_HTTP_CHECK_CACERT:-}; CHECK_SLEEP=${FRONTEND_CHECK_SLEEP:-2}
+  CHECK_CMD=${FRONTEND_HTTP_CHECK_CMD:-}; CHECK_CACERT=${FRONTEND_HTTP_CHECK_CACERT:-}; CHECK_SLEEP=${FRONTEND_CHECK_SLEEP:-10}; ALERT_COUNT_DIR=${FRONTEND_ALERT_STATE_DIR:-$ALERT_COUNT_DIR}
 fi
 REL=${FRONTEND_RELEASES_DIR:-/opt/shoonya/frontend-releases}
 STATE=${FRONTEND_STATE_DIR:-/opt/shoonya/frontend-state}
@@ -86,7 +92,8 @@ KEEP=${FRONTEND_KEEP:-5}
 MIN_FREE_MB=${FRONTEND_MIN_FREE_MB:-200}
 STALE_HOURS=${FRONTEND_STALE_HOURS:-24}
 APP_HOST=${FRONTEND_APP_HOST:-}
-HTTP_CHECK=1; [ "$TEST_MODE" = 1 ] && HTTP_CHECK=${FRONTEND_HTTP_CHECK:-1}
+POSTCHECK=${FRONTEND_POSTCHECK:-on}
+ALLOW_PREPULLER=${FRONTEND_ALLOW_PREPULLER_ROLLBACK:-0}
 
 CACERT_ARGS=()   # test mode only: trust a throwaway certificate
 TAG_RE='^frontend-[0-9]{8}-[0-9]{4}-[0-9a-f]{7}$'
@@ -110,7 +117,7 @@ usage() { sed -n '2,/^set -e/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2; }
 
 cmd=${1:-pull}
 if [ $# -gt 0 ]; then shift; fi
-TARGET=""
+TARGET=""; HAVE_TARGET=0
 case "$cmd" in
   pull)
     for a in "$@"; do
@@ -120,15 +127,17 @@ case "$cmd" in
       esac
     done ;;
   status|list|prune|crash-alert) [ $# -eq 0 ] || { usage; exit 2; } ;;
-  rollback) [ $# -le 1 ] || { usage; exit 2; }; TARGET=${1:-} ;;
-  unskip) [ $# -eq 1 ] || { usage; exit 2; }; TARGET=$1 ;;
+  rollback) [ $# -le 1 ] || { usage; exit 2; }; if [ $# -eq 1 ]; then TARGET=$1; HAVE_TARGET=1; fi ;;
+  unskip) [ $# -eq 1 ] || { usage; exit 2; }; TARGET=$1; HAVE_TARGET=1 ;;
   *) usage; exit 2 ;;
 esac
-if [ -n "$TARGET" ] && ! [[ $TARGET =~ $TAG_RE ]]; then echo "frontend-puller: '$TARGET' is not a release tag" >&2; exit 2; fi   # mut:target-tag
+if [ "$HAVE_TARGET" = 1 ] && ! [[ $TARGET =~ $TAG_RE ]]; then echo "frontend-puller: '$TARGET' is not a release tag" >&2; exit 2; fi   # mut:target-tag
 [[ $MIN_FREE_MB =~ ^[0-9]{1,9}$ ]] || { echo "frontend-puller: FRONTEND_MIN_FREE_MB must be a number" >&2; exit 2; }   # mut:numbers-valid
 [[ $STALE_HOURS =~ ^[0-9]{1,6}$ ]] || { echo "frontend-puller: FRONTEND_STALE_HOURS must be a number" >&2; exit 2; }   # mut:numbers-valid-stale
 [[ $KEEP =~ ^[1-9][0-9]{0,3}$ ]] || { echo "frontend-puller: FRONTEND_KEEP must be a number from 1 to 9999" >&2; exit 2; }   # mut:keep-valid
 [[ $MAX_FAILURES =~ ^[0-9]+$ ]] || { echo "frontend-puller: FRONTEND_MAX_FAILURES must be a number" >&2; exit 2; }
+[[ $POSTCHECK =~ ^(on|off)$ ]] || { echo "frontend-puller: FRONTEND_POSTCHECK must be on or off" >&2; exit 2; }
+[[ $ALLOW_PREPULLER =~ ^[01]$ ]] || { echo "frontend-puller: FRONTEND_ALLOW_PREPULLER_ROLLBACK must be 0 or 1" >&2; exit 2; }
 [[ $APP_HOST =~ ^([A-Za-z0-9][A-Za-z0-9.-]{0,252})?$ ]] || { echo "frontend-puller: FRONTEND_APP_HOST is not a host name" >&2; exit 2; }   # mut:app-host-valid
 if [ -n "$CHECK_CACERT" ]; then CACERT_ARGS=(--cacert "$CHECK_CACERT"); fi
 [[ $CHECK_SLEEP =~ ^[0-9]{1,3}$ ]] || { echo "frontend-puller: FRONTEND_CHECK_SLEEP must be a number" >&2; exit 2; }
@@ -137,9 +146,13 @@ if [ "$DRY" = 0 ] && { [ "$cmd" = pull ] || [ "$cmd" = rollback ]; } && [ -z "$A
   echo "frontend-puller: FRONTEND_API_HOST is not set; a pull or a rollback needs it for the bundle's API-origin check" >&2; exit 1
 fi
 
+if [ "$DRY" = 0 ] && [ "$cmd" = pull ] && [ "$POSTCHECK" = on ] && [ -z "$APP_HOST" ]; then   # mut:app-host-required
+  echo "frontend-puller: FRONTEND_APP_HOST is not set; a pull needs it for the post-swap check (or FRONTEND_POSTCHECK=off, knowingly)" >&2; exit 1
+fi
+
 # ---- helpers ----------------------------------------------------------------------------------------------
 
-post_swap_enabled() { [ -n "$APP_HOST" ] && [ "$HTTP_CHECK" = 1 ]; }
+post_swap_enabled() { [ -n "$APP_HOST" ] && [ "$POSTCHECK" = on ]; }
 
 now() { printf '%s' "${NOW_OVERRIDE:-$(date -u +%Y%m%d%H%M)}"; }
 now_epoch() { local n; n=$(now); date -u -d "${n:0:8} ${n:8:2}:${n:10:2}" +%s; }
@@ -164,14 +177,15 @@ alert() {
     return 0
   fi
   epoch=$(now_epoch) || return 1
-  while :; do   # the file name has second resolution: take the next free second
-    name="$STATE/outbox/$(date -u -d "@$((epoch + n))" +%Y%m%dT%H%M%SZ)-$reason.msg"
-    [ ! -e "$name" ] && break
-    n=$((n + 1))
-  done
   tmp="$STATE/outbox/.tmp.$$"
   { printf '%s\n' "$tag"; printf '%s\n' "$detail" | tr -c '[:print:]\n\t' '?'; } | head -c 4096 > "$tmp"
-  mv -T "$tmp" "$name" || return 1
+  while :; do   # the file name has second resolution: claim the first free second with a hard link (it never replaces a file)
+    name="$STATE/outbox/$(date -u -d "@$((epoch + n))" +%Y%m%dT%H%M%SZ)-$reason.msg"
+    if ln -- "$tmp" "$name" 2>/dev/null; then break; fi   # mut:alert-claim
+    n=$((n + 1))
+    [ "$n" -lt 200 ] || { rm -f "$tmp"; return 1; }
+  done
+  rm -f "$tmp"
   printf '%s\n' "$((sent + 1))" > "$counter"
   if [ -n "$marker" ]; then : > "$marker"; fi
 }
@@ -384,8 +398,10 @@ current_tag() {
   if [[ $l =~ ^releases/(frontend-[0-9]{8}-[0-9]{4}-[0-9a-f]{7})$ ]]; then printf '%s' "${BASH_REMATCH[1]}"; fi
 }
 
-# tree_digest <dir>: one SHA-256 over the names and contents of every regular file under <dir>
-tree_digest() { ( cd "$1" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum | sha256sum | cut -d' ' -f1 ); }
+# tree_digest <dir>: one SHA-256 over every directory and file under <dir>: names, modes and the contents of the files
+tree_digest() {
+  ( cd "$1" && { find . -type d -printf 'd %m %p\n'; find . -type f -printf 'f %m %p\n'; find . -type f -print0 | sort -z | xargs -0 -r sha256sum; } | sort | sha256sum | cut -d' ' -f1 )   # mut:digest-modes
+}
 
 # verify_release <tag>: is releases/<tag> a release this puller deployed, still as it was deployed? Sets WHY on failure.
 # The signature cannot be checked again (only the extracted tree is kept), so the proof is the digest recorded after
@@ -402,7 +418,7 @@ verify_release() {
   if [ -f "$STATE/digest-$tag" ]; then
     want=$(head -c 64 "$STATE/digest-$tag"); got=$(tree_digest "$dir")
     [ "$want" = "$got" ] || { WHY="its files have changed since it was deployed"; return 1; }   # mut:rb-digest
-  elif [ "$tag" != "$ZERO_TAG" ]; then
+  elif [ "$tag" != "$ZERO_TAG" ] || [ "$ALLOW_PREPULLER" != 1 ]; then   # the pre-puller build only with the explicit flag (or once the install records its digest)
     WHY="there is no recorded digest for it"; return 1   # mut:rb-digest-required
   fi
   got=$(python3 -I -c "$PY_SMOKE" "$dir" "$API_HOST" "$STATE/carried-$tag" 2>&1 >/dev/null) || { WHY="smoke check failed: $(printf '%s' "$got" | head -c 200)"; return 1; }   # mut:rb-smoke
@@ -489,6 +505,37 @@ http_get() {
   [ "$code" = 200 ]
 }
 
+# undo_deploy <tag> <previous tag or empty>: the post-swap check failed. The marker first, then the old build back with
+# one rename (or no link at all on a first install), an alert, exit 12.
+undo_deploy() {
+  local tag=$1 prev=$2
+  : > "$STATE/skip-$tag"
+  rm -f "$STATE/postcheck-pending-$tag"
+  if [ -n "$prev" ] && [ -d "$REL/releases/$prev" ]; then swap_to "$prev"; printf '%s\n' "$prev" >> "$STATE/history"; else rm -f "$REL/current"; fi
+  alert rolled-back-after-check "$tag" "the web server did not serve $tag after the switch; went back to ${prev:-no release}" || true
+  die 12 "post-swap check failed for $tag; went back to ${prev:-no release}"
+}
+
+# resolve_pending: a previous run was killed between the switch and the verdict of its post-swap check. Run the check now
+# (or go back to the release that was live before) instead of calling the live release "up to date".
+resolve_pending() {
+  local f t prev cur
+  cur=$(current_tag)
+  for f in "$STATE"/postcheck-pending-*; do
+    [ -e "$f" ] || continue
+    t=${f##*/postcheck-pending-}
+    if ! [[ $t =~ $TAG_RE ]]; then rm -f -- "$f"; continue; fi
+    prev=$(head -c 40 "$f" 2>/dev/null || true); prev=${prev%%$'\n'*}; [[ $prev =~ $TAG_RE ]] || prev=""
+    if [ "$t" != "$cur" ]; then log "dropping the pending check of $t: it is not the live release"; rm -f -- "$f"; continue; fi
+    if ! post_swap_enabled; then log "dropping the pending check of $t: the check is switched off"; rm -f -- "$f"; continue; fi
+    if post_swap_check "$t"; then
+      rm -f -- "$f"; log "post-swap check passed for $t (it was still pending: an earlier run was cut short)"
+    else
+      undo_deploy "$t" "$prev"
+    fi
+  done
+}
+
 # served_is <path> <file>: does the web server answer <path> with exactly the bytes of <file>?
 served_is() {
   http_get "$1" "$DL/served" && [ "$(sha256sum < "$DL/served")" = "$(sha256sum < "$2")" ]   # mut:postswap-compare
@@ -526,7 +573,7 @@ cmd_crash_alert() {
 }
 
 cmd_status() {
-  local cur f t unsent=0 other=0 skips="" nrel=0 hist=0
+  local cur f t unsent=0 pend day line any=0 a b c d v other=0 skips="" nrel=0 hist=0
   cur=$(current_tag)
   if [ -z "$cur" ]; then if [ -e "$REL/current" ] || [ -L "$REL/current" ]; then cur="(not a release link)"; else cur=none; fi; fi
   printf 'current: %s\n' "$cur"
@@ -548,7 +595,21 @@ cmd_status() {
   for f in "$REL"/releases/*; do [ -d "$f" ] && [ ! -L "$f" ] && nrel=$((nrel + 1)); done
   printf 'releases on disk: %s\n' "$nrel"
   if [ -n "$API_HOST" ]; then printf 'api host check: on\n'; else printf 'api host check: off\n'; fi
-  if post_swap_enabled; then printf 'post-swap check: on\n'; else printf 'post-swap check: off\n'; fi
+  if post_swap_enabled; then printf 'post-swap check: on\n'; else printf 'post-swap check: OFF\n'; fi
+  pend=""
+  for f in "$STATE"/postcheck-pending-*; do
+    t=${f##*/postcheck-pending-}
+    if [ -e "$f" ] && [[ $t =~ $TAG_RE ]]; then pend="$pend $t"; fi
+  done
+  printf 'post-swap check pending:%s\n' "${pend:- none}"
+  day=$(date -u +%Y%m%d); line=""
+  for f in total suppressed lock-busy failed; do
+    v=$(head -c 6 "$ALERT_COUNT_DIR/$f-$day" 2>/dev/null || true); [[ $v =~ ^[0-9]+$ ]] || v=""
+    if [ -n "$v" ]; then any=1; else v=0; fi
+    line="$line$v "
+  done
+  if [ "${any:-0}" = 1 ]; then read -r a b c d <<<"$line"; printf 'mail helper today: sent %s, suppressed %s, lock busy %s, failed attempts %s\n' "$a" "$b" "$c" "$d"
+  else printf 'mail helper today: no counters\n'; fi
 }
 
 cmd_list() {
@@ -624,6 +685,8 @@ trap cleanup EXIT   # mut:cleanup-trap
 rm -f "$REL"/current.new.*; for d in "$REL"/releases/.incoming-* "$STATE"/incoming.*; do [ ! -e "$d" ] || remove_tree "$d"; done   # mut:cleanup-stale
 DL="$STATE/incoming.$$"
 mkdir "$DL"
+find "$STATE/outbox" -maxdepth 1 -name '.tmp.*' -mmin +10 -delete 2>/dev/null || true   # mut:tmp-clean
+if [ "$DRY" = 0 ]; then resolve_pending; fi   # mut:pending-resolve
 
 # 1. the latest release
 curl -q -fsS --proto "$PROTO" --proto-redir "$PROTO" --max-redirs 5 --max-time 30 --max-filesize 1048576 \
@@ -719,17 +782,17 @@ digest=$(tree_digest "$INC") && [ -n "$digest" ] && printf '%s\n' "$digest" > "$
 if [ -e "$REL/releases/$TAG" ] || [ -L "$REL/releases/$TAG" ]; then remove_tree "${REL:?}/releases/$TAG"; fi
 mv -T "$INC" "$REL/releases/$TAG"
 INC=""
+# a marker before the switch: a puller killed between the switch and the check is caught by the next run
+if post_swap_enabled; then printf '%s\n' "${LIVE:--}" > "$STATE/postcheck-pending-$TAG"; fi   # mut:pending-write
 swap_to "$TAG"
 printf '%s\n' "$TAG" >> "$STATE/history"
 rm -f "$STATE/failures-$TAG" "$STATE/checksum-failures-$TAG"
 if post_swap_enabled; then
   if post_swap_check "$TAG"; then
+    rm -f "$STATE/postcheck-pending-$TAG"
     log "post-swap check passed for $TAG"
-  else   # undo: the marker first, then the old build back with one rename (or no link at all on a first install)
-    : > "$STATE/skip-$TAG"
-    if [ -n "$LIVE" ]; then swap_to "$LIVE"; printf '%s\n' "$LIVE" >> "$STATE/history"; else rm -f "$REL/current"; fi
-    alert rolled-back-after-check "$TAG" "the web server did not serve $TAG after the switch; went back to ${LIVE:-no release}" || true
-    die 12 "post-swap check failed for $TAG; went back to ${LIVE:-no release}"
+  else
+    undo_deploy "$TAG" "$LIVE"
   fi
 else
   log "post-swap check skipped (no app host is configured, or the check is switched off)"
