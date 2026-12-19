@@ -57,6 +57,7 @@ STATE=${FRONTEND_STATE_DIR:-/opt/shoonya/frontend-state}
 ALLOWED=${FRONTEND_ALLOWED_SIGNERS:-/etc/shoonya/frontend-release.allowed_signers}
 API_HOST=${FRONTEND_API_HOST:-}
 MAX_FAILURES=${FRONTEND_MAX_FAILURES:-6}
+KEEP=${FRONTEND_KEEP:-5}
 APP_HOST=${FRONTEND_APP_HOST:-}
 HTTP_CHECK=1; [ "$TEST_MODE" = 1 ] && HTTP_CHECK=${FRONTEND_HTTP_CHECK:-1}
 
@@ -65,6 +66,7 @@ ARCHIVE_CAP=209715200   # 200 MB
 SMALL_CAP=65536         # 64 KB: SHA256SUMS and its signature
 
 DRY=0
+LIVE=""      # the tag `current` points at when the pull starts
 DL=""        # this run's download directory
 INC=""       # releases/.incoming-<tag> until it is moved into place
 NEWLINK=""   # current.new.<pid> until it is renamed over `current`
@@ -95,6 +97,7 @@ case "$cmd" in
   *) usage; exit 2 ;;
 esac
 if [ -n "$TARGET" ] && ! [[ $TARGET =~ $TAG_RE ]]; then echo "frontend-puller: '$TARGET' is not a release tag" >&2; exit 2; fi   # mut:target-tag
+[[ $KEEP =~ ^[1-9][0-9]{0,3}$ ]] || { echo "frontend-puller: FRONTEND_KEEP must be a number from 1 to 9999" >&2; exit 2; }   # mut:keep-valid
 [[ $MAX_FAILURES =~ ^[0-9]+$ ]] || { echo "frontend-puller: FRONTEND_MAX_FAILURES must be a number" >&2; exit 2; }
 [[ $API_HOST =~ ^[A-Za-z0-9.-]*$ ]] || { echo "frontend-puller: FRONTEND_API_HOST is not a host name" >&2; exit 2; }
 if [ "$DRY" = 0 ] && { [ "$cmd" = pull ] || [ "$cmd" = rollback ]; } && [ -z "$API_HOST" ] && ! { [ "$TEST_MODE" = 1 ] && [ "${FRONTEND_ALLOW_NO_API_HOST:-}" = 1 ]; }; then   # mut:host-required
@@ -278,6 +281,29 @@ if host and not hit: bad('no bundle names the expected API origin')  # mut:smoke
 PY
 )
 
+PY_CARRY=$(cat <<'PY'
+import json, os, re, sys
+manifest, root = sys.argv[1], sys.argv[2]
+RX = re.compile(r'/static/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*')   # no empty component, no space, no newline (fullmatch)
+try:
+    values = list(json.load(open(manifest, 'rb'))['files'].values())
+except Exception:
+    sys.exit(0)
+out = set()
+for v in values:
+    if not (isinstance(v, str) and RX.fullmatch(v)): continue
+    parts = v.split('/')[1:]
+    if any(c in ('.', '..') for c in parts): continue
+    cur, ok = root, True
+    for c in parts[:-1]:   # no symlink on the way, every step a real directory
+        cur = os.path.join(cur, c)
+        if os.path.islink(cur) or not os.path.isdir(cur): ok = False; break
+    path = os.path.join(root, *parts)
+    if ok and not os.path.islink(path) and os.path.isfile(path): out.add('/'.join(parts))  # mut:carry-regular
+for rel in sorted(out): print(rel)
+PY
+)
+
 # ---- shared pieces of the commands ------------------------------------------------------------------------
 
 ZERO_TAG=frontend-00000000-0000-0000000   # the pre-puller build the server install migrates in: made by no pull, so no digest
@@ -335,6 +361,74 @@ verify_release() {
   got=$(python3 -I -c "$PY_SMOKE" "$dir" "$API_HOST" "$STATE/carried-$tag" 2>&1 >/dev/null) || { WHY="smoke check failed: $(printf '%s' "$got" | head -c 200)"; return 1; }   # mut:rb-smoke
 }
 
+# carry_forward <live tag>: hard-link the files the LIVE release's manifest lists under /static/ into the new build
+# (never over a file of the new build), so tabs that are still open on the old build find their lazy chunks. Only the
+# live release's own manifest counts, so a chunk survives one release, not forever. Best effort: it never blocks a deploy.
+carry_forward() {
+  local live=$1 list rel n=0
+  : > "$STATE/carried-$TAG"
+  list=$(python3 -I -c "$PY_CARRY" "$REL/releases/$live/asset-manifest.json" "$REL/releases/$live" 2>/dev/null) || list=""
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    if [ -e "$INC/$rel" ] || [ -L "$INC/$rel" ]; then continue; fi   # mut:carry-no-overwrite
+    ( umask 022; mkdir -p -- "$INC/$(dirname -- "$rel")" ) 2>/dev/null || continue
+    if cp -a -l --update=none -- "$REL/releases/$live/$rel" "$INC/$rel" 2>/dev/null; then
+      printf '%s\n' "$rel" >> "$STATE/carried-$TAG"; n=$((n + 1))
+    fi
+  done <<<"$list"
+  log "carried forward $n files from $live"
+}
+
+# previous_tag <current tag>: the latest earlier release that is still on disk and not refused (what rollback picks)
+previous_tag() {
+  local cand
+  while IFS= read -r cand; do   # newest entry of the history first
+    [[ $cand =~ $TAG_RE ]] || continue
+    [ "$cand" != "$1" ] || continue
+    [ ! -e "$STATE/skip-$cand" ] || continue   # mut:prev-skip
+    { [ -d "$REL/releases/$cand" ] && [ ! -L "$REL/releases/$cand" ]; } || continue
+    printf '%s' "$cand"; return 0
+  done < <(tac "$STATE/history" 2>/dev/null || true)
+  return 1
+}
+
+# retain: keep the live release, the previous one, every keep-<tag>, and the newest $KEEP releases that were not
+# refused; delete every other directory releases/<tag>. Only names of the exact tag form that are real directories
+# (never a symlink) are ever touched. Also bounds the history file.
+retain() {
+  local cur prev f t i protected all=() newest=0
+  cur=$(current_tag)
+  if [ -z "$cur" ]; then log "retention skipped: there is no live release"; return 1; fi   # mut:retain-needs-current
+  protected=" $cur "   # mut:retain-current
+  prev=$(previous_tag "$cur" || true)
+  [ -z "$prev" ] || protected="$protected$prev "   # mut:retain-previous
+  for f in "$STATE"/keep-*; do
+    t=${f##*/keep-}
+    if [ -e "$f" ] && [[ $t =~ $TAG_RE ]]; then protected="$protected$t "; fi   # mut:retain-keep
+  done
+  for f in "$REL"/releases/*; do
+    t=${f##*/}
+    if [[ $t =~ $TAG_RE ]] && [ -d "$f" ] && [ ! -L "$f" ]; then all+=("$t"); fi   # mut:retain-names
+  done
+  for ((i = ${#all[@]} - 1; i >= 0; i--)); do   # newest first (the tag sorts by date)
+    t=${all[$i]}
+    [ ! -e "$STATE/skip-$t" ] || continue
+    newest=$((newest + 1))
+    [ "$newest" -gt "$KEEP" ] || protected="$protected$t "   # mut:retain-newest
+  done
+  for t in "${all[@]}"; do
+    case "$protected" in *" $t "*) continue ;; esac
+    remove_tree "$REL/releases/$t"
+    rm -f -- "$STATE/digest-$t" "$STATE/carried-$t"
+    log "removed $t"
+  done
+  if [ -f "$STATE/history" ] && [ "$(wc -l < "$STATE/history" | tr -d ' ')" -gt 200 ]; then
+    tail -n 200 "$STATE/history" > "$STATE/history.new.$$" && mv -T "$STATE/history.new.$$" "$STATE/history"   # mut:history-trim
+  fi
+}
+
+cmd_prune() { retain || die 2 "nothing was pruned"; }
+
 cmd_status() {
   local cur f t unsent=0 other=0 skips="" nrel=0 hist=0
   cur=$(current_tag)
@@ -385,21 +479,13 @@ cmd_unskip() {
 }
 
 cmd_rollback() {
-  local curtag target cand
+  local curtag target
   curtag=$(current_tag)
   [ -n "$curtag" ] || die 2 "there is no live release to roll back from"
   if [ -n "$TARGET" ]; then
     target=$TARGET
   else
-    target=""
-    while IFS= read -r cand; do   # newest first: the latest earlier release that is still on disk and not refused
-      [[ $cand =~ $TAG_RE ]] || continue
-      [ "$cand" != "$curtag" ] || continue
-      [ ! -e "$STATE/skip-$cand" ] || continue
-      { [ -d "$REL/releases/$cand" ] && [ ! -L "$REL/releases/$cand" ]; } || continue
-      target=$cand; break
-    done < <(tac "$STATE/history" 2>/dev/null || true)
-    [ -n "$target" ] || die 2 "no earlier release to roll back to"
+    target=$(previous_tag "$curtag") || die 2 "no earlier release to roll back to"
   fi
   [ "$target" != "$curtag" ] || die 2 "$target is already the live release"
   [ ! -e "$STATE/skip-$target" ] || die 2 "$target is skipped (refused or rolled back from earlier); use unskip first"   # mut:rb-skipped
@@ -419,7 +505,11 @@ case "$cmd" in
     setup_tools python3 flock sha256sum find du head tac xargs sort
     setup_dirs; take_lock; trap cleanup EXIT
     cmd_rollback; exit 0 ;;
-  prune|crash-alert) die 2 "'$cmd' is not available in this version" ;;
+  prune)
+    setup_tools find sort tac flock head wc tail
+    setup_dirs; take_lock; trap cleanup EXIT
+    cmd_prune; exit 0 ;;
+  crash-alert) die 2 "'$cmd' is not available in this version" ;;
 esac
 
 # ---- the pull ---------------------------------------------------------------------------------------------
@@ -463,6 +553,7 @@ if [ -e "$REL/current" ] || [ -L "$REL/current" ]; then   # a missing current is
   # a current that is not releases/<tag> (an absolute link, a plain directory) cannot be compared: refuse rather than skip the replay check
   [[ $cur =~ ^releases/frontend-[0-9]{8}-[0-9]{4}-[0-9a-f]{7}$ ]] || { alert older-tag "$TAG" "current is not a link to releases/<tag>; the replay check cannot run" || true; die 17 "refusing $TAG: current is not a release link"; }   # mut:current-valid
   cur=${cur#releases/}
+  LIVE=$cur
   if [[ "${TAG:9:13}" < "${cur:9:13}" ]]; then   # mut:older-tag
     alert older-tag "$TAG" "the latest release $TAG is older than the live $cur; use rollback by hand" || true
     die 17 "refusing $TAG: older than the live $cur"
@@ -513,6 +604,7 @@ odd=$(find "$INC" \( -type l -o ! \( -type f -o -type d \) \) -print -quit)
 # 5. smoke checks
 why=$(python3 -I -c "$PY_SMOKE" "$INC" "$API_HOST" 2>&1 >/dev/null) || reject 11 smoke-failed "$TAG" "smoke check failed: $(printf '%s' "$why" | head -c 200)"
 if [ "$DRY" = 1 ]; then log "would deploy $TAG"; exit 0; fi
+if [ -n "$LIVE" ]; then carry_forward "$LIVE"; else : > "$STATE/carried-$TAG"; fi   # mut:carry-call
 chmod -R a-w "$INC"   # mut:readonly
 digest=$(tree_digest "$INC") && [ -n "$digest" ] && printf '%s\n' "$digest" > "$STATE/digest-$TAG" || die 1 "could not record the digest of the release"   # mut:digest-record
 
@@ -524,3 +616,4 @@ swap_to "$TAG"
 printf '%s\n' "$TAG" >> "$STATE/history"
 rm -f "$STATE/failures-$TAG" "$STATE/checksum-failures-$TAG"
 log "deployed $TAG"
+retain || true   # mut:retain-call
