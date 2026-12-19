@@ -22,11 +22,16 @@
 #     replaced by "?" (NUL, CR, ESC, UTF-8 included). It reaches the mail program on stdin only.
 #   * The mail program (default the backend's backup-alert.sh) is called with exactly one argument, the subject; it
 #     sends the subject and body base64-wrapped, so neither can add a header or a recipient.
-# At most 10 files are sent per run, oldest first. A sent file is deleted (as the user) only if it has not changed since
-# it was read. A file whose mail failed stays for the next run; once it is more than 24 hours old it is moved to the
-# sibling directory outbox-failed/ (also as the user) with an error in the journal. A second run at the same time exits
-# at once. The helper always exits 0 for mail and file problems (a mail problem must never mark the puller failed);
-# exit 2 means bad arguments.
+# At most 10 mails are attempted per run, oldest first; entries that are not plain readable files (links, FIFOs,
+# directories, files the puller's user cannot read) are moved out of the outbox AT ONCE (to the sibling directory
+# outbox-failed/, or deleted when that is not possible) and never use up that window; up to 2000 directory entries are
+# scanned per run. A sent file is deleted (as the user) only if it has not changed since it was read. A file whose mail
+# failed stays for the next run; once it is more than 24 hours old it is moved to outbox-failed/. Limits kept in a
+# ROOT-owned directory outside the outbox (the puller's own limits live in the distrusted party): per UTC day at most
+# 20 mails and 5 per reason, and 60 failed mail attempts; excess files are deleted (as the user) and ONE summary mail
+# "alerts suppressed" says how many. The lock is a root-only file (a lock on this script could be held by anyone who
+# can read it); a busy lock is logged and counted. The helper exits 0 for mail and file problems (a mail problem must
+# never mark the puller failed); exit 2 means bad arguments.
 set -uo pipefail
 export LC_ALL=C
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -36,6 +41,16 @@ OUTBOX=/opt/shoonya/frontend-state/outbox
 PUSER=shoonya-frontend
 SEND=/opt/shoonya/backend/deploy/linode/backup-alert.sh
 MAX_PER_RUN=10   # mut:al-max
+TOTAL_CAP=20     # mails per day
+REASON_CAP=5     # mails per reason per day
+FAIL_CAP=60      # failed mail attempts per day
+LOCK=/run/frontend-puller-alert.lock
+STATE_DIR=/var/lib/frontend-puller-alert
+DAY=$(date -u +%Y%m%d)
+# test hooks, honoured ONLY with FRONTEND_ALERT_TEST_MODE=1
+if [ "${FRONTEND_ALERT_TEST_MODE:-}" = 1 ]; then
+  LOCK=${FRONTEND_ALERT_LOCK:-$LOCK}; STATE_DIR=${FRONTEND_ALERT_STATE_DIR:-$STATE_DIR}; DAY=${FRONTEND_ALERT_DAY:-$DAY}
+fi
 
 usage() { sed -n '2,/^set -/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2; exit 2; }
 log() {
@@ -55,14 +70,33 @@ done
 [[ $PUSER =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || usage
 [[ $OUTBOX == /* ]] && [[ $SEND == /* ]] || usage
 
-exec 8<"$0" || exit 0
-# another run is sending: it will handle the files
-flock -n 8 || exit 0   # mut:al-flock
-
 if [ "$(id -u)" -ne 0 ]; then log "must run as root (it drops to the puller's user to read the outbox)"; exit 0; fi
+[[ $DAY =~ ^[0-9]{8}$ ]] || { log "bad day"; exit 0; }
 puid=$(id -u -- "$PUSER" 2>/dev/null) || { log "the user $PUSER does not exist"; exit 0; }
-[ "$puid" != 0 ] || { log "refusing to read the outbox as root"; exit 0; }   # mut:al-user-not-root
+pgid=$(id -g -- "$PUSER" 2>/dev/null) || { log "the user $PUSER has no group"; exit 0; }
+[ "$puid" != 0 ] && [ "$pgid" != 0 ] || { log "refusing to read the outbox as root"; exit 0; }   # mut:al-user-not-root
 PYBIN=$(command -v python3) || { log "python3 is missing"; exit 0; }
+
+# the counters live in a root-owned directory the puller's user can read but not write
+umask 022
+mkdir -p -- "$STATE_DIR" 2>/dev/null
+if [ -L "$STATE_DIR" ] || [ ! -d "$STATE_DIR" ] || [ "$(stat -c %u "$STATE_DIR")" != 0 ] || [ $(( 8#$(stat -c %a "$STATE_DIR") & 8#022 )) != 0 ]; then   # mut:al-state-dir
+  log "the counter directory is missing, a link, not owned by root or writable by others: not sending"; exit 0
+fi
+# the lock: a root-only file, never the script (anyone who can read the script could hold a lock on it)
+if [ -L "$LOCK" ]; then log "the lock path is a link"; exit 0; fi
+( umask 077; : >> "$LOCK" ) 2>/dev/null
+exec 8<"$LOCK" || exit 0
+if ! flock -n 8; then   # mut:al-flock
+  n=$(head -c 6 "$STATE_DIR/lock-busy-$DAY" 2>/dev/null); [[ $n =~ ^[0-9]+$ ]] || n=0
+  printf '%s\n' "$((n + 1))" > "$STATE_DIR/lock-busy-$DAY"
+  log "another run holds the lock (busy $((n + 1)) times today)"; exit 0
+fi
+find "$STATE_DIR" -maxdepth 1 -type f -mtime +30 -delete 2>/dev/null || true
+
+# counter <name>: today's value; bump <name>: add one
+counter() { local v; v=$(head -c 6 "$STATE_DIR/$1-$DAY" 2>/dev/null); [[ $v =~ ^[0-9]+$ ]] && printf '%s' "$v" || printf '0'; }
+bump() { printf '%s\n' "$(( $(counter "$1") + 1 ))" > "$STATE_DIR/$1-$DAY"; }
 
 PY=$(cat <<'PY'
 import os, re, stat, sys, time
@@ -81,12 +115,27 @@ def fingerprint(st):
 
 
 def do_list():
-    limit = int(sys.argv[3])
-    names = os.listdir(os.open(OUTBOX, DIRFLAGS))
-    good = sorted(n for n in names if NAME.fullmatch(n))   # mut:al-name
-    for n in good[:limit]:
-        print('N ' + n)
-    print('X %d %d' % (len(names) - len(good), max(0, len(good) - limit)))
+    # scan at most 2000 entries; valid names are classified without being opened: plain files first, the rest to be moved out
+    fd = os.open(OUTBOX, DIRFLAGS)
+    regular, other, ignored, scanned = [], [], 0, 0
+    with os.scandir(fd) as it:
+        for e in it:
+            scanned += 1
+            if scanned > 2000:
+                break
+            if not NAME.fullmatch(e.name):   # mut:al-name
+                ignored += 1
+                continue
+            try:
+                st = os.stat(e.name, dir_fd=fd, follow_symlinks=False)
+            except OSError:
+                continue
+            (regular if stat.S_ISREG(st.st_mode) else other).append(e.name)
+    for n in sorted(regular)[:200]:
+        print('R ' + n)
+    for n in sorted(other)[:200]:
+        print('B ' + n)
+    print('X %d %d' % (ignored, max(0, scanned - 2000)))
 
 
 def do_read():
@@ -153,15 +202,7 @@ def do_delete():
     os.unlink(name, dir_fd=fd)
 
 
-def do_park():
-    name = sys.argv[3]
-    if not NAME.fullmatch(name):
-        sys.exit(3)
-    fd = os.open(OUTBOX, DIRFLAGS)
-    st = os.stat(name, dir_fd=fd, follow_symlinks=False)
-    if time.time() - st.st_mtime < 24 * 3600:   # mut:al-park-age
-        print('kept')
-        return
+def to_failed(fd, name):
     pfd = os.open(os.path.dirname(OUTBOX.rstrip('/')) or '/', os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.mkdir('outbox-failed', 0o700, dir_fd=pfd)
@@ -169,11 +210,49 @@ def do_park():
         pass
     ffd = os.open('outbox-failed', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=pfd)   # mut:al-failed-nofollow
     os.rename(name, name, src_dir_fd=fd, dst_dir_fd=ffd)
+
+
+def do_park():
+    # a file whose mail failed: moved out once it is more than a day old (age never negative: a future mtime is "now")
+    name = sys.argv[3]
+    if not NAME.fullmatch(name):
+        sys.exit(3)
+    fd = os.open(OUTBOX, DIRFLAGS)
+    st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    now = time.time()
+    if now - min(st.st_mtime, now) < 24 * 3600:   # mut:al-park-age
+        print('kept')
+        return
+    to_failed(fd, name)
     print('parked')
 
 
+def do_discard():
+    # an entry that is not an alert file: out of the outbox at once, to outbox-failed/ or, failing that, deleted
+    name = sys.argv[3]
+    if not NAME.fullmatch(name):
+        sys.exit(3)
+    fd = os.open(OUTBOX, DIRFLAGS)
+    try:
+        to_failed(fd, name)
+    except OSError:
+        try:
+            os.unlink(name, dir_fd=fd)
+        except IsADirectoryError:
+            os.rmdir(name, dir_fd=fd)
+    print('discarded')
+
+
+def do_drop():
+    # an alert file over the daily limit: deleted
+    name = sys.argv[3]
+    if not NAME.fullmatch(name):
+        sys.exit(3)
+    os.unlink(name, dir_fd=os.open(OUTBOX, DIRFLAGS))   # mut:al-drop
+
+
 try:
-    {'list': do_list, 'read': do_read, 'delete': do_delete, 'park': do_park}[CMD]()
+    {'list': do_list, 'read': do_read, 'delete': do_delete, 'park': do_park, 'discard': do_discard, 'drop': do_drop}[CMD]()
 except SystemExit:
     raise
 except Exception:
@@ -181,19 +260,29 @@ except Exception:
 PY
 )
 
-# run_as <list|read|delete|park> <outbox> [args]: the only way this script touches the outbox
-run_as() { setpriv --reuid="$PUSER" --regid="$PUSER" --clear-groups --no-new-privs env -i PATH=/usr/bin:/bin LC_ALL=C "$PYBIN" -I -c "$PY" "$@"; }   # mut:al-drop-user
+# run_as <list|read|delete|park|discard|drop> <outbox> [args]: the only way this script touches the outbox
+# (numeric ids: the user's group need not have the user's name; no capabilities are kept or inheritable)
+run_as() { setpriv --reuid="$puid" --regid="$pgid" --clear-groups --inh-caps=-all --bounding-set=-all --no-new-privs env -i PATH=/usr/bin:/bin LC_ALL=C "$PYBIN" -I -c "$PY" "$@"; }   # mut:al-drop-user
 
-listing=$(run_as list "$OUTBOX" "$MAX_PER_RUN" 2>/dev/null) || { log "cannot read the outbox directory"; exit 0; }
+listing=$(run_as list "$OUTBOX" 2>/dev/null) || { log "cannot read the outbox directory"; exit 0; }
 
+# send_mail <subject> <body>: one argument to the mail program, the body on stdin
+send_mail() { printf '%s\n' "$2" | timeout 120 "$SEND" "$1"; }   # mut:al-send
+
+attempts=0; suppressed_now=0; stop_sending=0
 while IFS= read -r line; do
   case "$line" in
     "X "*)
-      read -r _ ignored waiting <<<"$line"
+      read -r _ ignored skipped <<<"$line"
       [[ $ignored =~ ^[0-9]+$ ]] && [ "$ignored" -gt 0 ] && log "ignored $ignored entries in the outbox that are not alert files"
-      [[ $waiting =~ ^[0-9]+$ ]] && [ "$waiting" -gt 0 ] && log "$waiting more alert files wait for the next run"
+      [[ $skipped =~ ^[0-9]+$ ]] && [ "$skipped" -gt 0 ] && log "the outbox holds more than 2000 entries; the rest is scanned next time"
       continue ;;
-    "N "*) name=${line#N } ;;
+    "B "*)
+      name=${line#B }
+      [[ $name =~ ^[0-9]{8}T[0-9]{6}Z-[a-z-]+\.msg$ ]] || continue
+      if run_as discard "$OUTBOX" "$name" >/dev/null 2>&1; then log "moved $name out of the outbox (it is not a plain file)"; else log "could not move $name out of the outbox"; fi
+      continue ;;
+    "R "*) name=${line#R } ;;
     *) continue ;;
   esac
   [[ $name =~ ^[0-9]{8}T[0-9]{6}Z-(verify-failed|smoke-failed|rolled-back-after-check|disk-low|older-tag|fetch-stale|crashed|manual-rollback)\.msg$ ]] || continue   # mut:al-name-bash
@@ -202,19 +291,44 @@ while IFS= read -r line; do
     manual-rollback) subject="Shoonya frontend rolled back by hand" ;;
     *) subject="Shoonya frontend deploy FAILED: $reason" ;;
   esac
+  # the daily limits are kept here, in a directory the puller's user cannot write
+  if [ "$(counter total)" -ge "$TOTAL_CAP" ] || [ "$(counter "reason-$reason")" -ge "$REASON_CAP" ]; then   # mut:al-daily-cap
+    run_as drop "$OUTBOX" "$name" 2>/dev/null || log "could not delete $name"
+    bump suppressed; suppressed_now=$((suppressed_now + 1))
+    continue
+  fi
+  [ "$stop_sending" = 0 ] || continue
+  [ "$attempts" -lt "$MAX_PER_RUN" ] || continue   # stays for the next run
+  if [ "$(counter failed)" -ge "$FAIL_CAP" ]; then log "too many failed mail attempts today: not sending any more"; stop_sending=1; continue; fi   # mut:al-fail-cap
   if ! out=$(run_as read "$OUTBOX" "$name" 2>/dev/null); then
     log "cannot read $name (not a plain file, or not readable by the puller's user)"
-    res=$(run_as park "$OUTBOX" "$name" 2>/dev/null); [ "$res" != parked ] || log "moved $name to outbox-failed/"
+    run_as discard "$OUTBOX" "$name" >/dev/null 2>&1 || true
     continue
   fi
   fp=${out%%$'\n'*}; body=${out#*$'\n'}
   [[ $fp =~ ^FP\ ([0-9]+:[0-9]+:[0-9]+)$ ]] || { log "unexpected reader output for $name"; continue; }
   fp=${BASH_REMATCH[1]}
-  if printf '%s\n' "$body" | timeout 120 "$SEND" "$subject"; then   # mut:al-send
+  attempts=$((attempts + 1))
+  if send_mail "$subject" "$body"; then
+    bump total; bump "reason-$reason"
     run_as delete "$OUTBOX" "$name" "$fp" 2>/dev/null || log "$name was sent but could not be deleted (it changed, or is not deletable); it stays"
   else
+    bump failed
     log "the mail for $name was not sent; it stays for the next run"
     res=$(run_as park "$OUTBOX" "$name" 2>/dev/null); [ "$res" != parked ] || log "moved $name to outbox-failed/ after more than a day of failed mail"
   fi
 done <<<"$listing"
+
+# one summary a day when files were deleted for the limits (it counts as a mail but is not itself limited)
+n=$(counter suppressed)
+if [ "$n" -gt 0 ] && [ "$(counter summary)" = 0 ]; then
+  if send_mail "Shoonya frontend alerts suppressed" "Shoonya frontend puller alert
+Reason: alerts-suppressed
+$n alert files were discarded today: the daily limit of $TOTAL_CAP mails ($REASON_CAP per reason) was reached.
+The puller's outbox may be flooded: look at the puller and its journal."; then
+    bump total; bump summary
+  else
+    bump failed
+  fi
+fi
 exit 0
