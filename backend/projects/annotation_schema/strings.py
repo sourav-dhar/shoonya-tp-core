@@ -73,8 +73,8 @@ _MESSAGES = {
     "markup": "Angle brackets (the less-than and greater-than signs) are not allowed.",
     "combining_flood": "This text has too many combining marks in a row.",
     "boolean_word": (
-        "This text must not be exactly the word for yes or no that programs use (the words that Label Studio "
-        "reads as a switch); add another word."
+        "This text must not be only the word true or only the word false: Label Studio would read it as a "
+        "switch and the form would not show. Add another word."
     ),
     "policy": "This text contains a pattern that is not allowed (a script or style address).",
 }

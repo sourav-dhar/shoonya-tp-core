@@ -399,13 +399,13 @@ class _Parser:
             self.add(where, "wrong_type", "This must be a list.")
             return None
         if len(value) > high:
-            self.add(where, "too_many", f"At most {high} are allowed.")
+            self.add(where, "too_many", f"At most {high} items are allowed.")
             return None
         if len(value) < low:
             self.add(
                 where,
                 "too_few",
-                f"At least {low} {'is' if low == 1 else 'are'} needed.",
+                f"At least {low} {'item is' if low == 1 else 'items are'} needed.",
             )
             return None
         return value
