@@ -1,0 +1,127 @@
+{
+  "format": 1,
+  "title": "Keep or drop (web text quality)",
+  "instructions": "Keep documents that are real, readable text in the stated language. Drop spam, boilerplate, machine-generated text, text in the wrong language and anything unreadable. Rate the content quality of every document, and add a short comment only when something needs explaining.",
+  "fields": [
+    {
+      "name": "text",
+      "title": "Document",
+      "type": "long_text",
+      "source": "text",
+      "primary": true,
+      "max_display_chars": 20000
+    },
+    {
+      "name": "url",
+      "title": "Source address",
+      "type": "metadata",
+      "source": "url"
+    },
+    {
+      "name": "language_score",
+      "title": "Language score",
+      "type": "metadata",
+      "source": "language_score"
+    }
+  ],
+  "questions": [
+    {
+      "name": "decision",
+      "title": "Keep this document?",
+      "type": "single_choice",
+      "required": true,
+      "layout": "inline",
+      "options": [
+        {
+          "code": "keep",
+          "label": "Keep",
+          "description": "Readable text in the stated language",
+          "hotkey": "k",
+          "colour": "green"
+        },
+        {
+          "code": "drop",
+          "label": "Drop",
+          "hotkey": "d",
+          "colour": "red"
+        }
+      ]
+    },
+    {
+      "name": "drop_reasons",
+      "title": "Why drop it?",
+      "type": "multi_choice",
+      "required": true,
+      "min_selected": 1,
+      "visible_when": {
+        "question": "decision",
+        "any_of": [
+          "drop"
+        ]
+      },
+      "options": [
+        {
+          "code": "spam_ads",
+          "label": "Spam or advertising"
+        },
+        {
+          "code": "boilerplate",
+          "label": "Menus, cookie notices, boilerplate"
+        },
+        {
+          "code": "machine_generated",
+          "label": "Machine-generated or machine-translated"
+        },
+        {
+          "code": "wrong_language",
+          "label": "Wrong language"
+        },
+        {
+          "code": "mixed_language",
+          "label": "Mixed languages"
+        },
+        {
+          "code": "adult",
+          "label": "Adult content"
+        },
+        {
+          "code": "hate_or_toxic",
+          "label": "Hateful or toxic"
+        },
+        {
+          "code": "personal_data",
+          "label": "Personal data"
+        },
+        {
+          "code": "garbled",
+          "label": "Garbled or truncated"
+        },
+        {
+          "code": "other",
+          "label": "Other"
+        }
+      ]
+    },
+    {
+      "name": "quality",
+      "title": "Content quality",
+      "type": "rating",
+      "min": 1,
+      "max": 5,
+      "widget": "scale",
+      "scale_labels": {
+        "1": "Very poor",
+        "3": "Acceptable",
+        "5": "Excellent"
+      }
+    },
+    {
+      "name": "note",
+      "title": "Comment (optional)",
+      "type": "text",
+      "rows": 2,
+      "max_chars": 1000,
+      "publishable": false
+    }
+  ]
+}
