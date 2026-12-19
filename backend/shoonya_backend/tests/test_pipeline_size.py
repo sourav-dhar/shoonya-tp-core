@@ -298,3 +298,107 @@ class EstimateTests(SimpleTestCase):
             self.assertLessEqual(len(generate_label_config(schema)), MAX_LENGTH)
             count += 1
         self.assertGreater(count, 250)
+
+
+class EachTermTests(SimpleTestCase):
+    """One schema per term of the estimate, built so that the term is most of the length. The estimate is a sum of
+    generous parts; a part that is dropped must make the estimate fall below the real length for one of these.
+    """
+
+    def real_and_estimate(self, data):
+        with mock.patch.object(size, "MAX_XML_CHARS", 10**9):
+            schema = parse_schema(data)
+            with mock.patch.object(generator, "check_label_config", lambda xml: xml):
+                real = len(
+                    generate_label_config(schema)
+                )  # the re-check inside needs the lifted cap too
+        return real, size.estimated_xml_length(schema)
+
+    def assert_bound(self, data, minimum_real):
+        real, estimate = self.real_and_estimate(data)
+        self.assertGreater(real, minimum_real)
+        self.assertGreaterEqual(estimate, real)
+        self.assertLess(
+            estimate, real * 2 + 3000
+        )  # and the term is not counted twice over
+
+    def single(self, name, **extra):
+        q = {
+            "name": name,
+            "title": "T",
+            "type": "single_choice",
+            "options": [{"code": "a", "label": "A"}, {"code": "b", "label": "B"}],
+        }
+        q.update(extra)
+        return q
+
+    def test_line_breaks_in_descriptions(self):
+        text = "a\n" * 249 + "a"  # 250 line breaks, each five characters in the XML
+        questions = [self.single(f"q{i}", description=text) for i in range(25)]
+        fields = [
+            {"name": "text", "title": "D", "type": "long_text", "description": text}
+        ]
+        self.assert_bound(schema_of(questions, fields), 25 * 1000)
+
+    def test_a_legend_repeats_the_label(self):
+        label = "&" * 97
+        options = [
+            {"code": f"c{i}", "label": variant(label, i), "description": "x"}
+            for i in range(50)
+        ]
+        questions = [self.single(f"q{i}", options=list(options)) for i in range(6)]
+        self.assert_bound(schema_of(questions), 6 * 50 * 480)
+
+    def test_many_small_options(self):
+        options = [{"code": f"c{i}", "label": f"L{i}"} for i in range(50)]
+        questions = [self.single(f"q{i}", options=list(options)) for i in range(6)]
+        self.assert_bound(schema_of(questions), 6 * 50 * 40)
+
+    def test_a_required_message_repeats_the_title(self):
+        title = "&" * 200
+        questions = [
+            self.single(f"q{i}", title=title, required=True) for i in range(25)
+        ]
+        self.assert_bound(schema_of(questions), 25 * 2000)
+
+    def test_question_descriptions(self):
+        questions = [self.single(f"q{i}", description="&" * 500) for i in range(25)]
+        self.assert_bound(schema_of(questions), 25 * 2500)
+
+    def test_long_scale_labels_and_a_placeholder(self):
+        questions = [
+            {
+                "name": "r",
+                "title": "R",
+                "type": "rating",
+                "min": 0,
+                "max": 10,
+                "scale_labels": {str(i): "&" * 100 for i in range(11)},
+            },
+            {"name": "t", "title": "T", "type": "text", "placeholder": "&" * 100},
+        ]
+        self.assert_bound(schema_of(questions), 5000)
+
+    def test_span_labels_and_their_hints(self):
+        labels = [
+            {"code": f"s{i}", "label": variant("&" * 100, i), "description": "&" * 300}
+            for i in range(30)
+        ]
+        questions = [
+            {"name": "sp", "title": "S", "type": "span_labels", "labels": labels}
+        ]
+        self.assert_bound(schema_of(questions), 30 * 1500)
+
+    def test_a_condition_with_ten_codes(self):
+        options = [{"code": "c" * 38 + f"{i:02d}", "label": f"L{i}"} for i in range(10)]
+        questions = [self.single("gate", options=options)] + [
+            self.single(
+                f"q{i}",
+                visible_when={
+                    "question": "gate",
+                    "any_of": [o["code"] for o in options],
+                },
+            )
+            for i in range(24)
+        ]
+        self.assert_bound(schema_of(questions), 24 * 400)
