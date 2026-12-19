@@ -1,11 +1,13 @@
+import csv
 from base64 import b64decode
 
 from celery import shared_task
 from tablib import Dataset
 
 from .resources import RESOURCE_MAP
+from . import document_records
 
-from dataset.models import DatasetInstance, DatasetUploadLog
+from dataset.models import DatasetInstance, DatasetUploadLog, DocumentRecord
 from django.apps import apps
 from django.core.exceptions import FieldDoesNotExist
 from django.db import connection, transaction
@@ -17,6 +19,9 @@ from tasks.models import Task, Annotation
 MAX_REPORTED_ROWS = 200
 #: At most this many characters of a message (which may quote a cell) are shown.
 MAX_CELL_ECHO = 200
+#: Python's own limit for one CSV/TSV cell: a longer one cannot even be read. A DocumentRecord upload sets it
+#: explicitly (a CSV export leaves a huge limit behind in the worker), so the rule is the same on every run.
+CSV_CELL_READ_LIMIT = 131072
 #: Namespace of the per-instance advisory lock that serialises uploads into one dataset instance.
 UPLOAD_LOCK_NAMESPACE = 7301
 
@@ -196,12 +201,35 @@ def upload_data_to_data_instance(
         if content_type in ["xls", "xlsx"]:
             imported_data = Dataset().load(b64decode(dataset_string), format=content_type)
         else:
-            imported_data = Dataset().load(dataset_string.lstrip("\ufeff"), format=content_type)
+            dataset_string = dataset_string.lstrip("\ufeff")
+            if dataset_type == "DocumentRecord":
+                # Web text may hold NUL characters; the CSV reader refuses them and the database cannot store them
+                dataset_string = dataset_string.replace("\x00", document_records.REPLACEMENT)
+                previous_limit = csv.field_size_limit(CSV_CELL_READ_LIMIT)
+                try:
+                    imported_data = Dataset().load(dataset_string, format=content_type)
+                finally:
+                    csv.field_size_limit(previous_limit)
+            else:
+                imported_data = Dataset().load(dataset_string, format=content_type)
     except Exception as e:
         message = "The file could not be read as %s: %s" % (
             content_type,
             _clip("%s: %s" % (type(e).__name__, e)),
         )
+        if dataset_type == "DocumentRecord" and "field larger than field limit" in str(e):
+            message = (
+                "The file could not be read as %s: a cell is longer than %s characters. A cell may hold at most "
+                "%s characters: a longer cell up to %s characters is truncated (and noted in the record's source), "
+                "a cell above %s characters is refused. Split the text or shorten it."
+                % (
+                    content_type,
+                    "{:,}".format(CSV_CELL_READ_LIMIT),
+                    "{:,}".format(document_records.MAX_CELL_CHARS),
+                    "{:,}".format(CSV_CELL_READ_LIMIT),
+                    "{:,}".format(CSV_CELL_READ_LIMIT),
+                )
+            )
         raise DatasetUploadError(
             build_failure_report([{"row": 0, "column": "(file)", "message": message}], False),
             [{"row": 0, "column": "(file)", "message": message}],
@@ -219,12 +247,30 @@ def upload_data_to_data_instance(
             [{"row": 0, "column": "(file)", "message": message}],
         )
 
+    # A column name used twice would lose the first column silently (tablib builds each row as a dict)
+    if dataset_type == "DocumentRecord":
+        seen = set()
+        repeated = []
+        for name in imported_data.headers or []:
+            if name in seen and name not in repeated:
+                repeated.append(name)
+            seen.add(name)
+        if repeated:
+            message = (
+                "These column names are used more than once: %s. Rename them so that no column is lost."
+                % ", ".join(_clip(name, 60) for name in repeated[:10])
+            )
+            errors = [{"row": 0, "column": "(header)", "message": message}]
+            raise DatasetUploadError(build_failure_report(errors, False), errors)
+
     # Add the instance_id column to all rows in the dataset
     imported_data.append_col([pk] * len(imported_data), header="instance_id")
     data_headers = list(imported_data.headers)
 
     # Declare the appropriate resource map based on dataset type
     resource = RESOURCE_MAP[dataset_type]()
+    if hasattr(resource, "set_upload_context"):
+        resource.set_upload_context(filename=filename)
 
     missing = _missing_required_columns(resource, data_headers)
     if missing:
@@ -348,3 +394,106 @@ def deduplicate_dataset_instance_items(pk, deduplicate_field_list):
                 ]
 
     return f"Deleted {dataset_items_count} duplicate dataset items and {tasks_count} related tasks and {annotations_count} related annotations"
+
+
+#: The copy job saves items in transactions of this many (a record of a multi-table model is two rows, saved one by
+#: one: ``bulk_create`` refuses it).
+COPY_CHUNK = 500
+#: At most this many ids of items that could not be copied are named in the job's result.
+COPY_REPORTED_IDS = 20
+
+
+@shared_task(queue="default")
+def copy_instance_to_document_records(pk, source_pk):
+    """Copy every item of dataset instance ``source_pk`` into the DocumentRecord dataset instance ``pk``, so custom
+    questions can be used on old data (design spec B.1).
+
+    Every column of the item that belongs to the item's own type (not the shared bookkeeping columns, not links)
+    goes into ``fields_json`` under its column name; the ``language`` column (``input_language`` for a translation
+    pair) becomes the record's language. Each record notes where it came from in ``source_json``. Running the job
+    again does not duplicate anything. An item that cannot be stored (more than 512 KB of text) is skipped and
+    named in the result. The first argument is the target, called ``pk`` like the upload task's, so the dataset's
+    task history finds this job.
+
+    Raises ``ValueError`` for a target that is not a DocumentRecord dataset, a source that is one, or two datasets
+    of different organisations."""
+    target = DatasetInstance.objects.get(pk=pk)
+    source = DatasetInstance.objects.get(pk=source_pk)
+    if target.dataset_type != "DocumentRecord":
+        raise ValueError("The target dataset is not a DocumentRecord dataset.")
+    if source.dataset_type == "DocumentRecord":
+        raise ValueError("The source dataset is already a DocumentRecord dataset.")
+    if source.organisation_id_id != target.organisation_id_id:
+        raise ValueError("The two datasets belong to different organisations.")
+
+    model = apps.get_model("dataset", source.dataset_type)
+    columns = [
+        field
+        for field in model._meta.local_concrete_fields
+        if not field.primary_key and not field.is_relation
+    ]
+    items = model.objects.filter(instance_id=source).order_by("pk")
+    copied = 0
+    already = 0
+    total = 0
+    skipped = []
+
+    def copy_chunk(chunk):
+        nonlocal copied, already
+        keys = {
+            item.pk: document_records.copy_source_key(target.pk, source.pk, item.pk)
+            for item in chunk
+        }
+        present = set(
+            DocumentRecord.objects.filter(source_key__in=list(keys.values())).values_list(
+                "source_key", flat=True
+            )
+        )
+        with transaction.atomic():
+            for item in chunk:
+                if keys[item.pk] in present:
+                    already += 1
+                    continue
+                pairs = [
+                    (field.name, getattr(item, field.attname))
+                    for field in columns
+                    if field.name != "language"
+                ]
+                try:
+                    fields, cleaned = document_records.pack_fields(pairs)
+                except document_records.RecordTooLarge:
+                    skipped.append(item.pk)
+                    continue
+                provenance = {"kind": "copy", "from_instance": source.pk, "from_item": item.pk}
+                if cleaned:
+                    provenance["cleaned"] = cleaned
+                DocumentRecord.objects.create(
+                    instance_id=target,
+                    language=getattr(item, "language", None)
+                    or getattr(item, "input_language", None)
+                    or "",
+                    fields_json=fields,
+                    source_json=provenance,
+                    source_key=keys[item.pk],
+                )
+                copied += 1
+
+    chunk = []
+    for item in items.iterator(chunk_size=COPY_CHUNK):
+        total += 1
+        chunk.append(item)
+        if len(chunk) >= COPY_CHUNK:
+            copy_chunk(chunk)
+            chunk = []
+    if chunk:
+        copy_chunk(chunk)
+
+    message = "Copied %d of %d items into dataset %d." % (copied, total, target.pk)
+    if already:
+        message += " %d were already there." % already
+    if skipped:
+        message += " Skipped %d that were too large (item ids: %s)." % (
+            len(skipped),
+            ", ".join(str(i) for i in skipped[:COPY_REPORTED_IDS]),
+        )
+    return message

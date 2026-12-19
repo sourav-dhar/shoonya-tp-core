@@ -178,6 +178,20 @@ class SpeechConversationSerializer(serializers.ModelSerializer):
         fields = "__all__"
 
 
+class DocumentRecordSerializer(serializers.ModelSerializer):
+    """
+    Serializer for DocumentRecord data
+
+    Every column, including ``answers_json``, the hashes and the provenance: for the dataset owner's items table
+    only (``get_data_items`` is owner-only). NEVER use it for annotator-facing task data (P1-4a, P3 build their own
+    minimal data); a test fails when anything but ``get_data_items`` reaches it through ``SERIALIZER_MAP``.
+    """
+
+    class Meta:
+        model = DocumentRecord
+        fields = "__all__"
+
+
 # Define a mapping between dataset instance type and serializer
 SERIALIZER_MAP = {
     "SentenceText": SentenceTextSerializer,
@@ -189,6 +203,7 @@ SERIALIZER_MAP = {
     "BlockText": BlockTextSerializer,
     "Conversation": ConversationSerializer,
     "SpeechConversation": SpeechConversationSerializer,
+    "DocumentRecord": DocumentRecordSerializer,
 }
 
 # class CollectionDatasetSerializer(serializers.ModelSerializer):
