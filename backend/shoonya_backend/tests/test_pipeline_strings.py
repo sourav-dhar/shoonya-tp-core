@@ -314,6 +314,35 @@ class HostileStringTests(SimpleTestCase):
         self.assertEqual([p.code for p in problems_of(data)], ["wrong_type"])
 
 
+class EveryCodePointTests(SimpleTestCase):
+    def test_no_invisible_or_unassigned_character_is_accepted(self):
+        """The one that matters: walk the whole code space and look at what the rules let through."""
+        accepted_invisible = []
+        accepted_forbidden = []
+        for code in range(0x110000):
+            character = chr(code)
+            try:
+                check_owner_string("a" + character + "b", "x", 100, allow_newlines=True)
+            except SchemaError:
+                continue
+            if unicodedata.category(character) in (
+                "Cc",
+                "Cf",
+                "Cn",
+                "Co",
+                "Cs",
+                "Zl",
+                "Zp",
+                "Zs",
+            ):
+                accepted_invisible.append(code)
+            if character in "$<>":
+                accepted_forbidden.append(code)
+        # a space, a tab, a line feed, and the two joiners that Bengali and similar scripts need: nothing else
+        self.assertEqual(accepted_invisible, [0x09, 0x0A, 0x20, 0x200C, 0x200D])
+        self.assertEqual(accepted_forbidden, [])
+
+
 class AllowedStringTests(SimpleTestCase):
     def test_allowed_strings_pass_and_are_nfc(self):
         for name, payload in ALLOWED.items():
