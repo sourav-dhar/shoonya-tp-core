@@ -192,7 +192,7 @@ PY
 # records, anything but plain files and directories, owners other than root, unsafe modes, duplicate or
 # directory/file-confused members, unclean paths, data after the end of the tar stream (including a second gzip
 # member), an unpacked size or member count over the limits, and an archive without ./index.html.
-INSPECTOR_SHA256=b8ca927bc3d355566d69ecc0f4182e39a18f8b5af7ac542fb5bbfbdb745b0774   # frontend commit 283ad9e6 (pending the final hardened file)
+INSPECTOR_SHA256=bfa94e9f3766535ac35b8341bdd3321c45cdacbe0cb4c0f328183aa6fb21f781   # frontend commit 76b33d4b (PR 35, final)
 # the limits are set here, not read from the caller's environment (the inspector only lets a limit go down)
 INSPECTOR_ENV=(RELEASE_MAX_MEMBERS=5000 RELEASE_MAX_UNPACKED_BYTES=209715200 RELEASE_MAX_ARCHIVE_BYTES=209715200)   # 5000 members, 200 MB
 

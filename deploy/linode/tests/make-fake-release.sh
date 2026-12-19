@@ -191,7 +191,7 @@ def hdr(name, size=0, typ=b'0', link=b''):
     def put(off, b, ln): h[off:off + ln] = b[:ln].ljust(ln, b'\0')
     put(0, name, 100); put(100, b'0000644\0', 8); put(108, b'0000000\0', 8); put(116, b'0000000\0', 8)
     put(124, b'%011o\0' % size, 12); put(136, b'%011o\0' % 0, 12); put(148, b'        ', 8)
-    put(156, typ, 1); put(157, link, 100); put(257, b'ustar\0', 6); put(263, b'00', 2)
+    put(156, typ, 1); put(157, link, 100); put(257, b'ustar  \0', 8)   # the GNU magic, like the packer's own headers
     h[148:156] = b'%06o\0 ' % sum(h)
     return bytes(h)
 def pad(b): return b + b'\0' * ((-len(b)) % 512)

@@ -3,12 +3,23 @@
   pack <build-dir> <out.tar.gz>   reproducible tar.gz: sorted ./ paths, owner 0, fixed time and modes, gzip time 0
   inspect <archive>               refuse anything a server must not unpack (exit 1 with the reason on stdout)
 
-Used by package.sh, sign.sh and verify.sh. Standard library only. Member names in messages are shown with
-ascii() so that a hostile name cannot forge a log line.
+ROLE: this file is the one definition of "an archive a server may unpack". The frontend repository uses it in
+package.sh, sign.sh and verify.sh; the backend repository's frontend puller vendors a BYTE-IDENTICAL copy and runs
+`inspect` on every downloaded archive. Its sha256 is recorded in docs/handoff/vendored-copies.md and pinned by a test
+on both sides: change this file only together with that note, a new pin in the backend's tests and a new vendored copy.
+It imports nothing from either repository (standard library only).
+
+`inspect` has two passes. The first reads every 512-byte header as raw bytes and accepts only what `pack` and GNU tar
+write (magic `ustar  \0`, plain octal numbers, canonical checksum, empty prefix and link areas, types 0, 5 and L), so
+that Python's tarfile, bsdtar and GNU tar all see the same members. The second reads the members with tarfile and
+checks names, owners, modes, duplicates, sizes and the end of the stream.
+
+Member names in messages are shown with ascii() so that a hostile name cannot forge a log line.
 """
 import gzip
 import io
 import os
+import re
 import stat
 import sys
 import tarfile
@@ -17,6 +28,12 @@ MTIME = 1767225600  # 2026-01-01T00:00:00Z
 DIR_MODE = 0o755
 FILE_MODE = 0o644
 BAD_NAME = tuple(chr(c) for c in list(range(0, 32)) + [127]) + ("\\",)
+MAX_COMPONENT_BYTES = 255
+MAX_PATH_BYTES = 1000
+# Default limits: the same numbers as the server's puller (5000 members, 200 MB unpacked).
+DEFAULT_MAX_ARCHIVE_BYTES = 200_000_000
+DEFAULT_MAX_UNPACKED_BYTES = 200_000_000
+DEFAULT_MAX_MEMBERS = 5000
 
 
 def limit(name, default):
@@ -38,12 +55,20 @@ def check_name(name):
         return
     if any(c in name for c in BAD_NAME):
         raise Refused("member name has a control character or backslash: " + shown(name))
+    try:
+        raw = name.encode("utf-8")
+    except UnicodeEncodeError:
+        raise Refused("member name is not valid UTF-8: " + shown(name))
+    if len(raw) > MAX_PATH_BYTES:
+        raise Refused("member path is longer than %d bytes: " % MAX_PATH_BYTES + shown(name))
     parts = name.split("/")
     if parts[0] != "." or len(parts) < 2:
         raise Refused("member path does not start with ./: " + shown(name))
     for part in parts[1:]:
         if part in ("", ".", ".."):
             raise Refused("member path is not clean: " + shown(name))
+        if len(part.encode("utf-8")) > MAX_COMPONENT_BYTES:
+            raise Refused("a path component is longer than %d bytes: " % MAX_COMPONENT_BYTES + shown(name))
 
 
 def pack(build, out):
@@ -101,13 +126,89 @@ class Counting(io.RawIOBase):
         return data
 
 
+def read_exact(handle, size):
+    chunks = []
+    while size > 0:
+        chunk = handle.read(size)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        size -= len(chunk)
+    return b"".join(chunks)
+
+
+def octal_field(width):
+    return re.compile(rb"[0-7]{%d}\0" % (width - 1))
+
+
+# offset, end, pattern of the numeric fields of a header: digits only, then one NUL
+NUMERIC = (
+    ("mode", 100, 108, octal_field(8)),
+    ("uid", 108, 116, octal_field(8)),
+    ("gid", 116, 124, octal_field(8)),
+    ("size", 124, 136, octal_field(12)),
+    ("mtime", 136, 148, octal_field(12)),
+)
+HEADER_TYPES = (b"0", b"5", b"L")
+
+
+def strict_headers(path, max_unpacked, max_members):
+    """First pass: every header block is byte-for-byte the kind `pack` and GNU tar write."""
+    zero = b"\0" * 512
+    members = 0
+    with gzip.open(path, "rb") as gz:
+        stream = Counting(gz, max_unpacked)
+        while True:
+            block = read_exact(stream, 512)
+            if not block:
+                raise Refused("no end-of-archive marker")
+            if len(block) != 512:
+                raise Refused("a header block is cut short")
+            if block == zero:
+                if read_exact(stream, 512) != zero:
+                    raise Refused("the end-of-archive marker is not two zero blocks")
+                return
+            members += 1
+            if members > 2 * max_members + 1:
+                raise Refused("more than %d members" % max_members)
+            if block[257:265] != b"ustar  \0":
+                raise Refused("a header's magic is not the GNU ustar one")
+            for field, start, end, pattern in NUMERIC:
+                if not pattern.fullmatch(block[start:end]):
+                    raise Refused("a header's %s field is not plain octal digits" % field)
+            if block[148:156] != b"%06o\0 " % sum(block[:148] + b" " * 8 + block[156:]):
+                raise Refused("a header's checksum field is not in the canonical form")
+            if block[157:257].strip(b"\0") or block[345:512].strip(b"\0"):
+                raise Refused("a header's link name, prefix or extension area is not empty")
+            kind = block[156:157]
+            if kind not in HEADER_TYPES:
+                raise Refused("a header has the type %s" % ascii(kind))
+            size = int(block[124:135], 8)
+            if kind == b"5" and size:
+                raise Refused("a directory header has a size")
+            if kind == b"L" and size > 4096:
+                raise Refused("a long-name record is longer than 4096 bytes")
+            remaining = (size + 511) // 512 * 512
+            while remaining:
+                got = read_exact(stream, min(remaining, 1 << 20))
+                if not got:
+                    raise Refused("the archive ends inside a member")
+                remaining -= len(got)
+
+
 def inspect(path):
-    max_archive = limit("RELEASE_MAX_ARCHIVE_BYTES", 200_000_000)
-    max_unpacked = limit("RELEASE_MAX_UNPACKED_BYTES", 500_000_000)
-    max_members = limit("RELEASE_MAX_MEMBERS", 20000)
+    max_archive = limit("RELEASE_MAX_ARCHIVE_BYTES", DEFAULT_MAX_ARCHIVE_BYTES)
+    max_unpacked = limit("RELEASE_MAX_UNPACKED_BYTES", DEFAULT_MAX_UNPACKED_BYTES)
+    max_members = limit("RELEASE_MAX_MEMBERS", DEFAULT_MAX_MEMBERS)
     size = os.stat(path).st_size
     if size > max_archive:
         raise Refused("archive is over the limit of %d bytes" % max_archive)
+    try:
+        strict_headers(path, max_unpacked, max_members)
+    except Refused:
+        raise
+    except (OSError, EOFError, ValueError) as error:
+        raise Refused("not a readable gzip tar archive (%s)" % type(error).__name__)
     files, dirs = set(), set()
     explicit_dirs = set()
     count = 0
