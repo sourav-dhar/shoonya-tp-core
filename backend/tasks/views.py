@@ -107,8 +107,11 @@ def tasks_with_annotations_in(annotations, **conditions):
     was vacuumed while it was empty or half loaded, a project loaded a moment ago), the planner thinks every table
     holds one row, puts the ``DISTINCT`` part on the inner side of a nested loop and runs it again for every
     outer row: with 300 tasks the request ran for minutes, with 250 for 10 s. The ids are fetched with a plain
-    two table query and the tasks are looked up by primary key instead, which no statistics can turn into a
-    runaway plan."""
+    two table query and the tasks are looked up by primary key instead: no ``DISTINCT`` and no nested subquery is
+    left. This does not make every plan safe: the base queryset ``annotations`` still joins ``tasks_task`` (for
+    ``task__project_id_id``) and under the same statistics that join can still be a nested loop without
+    ``Materialize``, quadratic in the number of annotations of the user (10,000 annotations: about 4 s; 20,000:
+    about 15 s). It is the quadratic of the annotations of one user in one project, not the quartic of before."""
     task_ids = sorted(set(annotations.order_by().values_list("task_id", flat=True)))
     return Task.objects.filter(pk__in=task_ids, **conditions)
 
@@ -759,7 +762,7 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
                                     request.GET, "data", list(tasks.first().data.keys())
                                 )
                             )
-                        ann_filter1 = annotations_of_tasks(ann, tasks)
+                        ann_filter1 = annotations_of_tasks(ann, tasks).order_by("id")
                         task_objs = []
                         for an in ann_filter1:
                             task_obj = {}
