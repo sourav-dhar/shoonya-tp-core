@@ -107,3 +107,11 @@ class ThrottlingTests(SecurityTestCase):
         client = self.client_for(self.annotator, REMOTE_ADDR="198.51.100.12")
         for _ in range(15):
             self.assertEqual(client.get("/users/account/me/fetch/").status_code, 200)
+
+
+import unittest as _u
+
+
+class NegativeControl(_u.TestCase):
+    def test_negative_control_must_fail(self):
+        self.fail("negative control: this test is meant to fail")
