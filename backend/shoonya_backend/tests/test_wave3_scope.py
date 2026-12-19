@@ -419,3 +419,11 @@ class MinorItemTests(TenantTestCase):
     def test_the_transliteration_log_read_is_for_superusers(self):
         response = self.client_for(self.owner).get(f"/logs/transliteration_selection/?user_id={self.owner.id}")
         self.assertEqual(response.status_code, 403)
+
+
+import unittest as _u
+
+
+class NegativeControl(_u.TestCase):
+    def test_negative_control_must_fail(self):
+        self.fail("negative control: this test is meant to fail")
