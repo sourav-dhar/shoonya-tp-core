@@ -952,6 +952,139 @@ test_unknown_command_and_extra_arguments_are_usage_errors() {
   puller pull --bogus; assert_rc 2 "pull with an unknown flag"
 }
 
+# ---- 3.0-8a2: carry-forward and retention -----------------------------------------------------------------------
+
+tagn() { printf 'frontend-2026120%s-1000-aaaaaa%s' "$1" "$1"; }
+inode() { stat -c %i "$1"; }
+
+test_only_previous_manifest_chunks_are_carried_forward() {
+  deploy "$TA" --chunk-prefix a || return
+  deploy "$TB" --chunk-prefix b || return
+  deploy "$TC" --chunk-prefix c || return
+  local js=$T/r/releases
+  assert_exists "$js/$TC/static/js/c1.chunk.js"; assert_exists "$js/$TC/static/js/c2.chunk.js"
+  assert_exists "$js/$TC/static/js/b1.chunk.js"; assert_exists "$js/$TC/static/js/b2.chunk.js"
+  assert_absent "$js/$TC/static/js/a1.chunk.js"; assert_absent "$js/$TC/static/js/a2.chunk.js"
+  assert_eq "$(inode "$js/$TC/static/js/b1.chunk.js")" "$(inode "$js/$TB/static/js/b1.chunk.js")" "b1 is a hard link of the previous release's file"
+  assert_eq "$(stat -c %a "$js/$TC/static/js/b1.chunk.js")" 444 "mode of a carried file"
+  assert_eq "$(sort "$T/s/carried-$TC" | grep -c 'static/js/b[12].chunk.js')" 2 "carried record"
+  assert_eq "$(grep -c -e index.html -e a1.chunk -e c1.chunk "$T/s/carried-$TC")" 0 "the record names only carried files"
+  assert_eq "$(find "$js/$TC" -perm /222 | wc -l | tr -d ' ')" 0 "writable entries in the release"
+}
+
+test_carry_forward_never_overwrites_the_new_build() {
+  deploy "$TA" --chunk-prefix x || return
+  deploy "$TB" --chunk-prefix x || return
+  local js=$T/r/releases
+  grep -q "of $TB" "$js/$TB/static/js/x1.chunk.js" || fail "the new build's own chunk was replaced"
+  [ "$(inode "$js/$TB/static/js/x1.chunk.js")" != "$(inode "$js/$TA/static/js/x1.chunk.js")" ] || fail "the new build's chunk is a link to the old one"
+  assert_eq "$(grep -c x1.chunk "$T/s/carried-$TB")" 0 "carried record"
+}
+
+test_carry_forward_ignores_unsafe_manifest_paths() {
+  deploy "$TA" || return
+  local js=$T/r/releases
+  ln -s /etc/hostname "$js/$TA/static/js/lnk"
+  python3 -I - "$js/$TA/asset-manifest.json" <<'PY'
+import json, sys
+files = {
+    "ok": "/static/js/lazy1.chunk.js",
+    "up": "/static/../../x", "abs": "/etc/hostname", "norslash": "static/js/lazy2.chunk.js", "dir": "/static/js",
+    "link": "/static/js/lnk", "dslash": "/static//js/lazy2.chunk.js", "dots": "/static/js/../../index.html",
+    "space": "/static/ok bad.js", "num": 5, "dot": "/static/./js/lazy2.chunk.js", "nl": "/static/js/lazy2.chunk.js\n",
+}
+open(sys.argv[1], "w").write(json.dumps({"files": files}))
+PY
+  deploy "$TB" --chunk-prefix b || return
+  assert_exists "$js/$TB/static/js/lazy1.chunk.js"
+  assert_absent "$js/$TB/static/js/lazy2.chunk.js"; assert_absent "$js/$TB/static/js/lnk"; assert_absent "$js/x"; assert_absent "$T/r/x"
+  assert_eq "$(tr '\n' ' ' < "$T/s/carried-$TB")" "static/js/lazy1.chunk.js " "carried record"
+}
+
+test_carry_forward_survives_a_garbage_manifest() {
+  deploy "$TA" || return
+  printf 'not json {' > "$T/r/releases/$TA/asset-manifest.json"
+  deploy "$TB" --chunk-prefix b || return
+  assert_absent "$T/r/releases/$TB/static/js/lazy1.chunk.js"
+  assert_eq "$(wc -c < "$T/s/carried-$TB" | tr -d ' ')" 0 "carried record"
+}
+
+test_rollback_target_with_carried_chunks_passes_its_smoke_checks() {
+  prime || return
+  deploy "$TB" --chunk-prefix b || return; deploy "$TC" --chunk-prefix c || return
+  assert_exists "$T/r/releases/$TB/static/js/lazy1.chunk.js"   # carried from the first release
+  puller rollback "$TB"; assert_rc 0; assert_current "$TB"
+}
+
+test_retention_keeps_five_and_keep_markers() {
+  local i
+  : > "$T/s/keep-$(tagn 1)"; chown fpuller "$T/s/keep-$(tagn 1)"
+  for i in 1 2 3 4 5 6 7; do deploy "$(tagn $i)" || return; done
+  assert_eq "$(release_dirs)" "$(tagn 1) $(tagn 3) $(tagn 4) $(tagn 5) $(tagn 6) $(tagn 7) " "directories under releases/"
+  assert_current "$(tagn 7)"
+  assert_absent "$T/s/digest-$(tagn 2)"; assert_absent "$T/s/carried-$(tagn 2)"
+  assert_exists "$T/s/digest-$(tagn 1)"; assert_exists "$T/s/digest-$(tagn 7)"
+}
+
+test_retention_removes_read_only_releases_without_reopening_shared_files() {
+  PEXTRA=(FRONTEND_KEEP=1)
+  deploy "$TA" --chunk-prefix a || return
+  deploy "$TB" --chunk-prefix b || return   # carries a1/a2 from the first release (hard links)
+  deploy "$TC" --chunk-prefix c || return   # the first release is now pruned: only the live and the previous one stay
+  assert_eq "$(release_dirs)" "$TB $TC " "directories under releases/"
+  assert_exists "$T/r/releases/$TB/static/js/a1.chunk.js"
+  assert_eq "$(stat -c %a "$T/r/releases/$TB/static/js/a1.chunk.js")" 444 "mode of a file shared with a deleted release"
+  assert_eq "$(stat -c %a "$T/r/releases/$TB/static/js")" 555 "mode of a kept directory"
+  grep -q "chunk 1 of $TA" "$T/r/releases/$TB/static/js/a1.chunk.js" || fail "the shared file lost its content"
+}
+
+test_prune_never_deletes_current_or_previous() {
+  local i
+  for i in 1 2 3 4; do deploy "$(tagn $i)" || return; done
+  puller rollback "$(tagn 2)"; assert_rc 0; assert_current "$(tagn 2)"
+  PEXTRA=(FRONTEND_KEEP=1); puller prune
+  assert_rc 0; assert_contains "removed $(tagn 1)"; assert_contains "removed $(tagn 4)"
+  # kept: the live release (2), the newest release that is not skipped (3, also the previous one), nothing else
+  assert_eq "$(release_dirs)" "$(tagn 2) $(tagn 3) " "directories under releases/"
+  assert_current "$(tagn 2)"
+  assert_exists "$T/s/skip-$(tagn 4)"   # the marker outlives the directory
+  assert_absent "$T/s/digest-$(tagn 1)"; assert_absent "$T/s/digest-$(tagn 4)"
+}
+
+test_prune_ignores_foreign_names_and_symlinks() {
+  deploy "$TA" || return; deploy "$TB" || return
+  local old=frontend-20260101-0000-0000000
+  mkdir "$T/outside"; : > "$T/outside/precious"; ln -s "$T/outside" "$T/r/releases/$old"
+  mkdir "$T/r/releases/notes"; : > "$T/r/releases/readme"; : > "$T/r/releases/frontend-20260102-0000-0000000"
+  chown -R fpuller "$T/outside" "$T/r/releases/notes" "$T/r/releases/readme" "$T/r/releases/frontend-20260102-0000-0000000"
+  PEXTRA=(FRONTEND_KEEP=1); puller prune; assert_rc 0
+  assert_exists "$T/outside/precious"; assert_exists "$T/r/releases/$old"; assert_exists "$T/r/releases/notes"
+  assert_exists "$T/r/releases/readme"; assert_exists "$T/r/releases/frontend-20260102-0000-0000000"
+  assert_current "$TB"
+}
+
+test_prune_refuses_without_a_live_release() {
+  deploy "$TA" || return; deploy "$TB" || return
+  rm -f "$T/r/current"
+  puller prune; assert_rc 2; assert_eq "$(release_dirs)" "$TA $TB " "directories under releases/"
+  ln -s "$T/r/releases/$TA" "$T/r/current"; chown -h fpuller "$T/r/current"   # an absolute link is not a release link
+  PEXTRA=(FRONTEND_KEEP=1); puller prune; assert_rc 2; assert_eq "$(release_dirs)" "$TA $TB " "directories under releases/"
+}
+
+test_keep_must_be_a_positive_number() {
+  deploy "$TA" || return; deploy "$TB" || return
+  local v
+  for v in 0 abc -1; do PEXTRA=(FRONTEND_KEEP="$v"); puller prune; assert_rc 2 "FRONTEND_KEEP=$v"; done
+  assert_eq "$(release_dirs)" "$TA $TB " "directories under releases/"
+}
+
+test_history_stays_bounded() {
+  deploy "$TA" || return
+  local i; for i in $(seq 1 300); do printf '%s\n' "$TA"; done > "$T/s/history"; chown fpuller "$T/s/history"
+  puller prune; assert_rc 0
+  assert_eq "$(wc -l < "$T/s/history" | tr -d ' ')" 200 "history lines"
+}
+
 # ---- runner -----------------------------------------------------------------------------------------------
 
 ALL_CASES=$(declare -F | sed -n 's/^declare -f \(test_.*\)$/\1/p')
