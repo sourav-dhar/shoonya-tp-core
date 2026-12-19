@@ -229,7 +229,7 @@ DL="$STATE/incoming.$$"
 mkdir "$DL"
 
 # 1. the latest release
-curl -fsS --proto "$PROTO" --proto-redir "$PROTO" --max-redirs 5 --max-time 30 --max-filesize 1048576 \
+curl -q -fsS --proto "$PROTO" --proto-redir "$PROTO" --max-redirs 5 --max-time 30 --max-filesize 1048576 \
   -H 'Accept: application/vnd.github+json' -o "$DL/latest.json" -- "$API" 2>"$DL/curl.err" \
   || die 15 "could not fetch the latest release: $(head -c 200 "$DL/curl.err" | tr -c '[:print:]' '?')"
 : > "$STATE/last-success"
@@ -268,7 +268,7 @@ done
 # 2. download
 for n in "$ARCHIVE" SHA256SUMS SHA256SUMS.sig; do
   cap=$SMALL_CAP; [ "$n" != "$ARCHIVE" ] || cap=$ARCHIVE_CAP
-  if ! curl -fsSL --proto "$PROTO" --proto-redir "$PROTO" --max-redirs 5 --retry 3 --max-time 300 --max-filesize "$cap" \
+  if ! curl -q -fsSL --proto "$PROTO" --proto-redir "$PROTO" --max-redirs 5 --retry 3 --max-time 300 --max-filesize "$cap" \
        -o "$DL/$n" -- "${URL[$n]}" 2>/dev/null; then
     f=$(bump_failures "$TAG"); die 15 "download of $n failed (failure $f)"
   fi
