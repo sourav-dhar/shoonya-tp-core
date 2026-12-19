@@ -16,21 +16,42 @@
 # tag); 11 smoke failed (alert, skip); 13 another run holds the lock (quiet); 14 release incomplete (quiet);
 # 15 transient download, size or checksum failure (quiet); 17 the latest tag is older than `current` (alert once).
 #
-# Alerts are files in $FRONTEND_STATE_DIR/outbox/ (a root helper turns them into mail; 3.0-8a2). Environment:
+# Alerts are files in $FRONTEND_STATE_DIR/outbox/ (a root helper turns them into mail; 3.0-8a2). ALERT TEXT IS DATA
+# for that root helper, never code or header material: the helper must use a fixed subject chosen from the reason in
+# the file name, re-validate the first line (the tag) against the tag pattern, quote the body, and never copy any
+# detail into a mail header. The puller itself strips control characters from everything it logs or writes.
+#
+# Environment (all read by systemd from a root-owned file in production):
 #   FRONTEND_RELEASES_DIR [/opt/shoonya/frontend-releases]   FRONTEND_STATE_DIR [/opt/shoonya/frontend-state]
-#   FRONTEND_PULLER_API, FRONTEND_ASSET_URL_PREFIX, FRONTEND_CURL_PROTO [=https] (tests use =file)
 #   FRONTEND_ALLOWED_SIGNERS [/etc/shoonya/frontend-release.allowed_signers]
-#   FRONTEND_API_HOST (when set, the bundle must name https://<host>)   FRONTEND_MAX_FAILURES [6]
-#   FRONTEND_NOW (tests only: fixed UTC time YYYYMMDDHHMM)
+#   FRONTEND_API_HOST: REQUIRED for a real pull (the bundle must name https://<host>); a dry run may omit it
+#   FRONTEND_MAX_FAILURES [6]: checksum mismatches of one tag before it is refused for good
+# Test hooks, honoured ONLY when FRONTEND_TEST_MODE=1 (otherwise ignored, so a stray variable cannot redirect a
+# production pull): FRONTEND_PULLER_API, FRONTEND_ASSET_URL_PREFIX, FRONTEND_CURL_PROTO (tests use =file),
+# FRONTEND_NOW (fixed UTC time YYYYMMDDHHMM), FRONTEND_TEST_PATH, FRONTEND_ALLOW_NO_API_HOST=1.
+#
+# Notes. The API fetch has no -L on purpose: a renamed repository answers with a redirect, which ends in exit 15
+# until someone fixes the URL (the 8a2 stale-fetch alert reports it). Releases are made read-only after the smoke
+# checks, so anything that deletes one (stale cleanup here, retention in 8a2) must `chmod -R u+w` it first.
 set -euo pipefail
-umask 022
+umask 077   # mut:umask
+# (state files, the lock, the outbox and the download directory are private; extraction uses 022 below)
 export LC_ALL=C
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin   # mut:fixed-path
+unset TAR_OPTIONS   # mut:unset-tar-options
 
+TEST_MODE=0; [ "${FRONTEND_TEST_MODE:-}" = 1 ] && TEST_MODE=1   # mut:test-mode
+API=https://api.github.com/repos/sourav-dhar/shoonya-tp-studio/releases/latest
+PREFIX=https://github.com/sourav-dhar/shoonya-tp-studio/releases/download/
+PROTO="=https"
+NOW_OVERRIDE=""
+if [ "$TEST_MODE" = 1 ]; then
+  API=${FRONTEND_PULLER_API:-$API}; PREFIX=${FRONTEND_ASSET_URL_PREFIX:-$PREFIX}; PROTO=${FRONTEND_CURL_PROTO:-$PROTO}
+  NOW_OVERRIDE=${FRONTEND_NOW:-}
+  [ -z "${FRONTEND_TEST_PATH:-}" ] || export PATH=$FRONTEND_TEST_PATH
+fi
 REL=${FRONTEND_RELEASES_DIR:-/opt/shoonya/frontend-releases}
 STATE=${FRONTEND_STATE_DIR:-/opt/shoonya/frontend-state}
-API=${FRONTEND_PULLER_API:-https://api.github.com/repos/sourav-dhar/shoonya-tp-studio/releases/latest}
-PREFIX=${FRONTEND_ASSET_URL_PREFIX:-https://github.com/sourav-dhar/shoonya-tp-studio/releases/download/}
-PROTO=${FRONTEND_CURL_PROTO:-=https}
 ALLOWED=${FRONTEND_ALLOWED_SIGNERS:-/etc/shoonya/frontend-release.allowed_signers}
 API_HOST=${FRONTEND_API_HOST:-}
 MAX_FAILURES=${FRONTEND_MAX_FAILURES:-6}
@@ -44,7 +65,10 @@ DL=""        # this run's download directory
 INC=""       # releases/.incoming-<tag> until it is moved into place
 NEWLINK=""   # current.new.<pid> until it is renamed over `current`
 
-log() { printf '%s\n' "$*"; logger -t frontend-puller -- "$*" >/dev/null 2>&1 || true; }
+log() {   # control characters (other than newline) never reach the terminal or the journal
+  local msg; msg=$(printf '%s' "$*" | tr -c '[:print:]\n' '?')   # mut:log-sanitize
+  printf '%s\n' "$msg"; logger -t frontend-puller -- "$msg" >/dev/null 2>&1 || true
+}
 die() { local code=$1; shift; log "$*"; exit "$code"; }
 usage() { sed -n '2,/^set -e/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2; }
 
@@ -65,10 +89,13 @@ case "$cmd" in
 esac
 [[ $MAX_FAILURES =~ ^[0-9]+$ ]] || { echo "frontend-puller: FRONTEND_MAX_FAILURES must be a number" >&2; exit 2; }
 [[ $API_HOST =~ ^[A-Za-z0-9.-]*$ ]] || { echo "frontend-puller: FRONTEND_API_HOST is not a host name" >&2; exit 2; }
+if [ "$DRY" = 0 ] && [ -z "$API_HOST" ] && ! { [ "$TEST_MODE" = 1 ] && [ "${FRONTEND_ALLOW_NO_API_HOST:-}" = 1 ]; }; then   # mut:host-required
+  echo "frontend-puller: FRONTEND_API_HOST is not set; a real pull needs it for the bundle's API-origin check" >&2; exit 1
+fi
 
 # ---- helpers ----------------------------------------------------------------------------------------------
 
-now() { printf '%s' "${FRONTEND_NOW:-$(date -u +%Y%m%d%H%M)}"; }
+now() { printf '%s' "${NOW_OVERRIDE:-$(date -u +%Y%m%d%H%M)}"; }
 now_epoch() { local n; n=$(now); date -u -d "${n:0:8} ${n:8:2}:${n:10:2}" +%s; }
 
 # alert <reason> <tag or -> <detail>: one outbox file per tag and reason (per day when there is no tag)
@@ -77,7 +104,7 @@ alert() {
   if [ "$DRY" = 1 ]; then log "dry-run: would alert $reason"; return 0; fi
   if [ "$tag" = - ]; then marker="$STATE/alerted-$reason-$(now | cut -c1-8)"; else marker="$STATE/alerted-$tag-$reason"; fi
   [ ! -e "$marker" ] || return 0
-  epoch=$(now_epoch)
+  epoch=$(now_epoch) || return 1
   while :; do   # the file name has second resolution: take the next free second
     name="$STATE/outbox/$(date -u -d "@$((epoch + n))" +%Y%m%dT%H%M%SZ)-$reason.msg"
     [ ! -e "$name" ] && break
@@ -85,7 +112,7 @@ alert() {
   done
   tmp="$STATE/outbox/.tmp.$$"
   { printf '%s\n' "$tag"; printf '%s\n' "$detail" | tr -c '[:print:]\n\t' '?'; } | head -c 4096 > "$tmp"
-  mv -T "$tmp" "$name"
+  mv -T "$tmp" "$name" || return 1
   : > "$marker"
 }
 
@@ -93,14 +120,15 @@ alert() {
 reject() {
   local code=$1 reason=$2 tag=$3 detail=$4
   log "refused $tag: $detail"
-  alert "$reason" "$tag" "$detail"
-  if [ "$tag" != - ] && [ "$DRY" = 0 ]; then : > "$STATE/skip-$tag"; fi
+  if [ "$tag" != - ] && [ "$DRY" = 0 ]; then : > "$STATE/skip-$tag"; fi   # the marker first: a failing alert must not undo it
+  alert "$reason" "$tag" "$detail" || true   # mut:alert-nonfatal
   exit "$code"
 }
 
-# bump_failures <tag>: count a transient failure of this tag, print the new count
+# bump_failures <counter> <tag>: count a failure of this tag in its own counter file, print the new count.
+# Download failures and checksum mismatches are counted apart: network blips must not use up the checksum limit.
 bump_failures() {
-  local f="$STATE/failures-$1" n=0
+  local f="$STATE/$1-$2" n=0
   if [ -f "$f" ]; then n=$(head -c 12 "$f"); fi
   [[ $n =~ ^[0-9]+$ ]] || n=0
   n=$((n + 1))
@@ -108,9 +136,12 @@ bump_failures() {
   printf '%s' "$n"
 }
 
+# remove_tree <path>: releases are read-only once built, so make them writable first
+remove_tree() { chmod -R u+w "$1" 2>/dev/null || true; rm -rf "$1"; }
+
 cleanup() {
-  if [ -n "$DL" ]; then rm -rf "$DL"; fi
-  if [ -n "$INC" ]; then rm -rf "$INC"; fi
+  if [ -n "$DL" ]; then remove_tree "$DL"; fi
+  if [ -n "$INC" ]; then remove_tree "$INC"; fi
   if [ -n "$NEWLINK" ]; then rm -f "$NEWLINK"; fi
 }
 
@@ -154,8 +185,9 @@ PY
 )
 
 PY_LIST=$(cat <<'PY'
-import sys, tarfile
+import re, sys, tarfile
 MAX_MEMBERS, MAX_BYTES = 5000, 200 * 1024 * 1024
+NAME = re.compile(r'\./[A-Za-z0-9._@+/-]+')   # a build has no spaces, no non-ASCII, no control characters
 def bad(why):
     sys.stderr.write(why + '\n')
     sys.exit(1)
@@ -163,16 +195,18 @@ try:
     tf = tarfile.open(sys.argv[1], 'r:gz')
 except Exception:
     bad('archive unreadable')
-count = total = 0
+count = total = listed = 0
 try:
     for m in tf:
         count += 1
         n = m.name
         if count > MAX_MEMBERS: bad('too many members')  # mut:tar-count
         if m.type not in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE): bad('a member is not a plain file or directory')  # mut:tar-type
-        if '\0' in n or '\n' in n or '\r' in n: bad('control character in a member name')  # mut:tar-ctrl
-        if n != '.' and not n.startswith('./'): bad('a member name does not start with ./')  # mut:tar-prefix
+        if m.pax_headers or m.sparse is not None: bad('pax or sparse headers are not allowed')  # mut:tar-pax
+        if n != '.' and not NAME.fullmatch(n): bad('a member name is not ./ followed by characters from A-Za-z0-9._@+/- (a space, non-ASCII or control character, or no ./ prefix)')  # mut:tar-names
         if '..' in n.split('/'): bad('.. in a member name')  # mut:tar-dotdot
+        if n != '.' and any(c == '' or c == '-' or c[0] == '-' or (c[0] == '.' and c != '..') for c in n.split('/')[1:]): bad('an empty, dot or dash-leading name component')  # mut:tar-dot
+        if n != '.': listed += 1
         total += m.size if m.isreg() else 0
         if total > MAX_BYTES: bad('unpacked size over the limit')  # mut:tar-size
 except SystemExit:
@@ -180,6 +214,15 @@ except SystemExit:
 except Exception:
     bad('archive unreadable')
 if count == 0: bad('archive is empty')
+# tarfile stops silently at a damaged header and lists only what came before it; GNU tar keeps scanning. Prove
+# that nothing but end-of-archive padding follows the last member listed.
+try:
+    tf.fileobj.seek(tf.offset)
+    rest = tf.fileobj.read((1 << 20) + 1)
+except Exception:
+    bad('archive unreadable')
+if len(rest) > (1 << 20) or rest.strip(b'\0'): bad('data after the last member (a damaged header hides the rest from the listing)')  # mut:tar-trailing
+print(listed)
 PY
 )
 
@@ -198,6 +241,8 @@ if b'id="root"' not in html: bad('index.html has no root element')  # mut:smoke-
 if b'<title>Shoonya TP Studio</title>' not in html: bad('index.html has the wrong title')  # mut:smoke-title
 m = re.search(rb'/static/js/main\.[A-Za-z0-9._-]+\.js', html)
 if not m or not os.path.isfile(os.path.join(root, m.group(0).decode().lstrip('/'))): bad('the main bundle named by index.html is missing')  # mut:smoke-main
+srcs = re.findall(rb'<script\b[^>]*?\bsrc\s*=\s*["\']?([^"\'\s>]+)', html, re.I)
+if any(re.match(rb'(?i)([a-z][a-z0-9+.-]*:|//)', s) for s in srcs): bad('index.html loads a script from another origin')  # mut:smoke-script-origin
 try:
     files = json.load(open(os.path.join(root, 'asset-manifest.json'), 'rb'))['files']
     values = list(files.values())
@@ -205,33 +250,43 @@ except Exception:
     bad('asset-manifest.json is unreadable')
 missing = [v for v in values if not isinstance(v, str) or '..' in v.split('/') or not os.path.isfile(os.path.join(root, v.lstrip('/')))]
 if missing: bad('asset-manifest.json names a file the build does not hold')  # mut:smoke-manifest
-total = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(root) for f in fs)
+allfiles = [os.path.relpath(os.path.join(d, f), root) for d, _, fs in os.walk(root) for f in fs]
+listed = {v.lstrip('/') for v in values}
+unlisted = [f for f in allfiles if f.startswith('static/') and f not in listed and not f.endswith('.LICENSE.txt')]
+if unlisted: bad('a file under static/ is not in asset-manifest.json')  # mut:smoke-unlisted
+if any(os.path.basename(f).startswith('service-worker') for f in allfiles): bad('a service worker file is present')  # mut:smoke-sw
+if any(os.path.getsize(os.path.join(root, f)) > 50 * 1024 * 1024 for f in allfiles): bad('a file is over 50 MB')  # mut:smoke-filecap
+total = sum(os.path.getsize(os.path.join(root, f)) for f in allfiles)
 if not (1024 * 1024 <= total <= 200 * 1024 * 1024): bad('build size is outside 1-200 MB')  # mut:smoke-size
 js = os.path.join(root, 'static', 'js')
-hit = any(('https://' + host).encode() in open(os.path.join(js, f), 'rb').read() for f in os.listdir(js) if f.endswith('.js')) if os.path.isdir(js) else False
+DELIM = rb'(?:[/"\'`\\\s]|$)'  # mut:host-delim
+origin = re.compile(re.escape(('https://' + host).encode()) + DELIM)   # the host must END at a delimiter
+hit = any(origin.search(open(os.path.join(js, f), 'rb').read()) for f in os.listdir(js) if f.endswith('.js')) if os.path.isdir(js) else False
 if host and not hit: bad('no bundle names the expected API origin')  # mut:smoke-host
 PY
 )
 
 # ---- the pull ---------------------------------------------------------------------------------------------
 
+# setup problems are exit 1 and never a verdict on a release: no skip marker, no alert
+for t in ssh-keygen python3 curl tar sha256sum flock find du head; do command -v "$t" >/dev/null 2>&1 || die 1 "required tool is missing: $t"; done   # mut:setup-tools
+grep -Eqs '^frontend-release namespaces="shoonya-frontend-release" ssh-ed25519 [A-Za-z0-9+/=]+( .*)?$' "$ALLOWED" || die 1 "the allowed-signers file is missing, unreadable or has no usable key line"   # mut:setup-signers
 mkdir -p "$STATE/outbox" "$REL/releases" 2>/dev/null || die 1 "cannot create the state and releases directories"
 if [ ! -w "$STATE" ] || [ ! -w "$STATE/outbox" ] || [ ! -w "$REL" ] || [ ! -w "$REL/releases" ]; then die 1 "the state or releases directory is not writable"; fi   # mut:writable
-[ -r "$ALLOWED" ] || die 1 "the allowed-signers file is not readable"   # mut:allowed-file
 
 exec 9>"$STATE/puller.lock"
 flock -n 9 || die 13 "another run holds the lock"   # mut:lock
 : > "$STATE/last-run-start"
 
 trap cleanup EXIT   # mut:cleanup-trap
-rm -rf "$REL"/current.new.* "$REL"/releases/.incoming-* "$STATE"/incoming.*   # mut:cleanup-stale
+rm -f "$REL"/current.new.*; for d in "$REL"/releases/.incoming-* "$STATE"/incoming.*; do [ ! -e "$d" ] || remove_tree "$d"; done   # mut:cleanup-stale
 DL="$STATE/incoming.$$"
 mkdir "$DL"
 
 # 1. the latest release
 curl -q -fsS --proto "$PROTO" --proto-redir "$PROTO" --max-redirs 5 --max-time 30 --max-filesize 1048576 \
   -H 'Accept: application/vnd.github+json' -o "$DL/latest.json" -- "$API" 2>"$DL/curl.err" \
-  || die 15 "could not fetch the latest release: $(head -c 200 "$DL/curl.err" | tr -c '[:print:]' '?')"
+  || die 15 "could not fetch the latest release: $(head -c 200 "$DL/curl.err")"
 : > "$STATE/last-success"
 parsed=$(python3 -I -c "$PY_PARSE" "$DL/latest.json" 2>/dev/null) || reject 10 verify-failed - "release JSON is malformed or names an unacceptable tag"   # mut:json-parse
 
@@ -249,10 +304,14 @@ if [ "$DRAFT$PRE" != 00 ]; then log "ignoring $TAG: draft or prerelease"; exit 0
 [ ! -e "$STATE/skip-$TAG" ] || die 0 "skipping $TAG (refused earlier)"   # mut:skip-marker
 cur=$(readlink "$REL/current" 2>/dev/null || true)
 [ "$cur" != "releases/$TAG" ] || die 0 "up to date ($TAG)"
-cur=${cur#releases/}
-if [[ $cur =~ $TAG_RE ]] && [[ "${TAG:9:13}" < "${cur:9:13}" ]]; then   # mut:older-tag
-  alert older-tag "$TAG" "the latest release $TAG is older than the live $cur; use rollback by hand"
-  die 17 "refusing $TAG: older than the live $cur"
+if [ -e "$REL/current" ] || [ -L "$REL/current" ]; then   # a missing current is a first install and has nothing to compare
+  # a current that is not releases/<tag> (an absolute link, a plain directory) cannot be compared: refuse rather than skip the replay check
+  [[ $cur =~ ^releases/frontend-[0-9]{8}-[0-9]{4}-[0-9a-f]{7}$ ]] || { alert older-tag "$TAG" "current is not a link to releases/<tag>; the replay check cannot run" || true; die 17 "refusing $TAG: current is not a release link"; }   # mut:current-valid
+  cur=${cur#releases/}
+  if [[ "${TAG:9:13}" < "${cur:9:13}" ]]; then   # mut:older-tag
+    alert older-tag "$TAG" "the latest release $TAG is older than the live $cur; use rollback by hand" || true
+    die 17 "refusing $TAG: older than the live $cur"
+  fi
 fi
 
 ARCHIVE="$TAG.tar.gz"
@@ -270,39 +329,44 @@ for n in "$ARCHIVE" SHA256SUMS SHA256SUMS.sig; do
   cap=$SMALL_CAP; [ "$n" != "$ARCHIVE" ] || cap=$ARCHIVE_CAP
   if ! curl -q -fsSL --proto "$PROTO" --proto-redir "$PROTO" --max-redirs 5 --retry 3 --max-time 300 --max-filesize "$cap" \
        -o "$DL/$n" -- "${URL[$n]}" 2>/dev/null; then
-    f=$(bump_failures "$TAG"); die 15 "download of $n failed (failure $f)"
+    f=$(bump_failures failures "$TAG"); die 15 "download of $n failed (failure $f)"
   fi
-  [ "$(stat -c %s "$DL/$n")" = "${SIZE[$n]}" ] || { f=$(bump_failures "$TAG"); die 15 "$n has the wrong size (failure $f)"; }   # mut:size-match
+  [ "$(stat -c %s "$DL/$n")" = "${SIZE[$n]}" ] || { f=$(bump_failures failures "$TAG"); die 15 "$n has the wrong size (failure $f)"; }   # mut:size-match
 done
 
 # 3. signature, then SHA256SUMS format and name, then checksum
 ssh-keygen -Y verify -f "$ALLOWED" -I frontend-release -n shoonya-frontend-release -s "$DL/SHA256SUMS.sig" < "$DL/SHA256SUMS" >/dev/null 2>&1 || reject 10 verify-failed "$TAG" "signature check failed"   # mut:signature
 python3 -I -c "$PY_SUMS" "$TAG" "$DL/SHA256SUMS" || reject 10 verify-failed "$TAG" "SHA256SUMS is not exactly one line naming $ARCHIVE"
 if ! (cd "$DL" && sha256sum -c --status --strict SHA256SUMS); then   # mut:checksum
-  f=$(bump_failures "$TAG")
+  f=$(bump_failures checksum-failures "$TAG")   # mut:cs-counter
   [ "$f" -lt "$MAX_FAILURES" ] || reject 10 verify-failed "$TAG" "the checksum of $ARCHIVE still does not match after $f tries"
   die 15 "checksum mismatch (failure $f of $MAX_FAILURES)"
 fi
 
-# 4. the archive's listing, then extraction
-why=$(python3 -I -c "$PY_LIST" "$DL/$ARCHIVE" 2>&1 >/dev/null) || reject 10 verify-failed "$TAG" "archive refused: $(printf '%s' "$why" | head -c 200)"
+# 4. the archive's listing, then extraction, then a look at what was extracted
+listing=$(python3 -I -c "$PY_LIST" "$DL/$ARCHIVE" 2>"$DL/py.err") || reject 10 verify-failed "$TAG" "archive refused: $(head -c 200 "$DL/py.err")"
 INC="$REL/releases/.incoming-$TAG"
 mkdir "$INC"
-tar -xzf "$DL/$ARCHIVE" --no-same-owner --no-same-permissions -C "$INC" 2>/dev/null || reject 10 verify-failed "$TAG" "the archive could not be extracted"
-chmod -R u=rwX,go=rX "$INC"
+( umask 022; tar -xzf "$DL/$ARCHIVE" --no-same-owner --no-same-permissions --no-overwrite-dir --force-local -C "$INC" ) 2>/dev/null || reject 10 verify-failed "$TAG" "the archive could not be extracted"   # mut:tar-rc
+chmod -R u=rwX,go=rX "$INC"   # mut:chmod
+odd=$(find "$INC" \( -type l -o ! \( -type f -o -type d \) \) -print -quit)
+[ -z "$odd" ] || reject 10 verify-failed "$TAG" "an extracted entry is not a plain file or directory"   # mut:tree-links
+[ "$(find "$INC" -mindepth 1 | wc -l | tr -d ' ')" = "$listing" ] || reject 10 verify-failed "$TAG" "the extracted tree does not match the archive listing"   # mut:tree-count
+[ "$(du -sb "$INC" | cut -f1)" -le "$((ARCHIVE_CAP + 5001 * 4096))" ] || reject 10 verify-failed "$TAG" "the extracted tree is larger than the limit"   # mut:tree-du
 
 # 5. smoke checks
 why=$(python3 -I -c "$PY_SMOKE" "$INC" "$API_HOST" 2>&1 >/dev/null) || reject 11 smoke-failed "$TAG" "smoke check failed: $(printf '%s' "$why" | head -c 200)"
 if [ "$DRY" = 1 ]; then log "would deploy $TAG"; exit 0; fi
+chmod -R a-w "$INC"   # mut:readonly
 
 # 6. put it in place: the directory first, then one rename of the symlink
-if [ -e "$REL/releases/$TAG" ] || [ -L "$REL/releases/$TAG" ]; then rm -rf "${REL:?}/releases/$TAG"; fi
+if [ -e "$REL/releases/$TAG" ] || [ -L "$REL/releases/$TAG" ]; then remove_tree "${REL:?}/releases/$TAG"; fi
 mv -T "$INC" "$REL/releases/$TAG"
 INC=""
 NEWLINK="$REL/current.new.$$"
 ln -s "releases/$TAG" "$NEWLINK"
-mv -T "$NEWLINK" "$REL/current"
+mv -T "$NEWLINK" "$REL/current"   # mut:swap-atomic
 NEWLINK=""
 printf '%s\n' "$TAG" >> "$STATE/history"
-rm -f "$STATE/failures-$TAG"
+rm -f "$STATE/failures-$TAG" "$STATE/checksum-failures-$TAG"
 log "deployed $TAG"

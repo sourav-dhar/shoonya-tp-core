@@ -468,6 +468,14 @@ test_garbage_block_hiding_a_symlink_is_rejected_by_the_listing() {
   assert_absent "$T/r/releases/.incoming-$TB"
 }
 
+test_garbage_block_hiding_a_symlink_never_gets_in() {
+  # the same archive, judged only by its outcome (each defence layer is proven alone with this case)
+  prime || return
+  release "$TB" --evil gap-symlink; puller
+  assert_rc 10; assert_untouched
+  assert_eq "$(find "$T/r" -name leak | wc -l | tr -d ' ')" 0 "leaked symlinks anywhere under the releases directory"
+}
+
 test_archive_that_tar_cannot_extract_is_rejected() {
   # the listing is clean (a file ./coll, then ./coll/b) but GNU tar exits 2
   prime || return
@@ -495,7 +503,7 @@ test_global_pax_path_is_rejected() {
 
 test_names_outside_the_allow_list_are_rejected() {
   prime || return
-  release "$TB" --evil space; puller; assert_rc 10 "a space in a name"; assert_untouched; assert_alert_mentions "characters outside"
+  release "$TB" --evil space; puller; assert_rc 10 "a space in a name"; assert_untouched; assert_alert_mentions "A-Za-z0-9._@+/-"
   release "$TC" --evil unicode; puller; assert_rc 10 "a non-ASCII name"; assert_untouched
 }
 
