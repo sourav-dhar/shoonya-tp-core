@@ -1,0 +1,46 @@
+<View>
+  <Style>.ant-input { font-size: large; }</Style>
+  <View>
+    <Header value="Document" size="4"/>
+    <Text name="f_text" value="$f_text"/>
+    <Header value="Source address - $f_url" size="6"/>
+    <Header value="Language score - $f_language_score" size="6"/>
+  </View>
+  <View>
+    <Header value="Keep this document?" size="4"/>
+    <Choices name="q_decision" toName="f_text" choice="single-radio" showInline="true" required="true" requiredMessage="Please answer: Keep this document?">
+      <Choice value="Keep" alias="keep" hotkey="k"/>
+      <Choice value="Drop" alias="drop" hotkey="d"/>
+    </Choices>
+    <Header value="Keep - Readable text in the stated language" size="6"/>
+  </View>
+  <View visibleWhen="choice-selected" whenTagName="q_decision" whenChoiceValue="drop">
+    <Header value="Why drop it?" size="4"/>
+    <Choices name="q_drop_reasons" toName="f_text" choice="multiple" required="true" requiredMessage="Please answer: Why drop it?">
+      <Choice value="Spam or advertising" alias="spam_ads"/>
+      <Choice value="Menus, cookie notices, boilerplate" alias="boilerplate"/>
+      <Choice value="Machine-generated or machine-translated" alias="machine_generated"/>
+      <Choice value="Wrong language" alias="wrong_language"/>
+      <Choice value="Mixed languages" alias="mixed_language"/>
+      <Choice value="Adult content" alias="adult"/>
+      <Choice value="Hateful or toxic" alias="hate_or_toxic"/>
+      <Choice value="Personal data" alias="personal_data"/>
+      <Choice value="Garbled or truncated" alias="garbled"/>
+      <Choice value="Other" alias="other"/>
+    </Choices>
+  </View>
+  <View>
+    <Header value="Content quality" size="4"/>
+    <Choices name="q_quality" toName="f_text" choice="single-radio" showInline="true">
+      <Choice value="1 - Very poor" alias="1"/>
+      <Choice value="2" alias="2"/>
+      <Choice value="3 - Acceptable" alias="3"/>
+      <Choice value="4" alias="4"/>
+      <Choice value="5 - Excellent" alias="5"/>
+    </Choices>
+  </View>
+  <View>
+    <Header value="Comment (optional)" size="4"/>
+    <TextArea name="q_note" toName="f_text" rows="2" maxSubmissions="1" editable="true" transcription="true"/>
+  </View>
+</View>

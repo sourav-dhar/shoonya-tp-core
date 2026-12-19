@@ -1,0 +1,116 @@
+{
+  "format": 1,
+  "title": "Toxicity",
+  "instructions": "Read the text and say whether it is toxic. When it is, choose every category that applies, rate how severe it is, and mark the offensive words if you can. Choose unsure when you cannot tell without more context.",
+  "fields": [
+    {
+      "name": "text",
+      "title": "Text",
+      "type": "long_text",
+      "source": "text",
+      "primary": true
+    }
+  ],
+  "questions": [
+    {
+      "name": "toxic",
+      "title": "Is this text toxic?",
+      "type": "single_choice",
+      "required": true,
+      "layout": "inline",
+      "options": [
+        {
+          "code": "not_toxic",
+          "label": "Not toxic",
+          "hotkey": "n"
+        },
+        {
+          "code": "toxic",
+          "label": "Toxic",
+          "hotkey": "t"
+        },
+        {
+          "code": "unsure",
+          "label": "Unsure"
+        }
+      ]
+    },
+    {
+      "name": "categories",
+      "title": "Which kinds of toxicity?",
+      "type": "multi_choice",
+      "required": true,
+      "min_selected": 1,
+      "visible_when": {
+        "question": "toxic",
+        "any_of": [
+          "toxic"
+        ]
+      },
+      "options": [
+        {
+          "code": "insult",
+          "label": "Insult"
+        },
+        {
+          "code": "identity_hate",
+          "label": "Hate against a group"
+        },
+        {
+          "code": "threat",
+          "label": "Threat"
+        },
+        {
+          "code": "sexual",
+          "label": "Sexual content"
+        },
+        {
+          "code": "profanity",
+          "label": "Profanity"
+        },
+        {
+          "code": "self_harm",
+          "label": "Self-harm"
+        },
+        {
+          "code": "harassment",
+          "label": "Harassment"
+        }
+      ]
+    },
+    {
+      "name": "severity",
+      "title": "How severe is it?",
+      "type": "rating",
+      "min": 1,
+      "max": 3,
+      "widget": "scale",
+      "required": true,
+      "visible_when": {
+        "question": "toxic",
+        "any_of": [
+          "toxic"
+        ]
+      },
+      "scale_labels": {
+        "1": "Mild",
+        "2": "Moderate",
+        "3": "Severe"
+      }
+    },
+    {
+      "name": "spans",
+      "title": "Mark the offensive words (optional)",
+      "type": "span_labels",
+      "labels": [
+        {
+          "code": "offensive",
+          "label": "Offensive",
+          "description": "The words that make the text toxic",
+          "hotkey": "o",
+          "colour": "red"
+        }
+      ]
+    }
+  ]
+}

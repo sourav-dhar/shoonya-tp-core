@@ -1,0 +1,17 @@
+<View>
+  <Style>.ant-input { font-size: large; }</Style>
+  <View>
+    <Header value="Text" size="4"/>
+    <Text name="f_text" value="$f_text"/>
+  </View>
+  <View>
+    <Header value="Mark the entities" size="4"/>
+    <Labels name="q_entities" toName="f_text">
+      <Label value="Person" alias="person" background="#1b7f3b" hotkey="p" hint="A named person"/>
+      <Label value="Place" alias="place" background="#a8232b" hotkey="l" hint="A named place"/>
+      <Label value="Organisation" alias="organisation" background="#1f5fa8" hotkey="o" hint="A named organisation"/>
+      <Label value="Date" alias="date" background="#946000" hotkey="d" hint="A date or a time"/>
+      <Label value="Other" alias="other" background="#5f6368" hotkey="x" hint="A name that fits none of the others"/>
+    </Labels>
+  </View>
+</View>
