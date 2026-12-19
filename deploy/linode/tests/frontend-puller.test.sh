@@ -1463,6 +1463,16 @@ test_alert_never_overwrites_an_existing_file() {
   assert_eq "$(outbox_count)" 2 "files"
 }
 
+test_status_shows_what_the_mail_helper_did_today() {
+  mkdir "$T/hstate"; local day; day=$(date -u +%Y%m%d)
+  printf '7\n' > "$T/hstate/total-$day"; printf '3\n' > "$T/hstate/suppressed-$day"; printf '2\n' > "$T/hstate/lock-busy-$day"
+  printf 'evil\033[31m\n' > "$T/hstate/failed-$day"
+  PEXTRA=(FRONTEND_ALERT_STATE_DIR="$T/hstate"); puller status
+  assert_rc 0; assert_contains "mail helper today: sent 7, suppressed 3, lock busy 2, failed attempts 0"
+  case "$OUT" in *$'\033'*) fail "status echoed a control character" ;; esac
+  PEXTRA=(FRONTEND_ALERT_STATE_DIR="$T/nothing"); puller status; assert_contains "mail helper today: no counters"
+}
+
 # ---- runner -----------------------------------------------------------------------------------------------
 
 ALL_CASES=$(declare -F | sed -n 's/^declare -f \(test_.*\)$/\1/p')
