@@ -62,6 +62,8 @@ ALLOWED=${FRONTEND_ALLOWED_SIGNERS:-/etc/shoonya/frontend-release.allowed_signer
 API_HOST=${FRONTEND_API_HOST:-}
 MAX_FAILURES=${FRONTEND_MAX_FAILURES:-6}
 KEEP=${FRONTEND_KEEP:-5}
+MIN_FREE_MB=${FRONTEND_MIN_FREE_MB:-200}
+STALE_HOURS=${FRONTEND_STALE_HOURS:-24}
 APP_HOST=${FRONTEND_APP_HOST:-}
 HTTP_CHECK=1; [ "$TEST_MODE" = 1 ] && HTTP_CHECK=${FRONTEND_HTTP_CHECK:-1}
 
@@ -102,6 +104,8 @@ case "$cmd" in
   *) usage; exit 2 ;;
 esac
 if [ -n "$TARGET" ] && ! [[ $TARGET =~ $TAG_RE ]]; then echo "frontend-puller: '$TARGET' is not a release tag" >&2; exit 2; fi   # mut:target-tag
+[[ $MIN_FREE_MB =~ ^[0-9]{1,9}$ ]] || { echo "frontend-puller: FRONTEND_MIN_FREE_MB must be a number" >&2; exit 2; }   # mut:numbers-valid
+[[ $STALE_HOURS =~ ^[0-9]{1,6}$ ]] || { echo "frontend-puller: FRONTEND_STALE_HOURS must be a number" >&2; exit 2; }
 [[ $KEEP =~ ^[1-9][0-9]{0,3}$ ]] || { echo "frontend-puller: FRONTEND_KEEP must be a number from 1 to 9999" >&2; exit 2; }   # mut:keep-valid
 [[ $MAX_FAILURES =~ ^[0-9]+$ ]] || { echo "frontend-puller: FRONTEND_MAX_FAILURES must be a number" >&2; exit 2; }
 [[ $APP_HOST =~ ^([A-Za-z0-9][A-Za-z0-9.-]{0,252})?$ ]] || { echo "frontend-puller: FRONTEND_APP_HOST is not a host name" >&2; exit 2; }   # mut:app-host-valid
@@ -119,12 +123,25 @@ post_swap_enabled() { [ -n "$APP_HOST" ] && [ "$HTTP_CHECK" = 1 ]; }
 now() { printf '%s' "${NOW_OVERRIDE:-$(date -u +%Y%m%d%H%M)}"; }
 now_epoch() { local n; n=$(now); date -u -d "${n:0:8} ${n:8:2}:${n:10:2}" +%s; }
 
-# alert <reason> <tag or -> <detail>: one outbox file per tag and reason (per day when there is no tag)
+# alert <reason> <tag or -> <detail>: queue one outbox file (a root helper turns it into a mail).
+# Rate limits: once per tag and reason (once per day when there is no tag), and at most ALERT_CAP files per reason per
+# day however many tags a signer publishes. A manual rollback is an operator's action and has no per-tag limit.
+ALERT_CAP=5
 alert() {
-  local reason=$1 tag=$2 detail=$3 marker epoch n=0 name tmp
+  local reason=$1 tag=$2 detail=$3 marker="" counter sent=0 epoch n=0 name tmp
   if [ "$DRY" = 1 ]; then log "dry-run: would alert $reason"; return 0; fi
-  if [ "$tag" = - ]; then marker="$STATE/alerted-$reason-$(now | cut -c1-8)"; else marker="$STATE/alerted-$tag-$reason"; fi
-  [ ! -e "$marker" ] || return 0
+  if [ "$reason" != manual-rollback ]; then
+    if [ "$tag" = - ]; then marker="$STATE/alerted-$reason-$(now | cut -c1-8)"; else marker="$STATE/alerted-$tag-$reason"; fi
+    [ ! -e "$marker" ] || return 0   # mut:alert-dedup
+  fi
+  counter="$STATE/alert-count-$reason-$(now | cut -c1-8)"
+  if [ -f "$counter" ]; then sent=$(head -c 6 "$counter"); fi
+  [[ $sent =~ ^[0-9]+$ ]] || sent=0
+  if [ "$sent" -ge "$ALERT_CAP" ]; then   # mut:alert-cap
+    log "alert suppressed ($reason): $ALERT_CAP already queued today"
+    if [ -n "$marker" ]; then : > "$marker"; fi
+    return 0
+  fi
   epoch=$(now_epoch) || return 1
   while :; do   # the file name has second resolution: take the next free second
     name="$STATE/outbox/$(date -u -d "@$((epoch + n))" +%Y%m%dT%H%M%SZ)-$reason.msg"
@@ -134,7 +151,8 @@ alert() {
   tmp="$STATE/outbox/.tmp.$$"
   { printf '%s\n' "$tag"; printf '%s\n' "$detail" | tr -c '[:print:]\n\t' '?'; } | head -c 4096 > "$tmp"
   mv -T "$tmp" "$name" || return 1
-  : > "$marker"
+  printf '%s\n' "$((sent + 1))" > "$counter"
+  if [ -n "$marker" ]; then : > "$marker"; fi
 }
 
 # reject <code> <reason> <tag or -> <detail>: alert, skip this tag from now on, exit
@@ -430,6 +448,7 @@ retain() {
     rm -f -- "$STATE/digest-$t" "$STATE/carried-$t"
     log "removed $t"
   done
+  find "$STATE" -maxdepth 1 -type f \( -name 'alert-count-*' -o -name 'alerted-*-????????' \) -mtime +30 -delete 2>/dev/null || true   # mut:bookkeeping-prune
   if [ -f "$STATE/history" ] && [ "$(wc -l < "$STATE/history" | tr -d ' ')" -gt 200 ]; then
     tail -n 200 "$STATE/history" > "$STATE/history.new.$$" && mv -T "$STATE/history.new.$$" "$STATE/history"   # mut:history-trim
   fi
@@ -461,6 +480,24 @@ post_swap_check() {
     [ "$attempt" = 3 ] || sleep "$CHECK_SLEEP"
   done
   return 1
+}
+
+# fetch_failed: the latest release could not be fetched. Quiet (exit 15) until the last successful fetch is older than
+# STALE_HOURS; from then on one alert a day. (A renamed repository, a revoked network route or GitHub being down all end here.)
+fetch_failed() {
+  local err now_e mt
+  err=$(head -c 200 "$DL/curl.err" 2>/dev/null || true)
+  now_e=$(now_epoch) || now_e=""
+  mt=$(stat -c %Y "$STATE/last-success" 2>/dev/null) || mt=""
+  if [[ $now_e =~ ^[0-9]+$ ]] && [[ $mt =~ ^[0-9]+$ ]] && [ $((now_e - mt)) -gt $((STALE_HOURS * 3600)) ]; then   # mut:stale-alert
+    alert fetch-stale - "the latest release has not been fetched for more than $STALE_HOURS hours; last error: $err" || true
+  fi
+  die 15 "could not fetch the latest release: $err"
+}
+
+cmd_crash_alert() {
+  alert crashed - "the frontend puller exited unexpectedly or was killed; see the journal of frontend-puller.service" || true
+  log "crash alert queued"
 }
 
 cmd_status() {
@@ -543,19 +580,20 @@ case "$cmd" in
     setup_tools find sort tac flock head wc tail
     setup_dirs; take_lock; trap cleanup EXIT
     cmd_prune; exit 0 ;;
-  crash-alert) die 2 "'$cmd' is not available in this version" ;;
+  crash-alert) setup_state; cmd_crash_alert; exit 0 ;;
 esac
 
 # ---- the pull ---------------------------------------------------------------------------------------------
 
 INSPECTOR=${INSPECTOR_OVERRIDE:-$(dirname "$(readlink -f "$0")")/frontend-archive.py}
 # setup problems are exit 1 and never a verdict on a release: no skip marker, no alert
-setup_tools ssh-keygen python3 curl tar sha256sum flock find du head xargs sort
+setup_tools ssh-keygen python3 curl tar sha256sum flock find du head xargs sort df tail tr cut
 grep -Eqs '^frontend-release namespaces="shoonya-frontend-release" ssh-ed25519 [A-Za-z0-9+/=]+( .*)?$' "$ALLOWED" || die 1 "the allowed-signers file is missing, unreadable or has no usable key line"   # mut:setup-signers
 [ "$(sha256sum "$INSPECTOR" 2>/dev/null | cut -d' ' -f1)" = "$INSPECTOR_SHA256" ] || die 1 "the archive inspector is missing or is not the pinned version"   # mut:inspector-pin
 setup_dirs
 take_lock
 : > "$STATE/last-run-start"
+[ -e "$STATE/last-success" ] || : > "$STATE/last-success"   # the stale-fetch clock starts at the first run
 
 trap cleanup EXIT   # mut:cleanup-trap
 rm -f "$REL"/current.new.*; for d in "$REL"/releases/.incoming-* "$STATE"/incoming.*; do [ ! -e "$d" ] || remove_tree "$d"; done   # mut:cleanup-stale
@@ -565,7 +603,7 @@ mkdir "$DL"
 # 1. the latest release
 curl -q -fsS --proto "$PROTO" --proto-redir "$PROTO" --max-redirs 5 --max-time 30 --max-filesize 1048576 \
   -H 'Accept: application/vnd.github+json' -o "$DL/latest.json" -- "$API" 2>"$DL/curl.err" \
-  || die 15 "could not fetch the latest release: $(head -c 200 "$DL/curl.err")"
+  || fetch_failed
 : > "$STATE/last-success"
 parsed=$(python3 -I -c "$PY_PARSE" "$DL/latest.json" 2>/dev/null) || reject 10 verify-failed - "release JSON is malformed or names an unacceptable tag"   # mut:json-parse
 
@@ -604,7 +642,17 @@ done
 [ "${SIZE[$ARCHIVE]}" -le "$ARCHIVE_CAP" ] || reject 10 verify-failed "$TAG" "the archive is larger than $ARCHIVE_CAP bytes"   # mut:size-cap-archive
 [ "${SIZE[SHA256SUMS]}" -le "$SMALL_CAP" ] && [ "${SIZE[SHA256SUMS.sig]}" -le "$SMALL_CAP" ] || reject 10 verify-failed "$TAG" "SHA256SUMS or its signature is larger than $SMALL_CAP bytes"   # mut:size-cap-small
 
-# 2. download
+# 2. enough disk? three times the archive (download, unpacked copy, margin) plus the configured free space, on both directories
+need_kb=$(( (SIZE[$ARCHIVE] * 3 + 1023) / 1024 + MIN_FREE_MB * 1024 ))
+for d in "$REL" "$STATE"; do
+  free_kb=$(df -Pk -- "$d" 2>/dev/null | tail -n 1 | tr -s ' ' | cut -d' ' -f4)
+  if ! [[ $free_kb =~ ^[0-9]+$ ]] || [ "$free_kb" -lt "$need_kb" ]; then   # mut:disk-check
+    alert disk-low - "not enough free disk space to take $TAG (needs about $((need_kb / 1024)) MB)" || true
+    die 16 "not enough free disk space for $TAG (needs about $((need_kb / 1024)) MB)"
+  fi
+done
+
+# 2b. download
 for n in "$ARCHIVE" SHA256SUMS SHA256SUMS.sig; do
   cap=$SMALL_CAP; [ "$n" != "$ARCHIVE" ] || cap=$ARCHIVE_CAP
   if ! curl -q -fsSL --proto "$PROTO" --proto-redir "$PROTO" --max-redirs 5 --retry 3 --max-time 300 --max-filesize "$cap" \

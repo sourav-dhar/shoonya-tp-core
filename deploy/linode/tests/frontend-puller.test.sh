@@ -1241,10 +1241,10 @@ test_low_disk_refuses_and_alerts_once_a_day() {
   prime || return
   release "$TB"
   chmod 000 "$T/rel/download"   # a download attempt would end in 15, not 16
-  PEXTRA=(FRONTEND_MIN_FREE_MB=999999999 FRONTEND_NOW=$DAY1)
+  PEXTRA=(FRONTEND_MIN_FREE_MB=999999999 FRONTEND_NOW="$DAY1")
   puller; assert_rc 16; assert_untouched; assert_eq "$(outbox_reasons)" "disk-low " "alerts"; assert_absent "$T/s/skip-$TB"
   puller; assert_rc 16 "second run"; assert_eq "$(outbox_count)" 1 "alerts on the same day"
-  PEXTRA=(FRONTEND_MIN_FREE_MB=999999999 FRONTEND_NOW=$DAY2)
+  PEXTRA=(FRONTEND_MIN_FREE_MB=999999999 FRONTEND_NOW="$DAY2")
   puller; assert_rc 16 "next day"; assert_eq "$(outbox_count)" 2 "alerts the next day"
   chmod 755 "$T/rel/download"; PEXTRA=()
   puller; assert_rc 0 "enough space again"; assert_current "$TB"
@@ -1275,7 +1275,7 @@ test_fetch_failure_is_quiet_until_stale() {
   PEXTRA=(); puller; assert_rc 15 "stale"; assert_eq "$(outbox_reasons)" "fetch-stale " "alerts"
   puller; assert_rc 15; assert_eq "$(outbox_count)" 1 "alerts on the same day"
   assert_eq "$(stat -c %Y "$T/s/last-success")" "$before" "a failed fetch does not refresh last-success"
-  PEXTRA=(FRONTEND_NOW=$(date -u -d '+1 day' +%Y%m%d1200)); puller; assert_rc 15 "next day"; assert_eq "$(outbox_count)" 2 "alerts the next day"
+  PEXTRA=(FRONTEND_NOW="$(date -u -d '+1 day' +%Y%m%d1200)"); puller; assert_rc 15 "next day"; assert_eq "$(outbox_count)" 2 "alerts the next day"
   assert_untouched
 }
 
@@ -1299,14 +1299,14 @@ test_alert_files_never_hold_control_characters() {
 
 test_alerts_are_capped_per_reason_per_day() {
   local i
-  PEXTRA=(FRONTEND_NOW=$DAY1)
+  PEXTRA=(FRONTEND_NOW="$DAY1")
   for i in 1 2 3 4 5 6 7; do release "$(tagn $i)" --key "$KEYS/k2"; puller; assert_rc 10 "bad release $i"; done
   assert_eq "$(outbox_count)" 5 "verify-failed alerts after seven bad releases in one day"
   assert_contains "suppressed"
   assert_eq "$(find "$T/s" -maxdepth 1 -name 'skip-*' | wc -l | tr -d ' ')" 7 "every bad release is still skipped"
   release "$(tagn 8)" --no-marker; puller; assert_rc 11
   assert_eq "$(find "$T/s/outbox" -name '*smoke-failed.msg' | wc -l | tr -d ' ')" 1 "another reason is not blocked by the cap"
-  PEXTRA=(FRONTEND_NOW=$DAY2); release "$(tagn 9)" --key "$KEYS/k2"; puller; assert_rc 10; assert_eq "$(outbox_count)" 7 "the next day"
+  PEXTRA=(FRONTEND_NOW="$DAY2"); release "$(tagn 9)" --key "$KEYS/k2"; puller; assert_rc 10; assert_eq "$(outbox_count)" 7 "the next day"
 }
 
 test_manual_rollback_alerts_every_time() {
@@ -1320,10 +1320,10 @@ test_manual_rollback_alerts_every_time() {
 }
 
 test_crash_alert_once_a_day() {
-  PEXTRA=(FRONTEND_NOW=$DAY1)
+  PEXTRA=(FRONTEND_NOW="$DAY1")
   puller crash-alert; assert_rc 0; assert_eq "$(outbox_reasons)" "crashed " "alerts"
   puller crash-alert; assert_rc 0; assert_eq "$(outbox_count)" 1 "alerts on the same day"
-  PEXTRA=(FRONTEND_NOW=$DAY2); puller crash-alert; assert_rc 0; assert_eq "$(outbox_count)" 2 "alerts the next day"
+  PEXTRA=(FRONTEND_NOW="$DAY2"); puller crash-alert; assert_rc 0; assert_eq "$(outbox_count)" 2 "alerts the next day"
   assert_eq "$(head -n 1 "$(find "$T/s/outbox" -name '*.msg' | head -n 1)")" "-" "first line (no tag)"
 }
 
