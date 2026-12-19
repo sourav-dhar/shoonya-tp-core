@@ -28,7 +28,9 @@
 #   FRONTEND_MAX_FAILURES [6]: checksum mismatches of one tag before it is refused for good
 # Test hooks, honoured ONLY when FRONTEND_TEST_MODE=1 (otherwise ignored, so a stray variable cannot redirect a
 # production pull): FRONTEND_PULLER_API, FRONTEND_ASSET_URL_PREFIX, FRONTEND_CURL_PROTO (tests use =file),
-# FRONTEND_NOW (fixed UTC time YYYYMMDDHHMM), FRONTEND_TEST_PATH, FRONTEND_ALLOW_NO_API_HOST=1.
+# FRONTEND_NOW (fixed UTC time YYYYMMDDHHMM), FRONTEND_TEST_PATH, FRONTEND_ALLOW_NO_API_HOST=1, FRONTEND_HTTP_CHECK=0
+# (switch the post-swap check off), FRONTEND_HTTP_CHECK_CMD (a program that prints the body served for the path given as
+# its argument, instead of the built-in curl), FRONTEND_HTTP_CHECK_CACERT, FRONTEND_CHECK_SLEEP.
 #
 # Notes. The API fetch has no -L on purpose: a renamed repository answers with a redirect, which ends in exit 15
 # until someone fixes the URL (the 8a2 stale-fetch alert reports it). Releases are made read-only after the smoke
@@ -46,11 +48,13 @@ PREFIX=https://github.com/sourav-dhar/shoonya-tp-studio/releases/download/
 PROTO="=https"
 NOW_OVERRIDE=""
 INSPECTOR_OVERRIDE=""
+CHECK_CMD=""; CHECK_CACERT=""; CHECK_SLEEP=2
 if [ "$TEST_MODE" = 1 ]; then
   API=${FRONTEND_PULLER_API:-$API}; PREFIX=${FRONTEND_ASSET_URL_PREFIX:-$PREFIX}; PROTO=${FRONTEND_CURL_PROTO:-$PROTO}
   NOW_OVERRIDE=${FRONTEND_NOW:-}
   [ -z "${FRONTEND_TEST_PATH:-}" ] || export PATH=$FRONTEND_TEST_PATH
   INSPECTOR_OVERRIDE=${FRONTEND_ARCHIVE_INSPECTOR:-}
+  CHECK_CMD=${FRONTEND_HTTP_CHECK_CMD:-}; CHECK_CACERT=${FRONTEND_HTTP_CHECK_CACERT:-}; CHECK_SLEEP=${FRONTEND_CHECK_SLEEP:-2}
 fi
 REL=${FRONTEND_RELEASES_DIR:-/opt/shoonya/frontend-releases}
 STATE=${FRONTEND_STATE_DIR:-/opt/shoonya/frontend-state}
@@ -61,6 +65,7 @@ KEEP=${FRONTEND_KEEP:-5}
 APP_HOST=${FRONTEND_APP_HOST:-}
 HTTP_CHECK=1; [ "$TEST_MODE" = 1 ] && HTTP_CHECK=${FRONTEND_HTTP_CHECK:-1}
 
+CACERT_ARGS=()   # test mode only: trust a throwaway certificate
 TAG_RE='^frontend-[0-9]{8}-[0-9]{4}-[0-9a-f]{7}$'
 ARCHIVE_CAP=209715200   # 200 MB
 SMALL_CAP=65536         # 64 KB: SHA256SUMS and its signature
@@ -99,6 +104,9 @@ esac
 if [ -n "$TARGET" ] && ! [[ $TARGET =~ $TAG_RE ]]; then echo "frontend-puller: '$TARGET' is not a release tag" >&2; exit 2; fi   # mut:target-tag
 [[ $KEEP =~ ^[1-9][0-9]{0,3}$ ]] || { echo "frontend-puller: FRONTEND_KEEP must be a number from 1 to 9999" >&2; exit 2; }   # mut:keep-valid
 [[ $MAX_FAILURES =~ ^[0-9]+$ ]] || { echo "frontend-puller: FRONTEND_MAX_FAILURES must be a number" >&2; exit 2; }
+[[ $APP_HOST =~ ^([A-Za-z0-9][A-Za-z0-9.-]{0,252})?$ ]] || { echo "frontend-puller: FRONTEND_APP_HOST is not a host name" >&2; exit 2; }   # mut:app-host-valid
+if [ -n "$CHECK_CACERT" ]; then CACERT_ARGS=(--cacert "$CHECK_CACERT"); fi
+[[ $CHECK_SLEEP =~ ^[0-9]{1,3}$ ]] || { echo "frontend-puller: FRONTEND_CHECK_SLEEP must be a number" >&2; exit 2; }
 [[ $API_HOST =~ ^[A-Za-z0-9.-]*$ ]] || { echo "frontend-puller: FRONTEND_API_HOST is not a host name" >&2; exit 2; }
 if [ "$DRY" = 0 ] && { [ "$cmd" = pull ] || [ "$cmd" = rollback ]; } && [ -z "$API_HOST" ] && ! { [ "$TEST_MODE" = 1 ] && [ "${FRONTEND_ALLOW_NO_API_HOST:-}" = 1 ]; }; then   # mut:host-required
   echo "frontend-puller: FRONTEND_API_HOST is not set; a pull or a rollback needs it for the bundle's API-origin check" >&2; exit 1
@@ -429,6 +437,32 @@ retain() {
 
 cmd_prune() { retain || die 2 "nothing was pruned"; }
 
+# http_get <path> <file>: GET https://$APP_HOST<path> from the web server on THIS machine and save the body.
+# The connection goes to the loopback address whatever the host name resolves to (--resolve), takes no proxy, no curl
+# config and no redirect, accepts only https, and a file-size limit stops a body that never ends.
+http_get() {
+  local code
+  if [ -n "$CHECK_CMD" ]; then "$CHECK_CMD" "$1" > "$2" 2>/dev/null; return; fi
+  code=$( ( ulimit -f 102400; curl -q -sS --noproxy '*' --proto =https --max-redirs 0 --max-time 15 --max-filesize 52428800 \
+      --resolve "$APP_HOST:443:127.0.0.1" "${CACERT_ARGS[@]}" -H 'Cache-Control: no-cache' \
+      -o "$2" -w '%{http_code}' -- "https://$APP_HOST$1" ) 2>/dev/null ) || return 1
+  [ "$code" = 200 ]
+}
+
+# post_swap_check <tag>: does the web server now serve this release's index.html and main bundle, byte for byte?
+# Three tries a few seconds apart, because the web server may be restarting for a moment.
+post_swap_check() {
+  local dir="$REL/releases/$1" main attempt
+  main=$(grep -aoE '/static/js/main\.[A-Za-z0-9._-]+\.js' "$dir/index.html" | head -n 1)
+  [ -n "$main" ] || return 1
+  for attempt in 1 2 3; do
+    if http_get / "$DL/served-index" && [ "$(sha256sum < "$DL/served-index")" = "$(sha256sum < "$dir/index.html")" ] \
+       && http_get "$main" "$DL/served-main" && [ "$(sha256sum < "$DL/served-main")" = "$(sha256sum < "$dir$main")" ]; then return 0; fi   # mut:postswap-compare
+    [ "$attempt" = 3 ] || sleep "$CHECK_SLEEP"
+  done
+  return 1
+}
+
 cmd_status() {
   local cur f t unsent=0 other=0 skips="" nrel=0 hist=0
   cur=$(current_tag)
@@ -615,5 +649,17 @@ INC=""
 swap_to "$TAG"
 printf '%s\n' "$TAG" >> "$STATE/history"
 rm -f "$STATE/failures-$TAG" "$STATE/checksum-failures-$TAG"
+if post_swap_enabled; then
+  if post_swap_check "$TAG"; then
+    log "post-swap check passed for $TAG"
+  else   # undo: the marker first, then the old build back with one rename (or no link at all on a first install)
+    : > "$STATE/skip-$TAG"
+    if [ -n "$LIVE" ]; then swap_to "$LIVE"; printf '%s\n' "$LIVE" >> "$STATE/history"; else rm -f "$REL/current"; fi
+    alert rolled-back-after-check "$TAG" "the web server did not serve $TAG after the switch; went back to ${LIVE:-no release}" || true
+    die 12 "post-swap check failed for $TAG; went back to ${LIVE:-no release}"
+  fi
+else
+  log "post-swap check skipped (no app host is configured, or the check is switched off)"
+fi
 log "deployed $TAG"
 retain || true   # mut:retain-call
