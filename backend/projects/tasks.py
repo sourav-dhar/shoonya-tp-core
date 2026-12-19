@@ -10,7 +10,7 @@ from celery.utils.log import get_task_logger
 from dataset import models as dataset_models
 from django.forms.models import model_to_dict
 from filters import filter
-from filters.lookups import parse_filter_string
+from filters.lookups import LookupRefused, parse_filter_string
 from users.models import User
 
 from tasks.models import Annotation as Annotation_model
@@ -18,6 +18,7 @@ from tasks.models import *
 from tasks.models import Task
 from utils.monolingual.sentence_splitter import split_sentences
 from dataset.models import DatasetInstance
+from .label_config_source import CUSTOM_PROJECT_TYPE, served_label_config
 from .models import *
 from .registry_helper import ProjectRegistry
 from .utils import (
@@ -145,7 +146,56 @@ def create_automatic_annotations(tasks, automatic_annotation_creation_mode):
                         task.save()
 
 
+def create_custom_tasks(items, project):
+    """Tasks of a custom project (design spec B.6): ``{record_id, language, f_<name>}`` for the fields of the
+    project's active schema and nothing else, so no unused column, provenance or fingerprint of the record reaches
+    an annotator's browser. ``items`` are what ``filter_data_items`` returns (``id``, ``language``,
+    ``fields_json``, ``external_id``). No prediction, no automatic annotation: neither needs a user or a registry
+    entry here."""
+    from .annotation_schema.task_data import task_data_for
+    from .label_config_source import active_schema
+
+    schema = active_schema(project)
+    if schema is None:
+        raise ValueError("The custom project has no schema version.")
+    already_tasked = set()
+    if project.sampling_mode == BATCH:
+        # a record that already has a task in another batch project of this type is skipped, as for the fixed types
+        already_tasked = set(
+            Task.objects.filter(
+                input_data_id__in=[item["id"] for item in items],
+                project_id__project_type=project.project_type,
+                project_id__sampling_mode=BATCH,
+            ).values_list("input_data_id", flat=True)
+        )
+    tasks = []
+    unreadable = []
+    for item in items:
+        if item["id"] in already_tasked:
+            continue
+        try:
+            data = task_data_for(schema, item["fields_json"], item["language"], item["id"])
+        except (TypeError, ValueError):
+            # a record whose fields_json is not an object (only possible if it was written around the model's checks):
+            # it gets no task, the others do
+            unreadable.append(item["id"])
+            continue
+        tasks.append(Task(data=data, project_id=project, input_data_id=item["id"]))
+    if unreadable:
+        logger.warning(
+            "Project %s: %d of %d records could not be read and got no task (record ids: %s)",
+            project.pk,
+            len(unreadable),
+            len(items),
+            unreadable[:50],
+        )
+    Task.objects.bulk_create(tasks)
+    return tasks
+
+
 def create_tasks_from_dataitems(items, project):
+    if project.project_type == CUSTOM_PROJECT_TYPE:
+        return create_custom_tasks(items, project)
     project_type = project.project_type
     registry_helper = ProjectRegistry.get_instance()
     input_dataset_info = registry_helper.get_input_dataset_and_fields(project_type)
@@ -294,6 +344,25 @@ def check_filter_string(project_type, filter_string):
     except Exception:
         model = None
     parse_filter_string(filter_string, model, keep_blank_values=True)
+    if project_type == CUSTOM_PROJECT_TYPE:
+        refuse_numeric_json_lookups(filter_string)
+
+
+#: operators that compare numbers; on a key inside a JSON column the database compares the text (a JSON number is
+#: not ordered like a number there), so they would select the wrong records without saying so (P1-3 finding)
+NUMERIC_LOOKUPS = ("gt", "gte", "lt", "lte", "range")
+
+
+def refuse_numeric_json_lookups(filter_string):
+    """Raise ``LookupRefused`` for ``fields_json__<key>__gt|gte|lt|lte=...`` until the lookup module can compare
+    the numbers in a JSON column."""
+    for key, _ in parse_qsl(filter_string or "", keep_blank_values=True):
+        parts = key.split("__")
+        if parts[0] == "fields_json" and len(parts) > 2 and parts[-1] in NUMERIC_LOOKUPS:
+            raise LookupRefused(
+                "a number comparison (%s) on a key of fields_json is not supported yet; use the text lookups "
+                "(exact, icontains, startswith...) or a real column such as language" % parts[-1]
+            )
 
 
 def filter_data_items(
@@ -318,6 +387,9 @@ def filter_data_items(
     data_items = dataset_model.objects.filter(
         instance_id__in=dataset_instance_ids
     ).order_by("id")
+    if dataset_model is dataset_models.DocumentRecord:
+        # a withdrawn record never becomes a task (design spec D.8; it is also left out of every export)
+        data_items = data_items.filter(withdrawn_at__isnull=True)
 
     # Apply filtering
     query_params = parse_filter_string(
@@ -417,7 +489,11 @@ def create_parameters_for_task_creation(
 
     # Set the labelstudio label config
     registry_helper = ProjectRegistry.get_instance()
-    label_config = registry_helper.get_label_studio_jsx_payload(project_type)
+    if project.project_type == CUSTOM_PROJECT_TYPE:
+        # generated from the project's schema version, never from the registry or a request
+        label_config = served_label_config(project)
+    else:
+        label_config = registry_helper.get_label_studio_jsx_payload(project_type)
 
     project.label_config = label_config
     project.save()

@@ -48,6 +48,15 @@ and merge from it periodically.
 3. `docker compose exec web python manage.py migrate`, then create a superuser.
 4. A user needs an **organization** (and Organization Owner role) before the dashboard and profile work.
 
+## Custom questions demo (local stack only)
+`CustomAnnotation` projects ask questions the owner defines (a JSON schema, design spec in the data-pipeline notes). The type is hidden
+from the old project-creation page (`GET /projects/types/?include_hidden=1` shows it). To try one on a local stack, with a
+workspace and an organisation owner in place:
+`docker compose exec web python manage.py pipeline_demo --preset web_text_keep_drop` (other presets:
+`python manage.py pipeline_render_preset --list`; `--workspace`, `--annotator`, `--name` are optional). It makes a dataset of 20
+made-up records, the project and its tasks, and prints the project page to open (`#/projects/<id>`, then "Start labelling").
+It refuses to run when `PROD_SECURITY` is set.
+
 ## Importing Hugging Face datasets
 `scripts/hf_to_shoonya.py` downloads a file from a Hugging Face dataset (or reads a local file), maps its columns to
 Shoonya's `TranslationPair` / `SentenceText` fields, writes an import CSV, and can upload it (`--upload`, token from

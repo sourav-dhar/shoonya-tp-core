@@ -1,5 +1,11 @@
 from rest_framework import serializers
 
+from .label_config_source import (
+    is_custom_project_type,
+    latest_versions,
+    registry_template,
+    served_label_config,
+)
 from .models import *
 from users.serializers import (
     SLIM_PERSON_FIELDS,
@@ -92,23 +98,30 @@ class SafeLabelConfigMixin:
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
-        config = data.get("label_config")
-        if config:
-            from .label_config_policy import is_acceptable
-
-            if not is_acceptable(config):
-                data["label_config"] = registry_label_config(instance.project_type)
+        # custom projects: the active schema version's form; fixed types: the stored form unless it breaks the policy
+        data["label_config"] = served_label_config(instance, self._active_versions(instance))
         return data
+
+    def _active_versions(self, instance):
+        """On a list page: the active versions of every custom project of the page, read once (None elsewhere)."""
+        if not is_custom_project_type(instance.project_type):
+            return None
+        root = self.root
+        if not isinstance(root, serializers.ListSerializer):
+            return None
+        cache = getattr(root, "_active_schema_versions", None)
+        if cache is None:
+            page = root.instance if isinstance(root.instance, (list, tuple)) else list(root.instance or [])
+            cache = latest_versions(
+                [p.pk for p in page if is_custom_project_type(p.project_type)]
+            )
+            root._active_schema_versions = cache
+        return cache
 
 
 def registry_label_config(project_type):
     """The annotation screen of a project type, as shipped with the server (empty for types without one)."""
-    from .registry_helper import ProjectRegistry
-
-    registry = ProjectRegistry.get_instance()
-    return registry.project_types.get(project_type, {}).get(
-        "label_studio_jsx_payload", ""
-    )
+    return registry_template(project_type)
 
 
 class ProjectSerializer(
@@ -182,6 +195,39 @@ class ProjectSerializer(
                 check_filter_string(project_type, attrs["filter_string"])
             except LookupRefused as e:
                 raise serializers.ValidationError({"filter_string": str(e)})
+        # a project is a custom one from its creation (a schema is stored with it) and stays one: changing the
+        # type would give a fixed project a form nobody defined, or strand a schema
+        if self.instance is not None and attrs.get("project_type") is not None:
+            if attrs["project_type"] != self.instance.project_type and (
+                is_custom_project_type(attrs["project_type"])
+                or is_custom_project_type(self.instance.project_type)
+            ):
+                raise serializers.ValidationError(
+                    {
+                        "project_type": "The project type of a custom project cannot be changed, "
+                        "and no other project can become a custom one."
+                    }
+                )
+        # a custom project: no automatic annotations (they index a registry that has no custom entry), and it stays an
+        # annotation project (its form and task data only exist for that mode)
+        effective_type = attrs.get("project_type") or getattr(self.instance, "project_type", None)
+        if is_custom_project_type(effective_type):
+            metadata = attrs.get("metadata_json")
+            if isinstance(metadata, dict) and any(
+                str(key).startswith("automatic_annotation") for key in metadata
+            ):
+                raise serializers.ValidationError(
+                    {
+                        "metadata_json": "Automatic annotations are not available for a project with custom questions."
+                    }
+                )
+            if (
+                self.instance is not None
+                and attrs.get("project_mode") not in (None, "Annotation")
+            ):
+                raise serializers.ValidationError(
+                    {"project_mode": "A project with custom questions is an Annotation project."}
+                )
         if self.instance is None:
             org = attrs.get("organization_id")
             workspace = attrs.get("workspace_id")
