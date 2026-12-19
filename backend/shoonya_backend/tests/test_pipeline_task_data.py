@@ -88,11 +88,15 @@ class DisplayValueTests(SimpleTestCase):
         self.assertEqual(display_value({"k": "a\ud800"}, 20), '{"k":"a\ufffd"}')
         display_value("a\ud800b", 10).encode("utf-8")  # must be encodable
 
-    def test_line_endings_become_line_feeds_before_the_cut(self):
-        # Label Studio shows the text through an HTML parser, which turns CRLF and CR into LF; offsets count that text
-        self.assertEqual(display_value("a\r\nb\rc\nd", 100), "a\nb\nc\nd")
-        self.assertEqual(display_value("a\r\nb", 3), "a\nb")
-        self.assertEqual(display_value("ab\r\ncd", 3), "ab\n [truncated]")
+    def test_line_endings_are_left_as_they_are(self):
+        # Probed in the real Label Studio 1.4.0 (P1-2 review round): with the text "first line\r\nsecond ... target"
+        # a span over "target" is reported with start 31, which counts the CR and the LF as two code points; the
+        # slice of the LF-normalised text at 31:37 is "arget ". Offsets count the text as stored.
+        self.assertEqual(display_value("a\r\nb\rc\nd", 100), "a\r\nb\rc\nd")
+        self.assertEqual(display_value("a\r\nb", 3), "a\r\n [truncated]")
+        text = "first line\r\nsecond line with a target word"
+        start = display_value(text, 100).index("target")
+        self.assertEqual(start, 31)  # what Label Studio reported in the browser probe
         self.assertEqual(display_value({"k": "a\r\n"}, 100), '{"k":"a\\r\\n"}')
 
     def test_the_label_studio_stub_rewrite_is_not_done_here(self):
