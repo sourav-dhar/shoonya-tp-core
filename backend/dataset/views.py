@@ -54,7 +54,11 @@ from projects.utils import (
 from . import resources
 from .models import *
 from .serializers import *
-from .tasks import upload_data_to_data_instance, deduplicate_dataset_instance_items
+from .tasks import (
+    upload_data_to_data_instance,
+    deduplicate_dataset_instance_items,
+    copy_instance_to_document_records,
+)
 import dataset
 from tasks.models import (
     Task,
@@ -470,6 +474,64 @@ class DatasetInstanceViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
         return Response(
             {
                 "message": f"Uploading {dataset_type} data to Dataset Instance: {dataset_name}",
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+    @is_organization_owner
+    @action(methods=["POST"], detail=True, name="Copy a dataset into document records")
+    def copy_to_document_records(self, request, pk):
+        """
+        View to copy every item of a dataset into a new DocumentRecord dataset (so custom questions can be used on
+        old data). The new dataset belongs to the same organisation, the caller is added to it, and a background job
+        fills it.
+        URL: /data/instances/<instance-id>/copy_to_document_records/
+        Body: {"instance_name": "<name of the new dataset>"}
+        Accepted methods: POST
+        """
+        source = get_object_or_404(DatasetInstance, pk=pk)
+        body = request.data if isinstance(request.data, dict) else {}
+        name = body.get("instance_name")
+        if (
+            not isinstance(name, str)
+            or not name.strip()
+            or len(name.strip()) > 200
+            or any(ord(c) < 32 or ord(c) == 127 for c in name)
+        ):
+            return Response(
+                {
+                    "message": "Please give the new dataset a name of 1 to 200 characters (key 'instance_name')."
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if source.dataset_type == "DocumentRecord":
+            return Response(
+                {"message": "This dataset already holds document records."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        source_model = apps.get_model("dataset", source.dataset_type)
+        if not source_model.objects.filter(instance_id=source).exists():
+            return Response(
+                {"message": "This dataset has no items to copy."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        # Everything about the new dataset comes from the source and the caller, never from the body
+        target = DatasetInstance.objects.create(
+            instance_name=name.strip(),
+            instance_description="A copy of the dataset '%s' (id %d) for custom questions."
+            % (source.instance_name[:100], source.pk),
+            organisation_id=source.organisation_id,
+            dataset_type="DocumentRecord",
+            parent_instance_id=source.pk,
+        )
+        target.users.add(request.user)
+        # ``pk`` first and as text: the dataset's task history looks for it like that
+        copy_instance_to_document_records.delay(pk=str(target.pk), source_pk=source.pk)
+        return Response(
+            {
+                "message": "Copying %s data to the new Dataset Instance: %s"
+                % (source.dataset_type, target.instance_name),
+                "instance_id": target.pk,
             },
             status=status.HTTP_201_CREATED,
         )
