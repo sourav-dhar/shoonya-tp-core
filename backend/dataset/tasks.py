@@ -1,3 +1,4 @@
+import csv
 from base64 import b64decode
 
 from celery import shared_task
@@ -18,6 +19,9 @@ from tasks.models import Task, Annotation
 MAX_REPORTED_ROWS = 200
 #: At most this many characters of a message (which may quote a cell) are shown.
 MAX_CELL_ECHO = 200
+#: Python's own limit for one CSV/TSV cell: a longer one cannot even be read. A DocumentRecord upload sets it
+#: explicitly (a CSV export leaves a huge limit behind in the worker), so the rule is the same on every run.
+CSV_CELL_READ_LIMIT = 131072
 #: Namespace of the per-instance advisory lock that serialises uploads into one dataset instance.
 UPLOAD_LOCK_NAMESPACE = 7301
 
@@ -201,12 +205,31 @@ def upload_data_to_data_instance(
             if dataset_type == "DocumentRecord":
                 # Web text may hold NUL characters; the CSV reader refuses them and the database cannot store them
                 dataset_string = dataset_string.replace("\x00", document_records.REPLACEMENT)
-            imported_data = Dataset().load(dataset_string, format=content_type)
+                previous_limit = csv.field_size_limit(CSV_CELL_READ_LIMIT)
+                try:
+                    imported_data = Dataset().load(dataset_string, format=content_type)
+                finally:
+                    csv.field_size_limit(previous_limit)
+            else:
+                imported_data = Dataset().load(dataset_string, format=content_type)
     except Exception as e:
         message = "The file could not be read as %s: %s" % (
             content_type,
             _clip("%s: %s" % (type(e).__name__, e)),
         )
+        if dataset_type == "DocumentRecord" and "field larger than field limit" in str(e):
+            message = (
+                "The file could not be read as %s: a cell is longer than %s characters. A cell may hold at most "
+                "%s characters: a longer cell up to %s characters is truncated (and noted in the record's source), "
+                "a cell above %s characters is refused. Split the text or shorten it."
+                % (
+                    content_type,
+                    "{:,}".format(CSV_CELL_READ_LIMIT),
+                    "{:,}".format(document_records.MAX_CELL_CHARS),
+                    "{:,}".format(CSV_CELL_READ_LIMIT),
+                    "{:,}".format(CSV_CELL_READ_LIMIT),
+                )
+            )
         raise DatasetUploadError(
             build_failure_report([{"row": 0, "column": "(file)", "message": message}], False),
             [{"row": 0, "column": "(file)", "message": message}],
@@ -223,6 +246,22 @@ def upload_data_to_data_instance(
             build_failure_report([{"row": 0, "column": "(file)", "message": message}], False),
             [{"row": 0, "column": "(file)", "message": message}],
         )
+
+    # A column name used twice would lose the first column silently (tablib builds each row as a dict)
+    if dataset_type == "DocumentRecord":
+        seen = set()
+        repeated = []
+        for name in imported_data.headers or []:
+            if name in seen and name not in repeated:
+                repeated.append(name)
+            seen.add(name)
+        if repeated:
+            message = (
+                "These column names are used more than once: %s. Rename them so that no column is lost."
+                % ", ".join(_clip(name, 60) for name in repeated[:10])
+            )
+            errors = [{"row": 0, "column": "(header)", "message": message}]
+            raise DatasetUploadError(build_failure_report(errors, False), errors)
 
     # Add the instance_id column to all rows in the dataset
     imported_data.append_col([pk] * len(imported_data), header="instance_id")
