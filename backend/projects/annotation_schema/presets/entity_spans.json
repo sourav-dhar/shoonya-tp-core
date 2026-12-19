@@ -1,0 +1,58 @@
+{
+  "format": 1,
+  "title": "Named entities",
+  "instructions": "Select a label, then select the words in the text that name a person, a place, an organisation or a date. Use Other for names that fit none of these.",
+  "fields": [
+    {
+      "name": "text",
+      "title": "Text",
+      "type": "long_text",
+      "source": "text",
+      "primary": true
+    }
+  ],
+  "questions": [
+    {
+      "name": "entities",
+      "title": "Mark the entities",
+      "type": "span_labels",
+      "labels": [
+        {
+          "code": "person",
+          "label": "Person",
+          "description": "A named person",
+          "hotkey": "p",
+          "colour": "green"
+        },
+        {
+          "code": "place",
+          "label": "Place",
+          "description": "A named place",
+          "hotkey": "l",
+          "colour": "red"
+        },
+        {
+          "code": "organisation",
+          "label": "Organisation",
+          "description": "A named organisation",
+          "hotkey": "o",
+          "colour": "blue"
+        },
+        {
+          "code": "date",
+          "label": "Date",
+          "description": "A date or a time",
+          "hotkey": "d",
+          "colour": "amber"
+        },
+        {
+          "code": "other",
+          "label": "Other",
+          "description": "A name that fits none of the others",
+          "hotkey": "x",
+          "colour": "grey"
+        }
+      ]
+    }
+  ]
+}

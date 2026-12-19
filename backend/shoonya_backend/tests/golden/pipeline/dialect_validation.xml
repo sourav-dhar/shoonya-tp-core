@@ -1,0 +1,57 @@
+<View>
+  <Style>.ant-input { font-size: large; }</Style>
+  <View>
+    <Header value="Standard Bengali" size="4"/>
+    <Text name="f_standard_bengali" value="$f_standard_bengali"/>
+    <Header value="Dialect text" size="4"/>
+    <Text name="f_dialect_text" value="$f_dialect_text"/>
+    <Header value="Claimed dialect - $f_claimed_dialect" size="6"/>
+  </View>
+  <View>
+    <Header value="Is this text in the claimed dialect?" size="4"/>
+    <Choices name="q_is_claimed" toName="f_dialect_text" choice="single-radio" required="true" requiredMessage="Please answer: Is this text in the claimed dialect?">
+      <Choice value="Yes" alias="yes" hotkey="y"/>
+      <Choice value="Standard Bengali" alias="standard_bengali" hotkey="s"/>
+      <Choice value="Another dialect" alias="another_dialect" hotkey="a"/>
+      <Choice value="Unsure" alias="unsure"/>
+    </Choices>
+    <Header value="Yes - It is the claimed dialect" size="6"/>
+    <Header value="Standard Bengali - It is standard Bengali, not a dialect" size="6"/>
+    <Header value="Another dialect - It is a different dialect" size="6"/>
+  </View>
+  <View visibleWhen="choice-selected" whenTagName="q_is_claimed" whenChoiceValue="another_dialect">
+    <Header value="Which dialect is it?" size="4"/>
+    <Choices name="q_which_dialect" toName="f_dialect_text" choice="single-radio" layout="select" required="true" requiredMessage="Please answer: Which dialect is it?">
+      <Choice value="Khas Bangla" alias="khas_bangla"/>
+      <Choice value="Sylheti" alias="sylheti"/>
+      <Choice value="Noakhali" alias="noakhali"/>
+      <Choice value="Chittagonian" alias="chittagonian"/>
+      <Choice value="Cumilla" alias="cumilla"/>
+      <Choice value="Mymensingh" alias="mymensingh"/>
+      <Choice value="Dhakaiya" alias="dhakaiya"/>
+      <Choice value="Another dialect" alias="other"/>
+    </Choices>
+  </View>
+  <View>
+    <Header value="How natural does it sound?" size="4"/>
+    <Choices name="q_naturalness" toName="f_dialect_text" choice="single-radio" showInline="true">
+      <Choice value="1 - Unnatural" alias="1"/>
+      <Choice value="2" alias="2"/>
+      <Choice value="3 - Understandable but odd" alias="3"/>
+      <Choice value="4" alias="4"/>
+      <Choice value="5 - Natural" alias="5"/>
+    </Choices>
+  </View>
+  <View>
+    <Header value="Which script is it written in?" size="4"/>
+    <Choices name="q_script" toName="f_dialect_text" choice="single-radio" showInline="true" required="true" requiredMessage="Please answer: Which script is it written in?">
+      <Choice value="Bengali script" alias="bengali_script"/>
+      <Choice value="Romanised (Latin letters)" alias="romanised"/>
+      <Choice value="Mixed" alias="mixed"/>
+    </Choices>
+  </View>
+  <View>
+    <Header value="Corrected dialect text (optional)" size="4"/>
+    <TextArea name="q_corrected" toName="f_dialect_text" value="$f_dialect_text" rows="3" transcription="true" showSubmitButton="true" maxSubmissions="1" editable="false"/>
+  </View>
+</View>
