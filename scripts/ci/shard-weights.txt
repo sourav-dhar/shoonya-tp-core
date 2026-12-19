@@ -3,7 +3,7 @@
 # A module that is missing here gets --shard-default-weight (10 s), so a new test file is still run, just not balanced.
 # Regenerate: run the suite once with `--testrunner ci_runner.ShardRunner --report FILE` and sum the report's
 # `durations` per module. One test, test_wave4_body_sweep.IndependentBodyIdSweep.test_sweep, takes a quarter to a third of the time:
-# no shard can finish before it does (four shards would not help beyond that).
+# no shard can finish before it does.
 shoonya_backend.tests.test_authorization 11.8
 shoonya_backend.tests.test_ci_known_failures 0.0
 shoonya_backend.tests.test_ci_shards 0.1
