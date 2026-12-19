@@ -69,14 +69,10 @@ mut_py sums-format       sums_naming_another_tag_is_rejected,sums_with_two_lines
 run_mut sums-tag-name sums_naming_another_tag_is_rejected "s/re.escape(tag.encode())/rb'[a-z0-9-]+'/"
 mut_if checksum          bad_checksum_retries_then_skips_and_alerts_once,truncated_download_retries_quietly
 run_mut cs-counter    download_blips_do_not_count_toward_the_checksum_limit 's/bump_failures checksum-failures/bump_failures failures/'
-mut_py tar-count         too_many_members_are_rejected
-mut_py tar-type          symlink_member_is_rejected,hardlink_member_is_rejected,device_and_fifo_members_are_rejected
-mut_py tar-pax           pax_sparse_member_is_rejected,pax_after_pax_is_rejected,global_pax_path_is_rejected
+mut_sh inspect           garbage_block_hiding_a_symlink_is_rejected_by_the_listing,too_many_members_are_rejected,oversize_unpacked_archive_is_rejected,hardlink_member_is_rejected,pax_sparse_member_is_rejected,path_traversal_archive_is_rejected,corpus_of_hostile_archives
+mut_sh inspector-pin     a_modified_inspector_is_refused_as_a_setup_error
 mut_py tar-names         absolute_member_is_rejected,member_without_dot_slash_prefix_is_rejected,member_with_newline_in_name_is_rejected,names_outside_the_allow_list_are_rejected
-mut_py tar-dotdot        path_traversal_archive_is_rejected
 mut_py tar-dot           dotfiles_and_dash_names_are_rejected
-mut_py tar-trailing      garbage_block_hiding_a_symlink_is_rejected_by_the_listing
-mut_py tar-size          oversize_unpacked_archive_is_rejected
 mut_sh chmod             unreadable_directory_in_the_archive_is_made_readable
 mut_sh readonly          first_deploy_switches_current
 mut_sh umask             state_files_are_private
@@ -103,20 +99,21 @@ run_mut alert-nonfatal a_failing_alert_still_skips_the_tag_and_keeps_the_exit_co
 # The archive checks overlap on purpose (defence in depth). For an archive that every layer is meant to stop, prove
 # (a) with all the layers switched off the archive gets in (the cases fail), and (b) with exactly one layer left on,
 # that layer alone stops it (the cases stay green).
-OFF_TRAILING=(-e 's/^\( *\).*# mut:tar-trailing$/\1pass/')
+OFF_INSPECT=(-e '/# mut:inspect$/s/.*/:/')
 OFF_RC=(-e 's/ || reject 10 verify-failed "\$TAG" "the archive could not be extracted".*$/ || true/')
 OFF_LINKS=(-e '/# mut:tree-links$/s/.*/:/')
 OFF_COUNT=(-e '/# mut:tree-count$/s/.*/:/')
 GAP=garbage_block_hiding_a_symlink_never_gets_in
 COLL=archive_that_tar_cannot_extract_is_rejected
-run_mut gap-all-layers-off   $GAP "${OFF_TRAILING[@]}" "${OFF_RC[@]}" "${OFF_LINKS[@]}" "${OFF_COUNT[@]}"
-run_ctl gap-only-trailing    $GAP "${OFF_RC[@]}" "${OFF_LINKS[@]}" "${OFF_COUNT[@]}"
-run_ctl gap-only-tar-rc      $GAP "${OFF_TRAILING[@]}" "${OFF_LINKS[@]}" "${OFF_COUNT[@]}"
-run_ctl gap-only-tree-links  $GAP "${OFF_TRAILING[@]}" "${OFF_RC[@]}" "${OFF_COUNT[@]}"
-run_ctl gap-only-tree-count  $GAP "${OFF_TRAILING[@]}" "${OFF_RC[@]}" "${OFF_LINKS[@]}"
-run_mut collision-all-layers-off $COLL "${OFF_RC[@]}" "${OFF_COUNT[@]}"
-run_ctl collision-only-tar-rc    $COLL "${OFF_COUNT[@]}"
-run_ctl collision-only-tree-count $COLL "${OFF_RC[@]}"
+run_mut gap-all-layers-off   $GAP "${OFF_INSPECT[@]}" "${OFF_RC[@]}" "${OFF_LINKS[@]}" "${OFF_COUNT[@]}"
+run_ctl gap-only-inspector   $GAP "${OFF_RC[@]}" "${OFF_LINKS[@]}" "${OFF_COUNT[@]}"
+run_ctl gap-only-tar-rc      $GAP "${OFF_INSPECT[@]}" "${OFF_LINKS[@]}" "${OFF_COUNT[@]}"
+run_ctl gap-only-tree-links  $GAP "${OFF_INSPECT[@]}" "${OFF_RC[@]}" "${OFF_COUNT[@]}"
+run_ctl gap-only-tree-count  $GAP "${OFF_INSPECT[@]}" "${OFF_RC[@]}" "${OFF_LINKS[@]}"
+run_mut collision-all-layers-off $COLL "${OFF_INSPECT[@]}" "${OFF_RC[@]}" "${OFF_COUNT[@]}"
+run_ctl collision-only-inspector $COLL "${OFF_RC[@]}" "${OFF_COUNT[@]}"
+run_ctl collision-only-tar-rc    $COLL "${OFF_INSPECT[@]}" "${OFF_COUNT[@]}"
+run_ctl collision-only-tree-count $COLL "${OFF_INSPECT[@]}" "${OFF_RC[@]}"
 
 echo "mutation proof: $killed/$total killed; layer controls: $ctl_held/$ctl_total held"
 [ "$bad" -eq 0 ]

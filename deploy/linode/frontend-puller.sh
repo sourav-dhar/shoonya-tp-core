@@ -45,10 +45,12 @@ API=https://api.github.com/repos/sourav-dhar/shoonya-tp-studio/releases/latest
 PREFIX=https://github.com/sourav-dhar/shoonya-tp-studio/releases/download/
 PROTO="=https"
 NOW_OVERRIDE=""
+INSPECTOR_OVERRIDE=""
 if [ "$TEST_MODE" = 1 ]; then
   API=${FRONTEND_PULLER_API:-$API}; PREFIX=${FRONTEND_ASSET_URL_PREFIX:-$PREFIX}; PROTO=${FRONTEND_CURL_PROTO:-$PROTO}
   NOW_OVERRIDE=${FRONTEND_NOW:-}
   [ -z "${FRONTEND_TEST_PATH:-}" ] || export PATH=$FRONTEND_TEST_PATH
+  INSPECTOR_OVERRIDE=${FRONTEND_ARCHIVE_INSPECTOR:-}
 fi
 REL=${FRONTEND_RELEASES_DIR:-/opt/shoonya/frontend-releases}
 STATE=${FRONTEND_STATE_DIR:-/opt/shoonya/frontend-state}
@@ -184,44 +186,37 @@ if not re.fullmatch(rb'[0-9a-f]{64}  ' + re.escape(tag.encode()) + rb'\.tar\.gz\
 PY
 )
 
-PY_LIST=$(cat <<'PY'
+# The archive inspector is the frontend release job's own checker (frontend repository, scripts/release/archive.py,
+# `inspect` mode), copied byte for byte to frontend-archive.py next to this script and pinned by hash below. It runs
+# from the server's copy; the release archive can never supply its own checker. What it refuses: PAX and sparse
+# records, anything but plain files and directories, owners other than root, unsafe modes, duplicate or
+# directory/file-confused members, unclean paths, data after the end of the tar stream (including a second gzip
+# member), an unpacked size or member count over the limits, and an archive without ./index.html.
+INSPECTOR_SHA256=b8ca927bc3d355566d69ecc0f4182e39a18f8b5af7ac542fb5bbfbdb745b0774   # frontend commit 283ad9e6 (pending the final hardened file)
+# the limits are set here, not read from the caller's environment (the inspector only lets a limit go down)
+INSPECTOR_ENV=(RELEASE_MAX_MEMBERS=5000 RELEASE_MAX_UNPACKED_BYTES=209715200 RELEASE_MAX_ARCHIVE_BYTES=209715200)   # 5000 members, 200 MB
+
+# On top of the inspector the puller allows only a plain-ASCII set of names (a build has no spaces, non-ASCII or
+# control characters, no dotfiles, no component starting with -) and counts the members for the tree check below.
+PY_NAMES=$(cat <<'PY'
 import re, sys, tarfile
-MAX_MEMBERS, MAX_BYTES = 5000, 200 * 1024 * 1024
-NAME = re.compile(r'\./[A-Za-z0-9._@+/-]+')   # a build has no spaces, no non-ASCII, no control characters
+NAME = re.compile(r'\./[A-Za-z0-9._@+/-]+')
 def bad(why):
     sys.stderr.write(why + '\n')
     sys.exit(1)
+listed = 0
 try:
-    tf = tarfile.open(sys.argv[1], 'r:gz')
-except Exception:
-    bad('archive unreadable')
-count = total = listed = 0
-try:
-    for m in tf:
-        count += 1
-        n = m.name
-        if count > MAX_MEMBERS: bad('too many members')  # mut:tar-count
-        if m.type not in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE): bad('a member is not a plain file or directory')  # mut:tar-type
-        if m.pax_headers or m.sparse is not None: bad('pax or sparse headers are not allowed')  # mut:tar-pax
-        if n != '.' and not NAME.fullmatch(n): bad('a member name is not ./ followed by characters from A-Za-z0-9._@+/- (a space, non-ASCII or control character, or no ./ prefix)')  # mut:tar-names
-        if '..' in n.split('/'): bad('.. in a member name')  # mut:tar-dotdot
-        if n != '.' and any(c == '' or c == '-' or c[0] == '-' or (c[0] == '.' and c != '..') for c in n.split('/')[1:]): bad('an empty, dot or dash-leading name component')  # mut:tar-dot
-        if n != '.': listed += 1
-        total += m.size if m.isreg() else 0
-        if total > MAX_BYTES: bad('unpacked size over the limit')  # mut:tar-size
+    with tarfile.open(sys.argv[1], 'r:gz') as tf:
+        for m in tf:
+            n = m.name
+            if n == '.': continue
+            if not NAME.fullmatch(n): bad('a member name is not ./ followed by characters from A-Za-z0-9._@+/- (a space, non-ASCII or control character)')  # mut:tar-names
+            if any(c == '' or c[0] in '.-' for c in n.split('/')[1:]): bad('an empty, dot or dash-leading name component')  # mut:tar-dot
+            listed += 1
 except SystemExit:
     raise
 except Exception:
     bad('archive unreadable')
-if count == 0: bad('archive is empty')
-# tarfile stops silently at a damaged header and lists only what came before it; GNU tar keeps scanning. Prove
-# that nothing but end-of-archive padding follows the last member listed.
-try:
-    tf.fileobj.seek(tf.offset)
-    rest = tf.fileobj.read((1 << 20) + 1)
-except Exception:
-    bad('archive unreadable')
-if len(rest) > (1 << 20) or rest.strip(b'\0'): bad('data after the last member (a damaged header hides the rest from the listing)')  # mut:tar-trailing
 print(listed)
 PY
 )
@@ -268,9 +263,11 @@ PY
 
 # ---- the pull ---------------------------------------------------------------------------------------------
 
+INSPECTOR=${INSPECTOR_OVERRIDE:-$(dirname "$(readlink -f "$0")")/frontend-archive.py}
 # setup problems are exit 1 and never a verdict on a release: no skip marker, no alert
 for t in ssh-keygen python3 curl tar sha256sum flock find du head; do command -v "$t" >/dev/null 2>&1 || die 1 "required tool is missing: $t"; done   # mut:setup-tools
 grep -Eqs '^frontend-release namespaces="shoonya-frontend-release" ssh-ed25519 [A-Za-z0-9+/=]+( .*)?$' "$ALLOWED" || die 1 "the allowed-signers file is missing, unreadable or has no usable key line"   # mut:setup-signers
+[ "$(sha256sum "$INSPECTOR" 2>/dev/null | cut -d' ' -f1)" = "$INSPECTOR_SHA256" ] || die 1 "the archive inspector is missing or is not the pinned version"   # mut:inspector-pin
 mkdir -p "$STATE/outbox" "$REL/releases" 2>/dev/null || die 1 "cannot create the state and releases directories"
 if [ ! -w "$STATE" ] || [ ! -w "$STATE/outbox" ] || [ ! -w "$REL" ] || [ ! -w "$REL/releases" ]; then die 1 "the state or releases directory is not writable"; fi   # mut:writable
 
@@ -343,8 +340,9 @@ if ! (cd "$DL" && sha256sum -c --status --strict SHA256SUMS); then   # mut:check
   die 15 "checksum mismatch (failure $f of $MAX_FAILURES)"
 fi
 
-# 4. the archive's listing, then extraction, then a look at what was extracted
-listing=$(python3 -I -c "$PY_LIST" "$DL/$ARCHIVE" 2>"$DL/py.err") || reject 10 verify-failed "$TAG" "archive refused: $(head -c 200 "$DL/py.err")"
+# 4. the inspector, the name rules, extraction, then a look at what was extracted
+why=$(env "${INSPECTOR_ENV[@]}" python3 -I "$INSPECTOR" inspect "$DL/$ARCHIVE" 2>&1) || reject 10 verify-failed "$TAG" "archive refused: $(printf '%s' "$why" | head -c 200)"   # mut:inspect
+listing=$(python3 -I -c "$PY_NAMES" "$DL/$ARCHIVE" 2>"$DL/py.err") || reject 10 verify-failed "$TAG" "archive refused: $(head -c 200 "$DL/py.err")"
 INC="$REL/releases/.incoming-$TAG"
 mkdir "$INC"
 ( umask 022; tar -xzf "$DL/$ARCHIVE" --no-same-owner --no-same-permissions --no-overwrite-dir --force-local -C "$INC" ) 2>/dev/null || reject 10 verify-failed "$TAG" "the archive could not be extracted"   # mut:tar-rc
