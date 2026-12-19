@@ -67,6 +67,9 @@ current_tag() { local l; l=$(readlink "$T/r/current" 2>/dev/null) || { echo none
 assert_current() { assert_eq "$(current_tag)" "$1" "current points at"; }
 snap() { sha256sum "$T/r/current/index.html" 2>/dev/null | cut -d' ' -f1 || true; }
 outbox_count() { find "$T/s/outbox" -maxdepth 1 -name '*.msg' 2>/dev/null | wc -l | tr -d ' '; }
+# the text of every alert file (the details a person would read)
+outbox_text() { cat "$T"/s/outbox/*.msg 2>/dev/null || true; }
+assert_alert_mentions() { case "$(outbox_text)" in *"$1"*) ;; *) fail "no alert mentions '$1': $(outbox_text | tr '\n' '|')" ;; esac; }
 outbox_reasons() { find "$T/s/outbox" -maxdepth 1 -name '*.msg' 2>/dev/null | sed 's/.*Z-//; s/\.msg$//' | sort | tr '\n' ' '; }
 release_dirs() { find "$T/r/releases" -mindepth 1 -maxdepth 1 | sed "s|$T/r/releases/||" | sort | tr '\n' ' '; }
 
@@ -182,13 +185,36 @@ test_oversize_declared_archive_is_rejected_before_download() {
   assert_rc 10; assert_untouched
 }
 
+test_oversize_declared_signature_is_rejected() {
+  prime || return
+  release "$TB"
+  python3 -I - "$T/rel/latest.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+j = json.load(open(p))
+for a in j["assets"]:
+    if a["name"] == "SHA256SUMS.sig": a["size"] = 70000
+json.dump(j, open(p, "w"))
+PY
+  chmod 000 "$T/rel/download"
+  puller
+  assert_rc 10; assert_untouched
+}
+
+test_size_different_from_json_is_not_deployed() {
+  prime || return
+  release "$TB" --json-size-archive 12345
+  puller
+  assert_rc 15; assert_untouched; assert_eq "$(outbox_count)" 0 "alerts"
+}
+
 test_path_traversal_archive_is_rejected() {
   prime || return
   release "$TB" --traversal; puller
-  assert_rc 10; assert_untouched
+  assert_rc 10; assert_untouched; assert_alert_mentions "archive refused"
   assert_absent "$T/r/evil.txt"; assert_absent "$T/evil.txt"
   release "$TC" --evil traversal-inner; puller
-  assert_rc 10 "traversal in the middle of a name"; assert_absent "$T/r/evil.txt"; assert_absent "$T/evil.txt"
+  assert_rc 10 "traversal in the middle of a name"; assert_alert_mentions ".. in a member name"; assert_absent "$T/r/evil.txt"; assert_absent "$T/evil.txt"
 }
 
 test_absolute_member_is_rejected() {
@@ -246,6 +272,25 @@ test_smoke_failure_never_swaps() {
   assert_exists "$T/s/skip-$TB"; assert_eq "$(outbox_reasons)" "smoke-failed " "alerts"
 }
 
+test_smoke_checks_index_size() {
+  prime || return
+  release "$TB" --small-index; puller
+  assert_rc 11; assert_untouched
+}
+
+test_smoke_checks_main_bundle_exists() {
+  prime || return
+  PEXTRA=(FRONTEND_API_HOST=)
+  release "$TB" --no-main-file --api-host ""; puller
+  assert_rc 11; assert_untouched; assert_alert_mentions "main bundle"
+}
+
+test_smoke_checks_build_size() {
+  prime || return
+  release "$TB" --main-bytes 2000; puller
+  assert_rc 11; assert_untouched; assert_alert_mentions "1-200 MB"
+}
+
 test_smoke_checks_title() {
   prime || return
   release "$TB" --no-title; puller
@@ -300,7 +345,9 @@ test_release_with_missing_assets_waits_quietly() {
 test_lock_held_exits_quietly() {
   prime || return
   release "$TB"
-  setpriv --reuid=fpuller --regid=fpuller --clear-groups flock "$T/s/puller.lock" sleep 15 &
+  # the holder is one bash process (no child keeps the lock after it is killed): flock on fd 9, then wait on a fifo
+  mkfifo "$T/hold"; chmod 666 "$T/hold"
+  setpriv --reuid=fpuller --regid=fpuller --clear-groups bash -c 'exec 9>"$1"; flock -n 9 || exit 1; read -r -t 30 _ <>"$2"' _ "$T/s/puller.lock" "$T/hold" &
   local holder=$!
   sleep 1
   puller; assert_rc 13; assert_eq "$(outbox_count)" 0 "alerts"; assert_untouched
@@ -361,10 +408,10 @@ test_unwritable_targets_fail_closed() {
   prime || return
   release "$TB"
   chown root "$T/r/releases"; chmod 755 "$T/r/releases"
-  puller; assert_rc 1 "unwritable releases dir"; assert_untouched; assert_absent "$T/r/releases/$TB"
+  puller; assert_rc 1 "unwritable releases dir"; assert_contains "not writable"; assert_untouched; assert_absent "$T/r/releases/$TB"
   chown fpuller "$T/r/releases"
   chown root "$T/s"; chmod 755 "$T/s"
-  puller; assert_rc 1 "unwritable state dir"; assert_untouched
+  puller; assert_rc 1 "unwritable state dir"; assert_contains "not writable"; assert_untouched
   chown fpuller "$T/s"
 }
 
@@ -417,7 +464,7 @@ if [ -n "${CASE:-}" ]; then
   IFS=',' read -r -a want <<<"$CASE"
   for c in "${want[@]}"; do
     case "$c" in test_*) ;; *) c="test_$c" ;; esac
-    echo "$ALL_CASES" | grep -qx "$c" || { echo "FAIL unknown case $c" >&2; exit 1; }
+    grep -qx "$c" <<<"$ALL_CASES" || { echo "FAIL unknown case $c" >&2; exit 1; }
     SELECTED="$SELECTED $c"
   done
 else

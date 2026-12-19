@@ -11,6 +11,9 @@
 #   --api-host <h>           host written into main.<hash>.js as https://<h> (default api.example.invalid; "" = none)
 #   --no-marker              index.html without id="root"
 #   --no-title               index.html without the page title
+#   --small-index            index.html under 500 bytes
+#   --no-main-file           index.html names a main bundle that the build does not hold (and the manifest omits it)
+#   --main-bytes <n>         size of the main bundle (default 1100000)
 #   --prerelease | --draft   mark the release in latest.json
 #   --missing-sig            publish no SHA256SUMS.sig (and no entry for it in latest.json)
 #   --tamper                 flip one byte of the archive after signing (checksum no longer matches)
@@ -35,7 +38,7 @@ usage() { sed -n '2,/^set -e/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' >&2; exit
 dir=$1; tag=$2; shift 2
 mkdir -p "$dir"; dir=$(cd "$dir" && pwd)
 
-key=""; api_host="api.example.invalid"; marker=1; title=1; prerelease=false; draft=false; missing_sig=0
+key=""; api_host="api.example.invalid"; marker=1; title=1; small_index=0; no_main_file=0; main_bytes=1100000; prerelease=false; draft=false; missing_sig=0
 tamper=0; truncate=0; chunks=2; chunk_prefix=lazy; sums_tag=""; edit_sums=0; extra_sums_line=0; corrupt_sig=0
 url_prefix=""; namespace="shoonya-frontend-release"; json_tag=""; json_size_archive=""; big_mb=0; many=0; evil=""
 
@@ -45,6 +48,9 @@ while [ $# -gt 0 ]; do
     --api-host) api_host=$2; shift 2 ;;
     --no-marker) marker=0; shift ;;
     --no-title) title=0; shift ;;
+    --small-index) small_index=1; shift ;;
+    --no-main-file) no_main_file=1; shift ;;
+    --main-bytes) main_bytes=$2; shift 2 ;;
     --prerelease) prerelease=true; shift ;;
     --draft) draft=true; shift ;;
     --missing-sig) missing_sig=1; shift ;;
@@ -84,7 +90,7 @@ hash=$(printf '%s' "$tag" | sha256sum | cut -c1-8)
   [ "$title" = 1 ] && printf '<title>Shoonya TP Studio</title>'
   printf '<script defer="defer" src="/static/js/main.%s.js"></script></head><body>' "$hash"
   if [ "$marker" = 1 ]; then printf '<div id="root" style="height: 100%%;"></div>'; else printf '<div id="app"></div>'; fi
-  printf '<!-- %s -->' "$(head -c 700 /dev/zero | tr '\0' 'x')"
+  [ "$small_index" = 1 ] || printf '<!-- %s -->' "$(head -c 700 /dev/zero | tr '\0' 'x')"
   printf '</body></html>\n'
 } > "$build/index.html"
 
@@ -92,12 +98,13 @@ hash=$(printf '%s' "$tag" | sha256sum | cut -c1-8)
 {
   printf 'console.log("%s");\n' "$tag"
   [ -n "$api_host" ] && printf 'var API="https://%s";\n' "$api_host"
-  head -c 1100000 /dev/zero | tr '\0' 'x'
+  head -c "$main_bytes" /dev/zero | tr '\0' 'x'
   printf '\n'
 } > "$build/static/js/main.$hash.js"
 
 # lazy chunks and the manifest
-manifest_files="{\"main.js\": \"/static/js/main.$hash.js\", \"index.html\": \"/index.html\""
+manifest_files="{\"index.html\": \"/index.html\""
+[ "$no_main_file" = 1 ] || manifest_files="$manifest_files, \"main.js\": \"/static/js/main.$hash.js\""
 i=1
 while [ "$i" -le "$chunks" ]; do
   name="${chunk_prefix}${i}.chunk.js"
@@ -106,6 +113,7 @@ while [ "$i" -le "$chunks" ]; do
   i=$((i + 1))
 done
 printf '{"files": %s}, "entrypoints": ["static/js/main.%s.js"]}\n' "$manifest_files" "$hash" > "$build/asset-manifest.json"
+[ "$no_main_file" = 0 ] || rm "$build/static/js/main.$hash.js"
 
 [ "$big_mb" -gt 0 ] && truncate -s "${big_mb}M" "$build/static/js/big.bin"
 if [ "$many" -gt 0 ]; then
