@@ -8,13 +8,22 @@ import django.db.models.deletion
 def refuse_going_back_while_records_exist(apps, schema_editor):
     """Going back drops the table of document records. A record is two rows (this table and its parent in
     ``dataset_datasetbase``) and tasks point at the parent, so dropping a table that holds records would leave
-    orphans or delete tasks and annotations. The reverse therefore refuses until the records are gone."""
+    orphans or delete tasks and annotations. A dataset of the type, even an empty one, would make the old code fail
+    (it cannot load the model). The reverse therefore refuses until the records and the datasets are gone."""
+    alias = schema_editor.connection.alias
     DocumentRecord = apps.get_model("dataset", "DocumentRecord")
-    count = DocumentRecord.objects.using(schema_editor.connection.alias).count()
+    count = DocumentRecord.objects.using(alias).count()
     if count:
         raise RuntimeError(
             "Cannot migrate dataset back past 0056_documentrecord: %d document records exist. "
             "Delete the DocumentRecord datasets (and the projects that use them) first." % count
+        )
+    DatasetInstance = apps.get_model("dataset", "DatasetInstance")
+    count = DatasetInstance.objects.using(alias).filter(dataset_type="DocumentRecord").count()
+    if count:
+        raise RuntimeError(
+            "Cannot migrate dataset back past 0056_documentrecord: %d datasets of type DocumentRecord exist "
+            "(they hold no records, but the old code cannot load them). Delete those datasets first." % count
         )
 
 
