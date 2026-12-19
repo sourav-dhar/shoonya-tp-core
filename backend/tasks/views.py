@@ -98,6 +98,30 @@ def annotation_result_compare(base_annotation_result, review_annotation_result):
     return is_modified
 
 
+def tasks_with_annotations_in(annotations, **conditions):
+    """The tasks that have at least one of ``annotations`` (and meet ``conditions``), one row each.
+
+    ``GET /task/`` used to build this as ``Task.objects.filter(annotations__in=annotations).distinct()`` and then
+    filter the annotations again with ``annotations.filter(task__in=<that queryset>)``: a ``DISTINCT`` inside an
+    ``IN`` inside an ``IN``, a six table join. When the statistics of Postgres do not match the rows (a table that
+    was vacuumed while it was empty or half loaded, a project loaded a moment ago), the planner thinks every table
+    holds one row, puts the ``DISTINCT`` part on the inner side of a nested loop and runs it again for every
+    outer row: with 300 tasks the request ran for minutes, with 250 for 10 s. The ids are fetched with a plain
+    two table query and the tasks are looked up by primary key instead: no ``DISTINCT`` and no nested subquery is
+    left. This does not make every plan safe: the base queryset ``annotations`` still joins ``tasks_task`` (for
+    ``task__project_id_id``) and under the same statistics that join can still be a nested loop without
+    ``Materialize``, quadratic in the number of annotations of the user (10,000 annotations: about 4 s; 20,000:
+    about 15 s). It is the quadratic of the annotations of one user in one project, not the quartic of before."""
+    task_ids = sorted(set(annotations.order_by().values_list("task_id", flat=True)))
+    return Task.objects.filter(pk__in=task_ids, **conditions)
+
+
+def annotations_of_tasks(annotations, tasks):
+    """``annotations`` whose task is in ``tasks`` (the same rows as ``annotations.filter(task__in=tasks)``), with
+    the task ids given as a list so that no nested subquery is planned (see ``tasks_with_annotations_in``)."""
+    return annotations.filter(task_id__in=list(tasks.order_by().values_list("pk", flat=True)))
+
+
 class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMixin):
     """
     Model Viewset for Tasks. All Basic CRUD operations are covered here.
@@ -314,13 +338,9 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
                             "rejected" in request.query_params
                             and request.query_params["rejected"] == "True"
                         ):
-                            tasks = Task.objects.filter(
-                                annotations__in=ann,
-                                revision_loop_count__review_count__gte=1,
-                            )
+                            tasks = tasks_with_annotations_in(ann, revision_loop_count__review_count__gte=1)
                         else:
-                            tasks = Task.objects.filter(annotations__in=ann)
-                        tasks = tasks.distinct()
+                            tasks = tasks_with_annotations_in(ann)
                         # Handle search query (if any)
                         if len(tasks):
                             tasks = tasks.filter(
@@ -328,7 +348,7 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
                                     request.GET, "data", list(tasks.first().data.keys())
                                 )
                             )
-                        ann_filter1 = ann.filter(task__in=tasks).order_by("id")
+                        ann_filter1 = annotations_of_tasks(ann, tasks).order_by("id")
 
                         task_objs = []
                         for an in ann_filter1:
@@ -390,13 +410,9 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
                     "rejected" in request.query_params
                     and request.query_params["rejected"] == "True"
                 ):
-                    tasks = Task.objects.filter(
-                        annotations__in=ann,
-                        revision_loop_count__review_count__gte=1,
-                    )
+                    tasks = tasks_with_annotations_in(ann, revision_loop_count__review_count__gte=1)
                 else:
-                    tasks = Task.objects.filter(annotations__in=ann)
-                tasks = tasks.distinct()
+                    tasks = tasks_with_annotations_in(ann)
                 # Handle search query (if any)
                 if len(tasks):
                     tasks = tasks.filter(
@@ -422,7 +438,7 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
                     else:
                         tasks = tasks.exclude(id__in=tasks_editable_filter_list)
 
-                ann_filter1 = ann.filter(task__in=tasks).order_by("id")
+                ann_filter1 = annotations_of_tasks(ann, tasks).order_by("id")
 
                 task_objs = []
                 for an in ann_filter1:
@@ -499,13 +515,9 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
                             "rejected" in request.query_params
                             and request.query_params["rejected"] == "True"
                         ):
-                            tasks = Task.objects.filter(
-                                annotations__in=ann,
-                                revision_loop_count__super_check_count__gte=1,
-                            )
+                            tasks = tasks_with_annotations_in(ann, revision_loop_count__super_check_count__gte=1)
                         else:
-                            tasks = Task.objects.filter(annotations__in=ann)
-                        tasks = tasks.distinct()
+                            tasks = tasks_with_annotations_in(ann)
                         # Handle search query (if any)
                         if len(tasks):
                             tasks = tasks.filter(
@@ -513,7 +525,7 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
                                     request.GET, "data", list(tasks.first().data.keys())
                                 )
                             )
-                        ann_filter1 = ann.filter(task__in=tasks).order_by("id")
+                        ann_filter1 = annotations_of_tasks(ann, tasks).order_by("id")
 
                         task_objs = []
                         for an in ann_filter1:
@@ -578,13 +590,9 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
                     "rejected" in request.query_params
                     and request.query_params["rejected"] == "True"
                 ):
-                    tasks = Task.objects.filter(
-                        annotations__in=ann,
-                        revision_loop_count__super_check_count__gte=1,
-                    )
+                    tasks = tasks_with_annotations_in(ann, revision_loop_count__super_check_count__gte=1)
                 else:
-                    tasks = Task.objects.filter(annotations__in=ann)
-                tasks = tasks.distinct()
+                    tasks = tasks_with_annotations_in(ann)
                 tasks = tasks.order_by("id")
                 # Handle search query (if any)
                 if len(tasks):
@@ -612,7 +620,7 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
                     else:
                         tasks = tasks.exclude(id__in=tasks_editable_filter_list)
 
-                ann_filter1 = ann.filter(task__in=tasks).order_by("id")
+                ann_filter1 = annotations_of_tasks(ann, tasks).order_by("id")
                 proj_type = proj_objs[0].project_type
 
                 task_objs = []
@@ -746,8 +754,7 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
                             annotation_status__in=supercheck_status,
                             annotation_type=SUPER_CHECKER_ANNOTATION,
                         )
-                        tasks = Task.objects.filter(annotations__in=ann)
-                        tasks = tasks.distinct()
+                        tasks = tasks_with_annotations_in(ann)
                         # Handle search query (if any)
                         if len(tasks):
                             tasks = tasks.filter(
@@ -755,7 +762,7 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
                                     request.GET, "data", list(tasks.first().data.keys())
                                 )
                             )
-                        ann_filter1 = ann.filter(task__in=tasks)
+                        ann_filter1 = annotations_of_tasks(ann, tasks).order_by("id")
                         task_objs = []
                         for an in ann_filter1:
                             task_obj = {}
@@ -815,8 +822,7 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
                     annotation_type=SUPER_CHECKER_ANNOTATION,
                     completed_by=user_id,
                 )
-                tasks = Task.objects.filter(annotations__in=ann)
-                tasks = tasks.distinct()
+                tasks = tasks_with_annotations_in(ann)
                 # Handle search query (if any)
                 if len(tasks):
                     tasks = tasks.filter(
@@ -824,7 +830,7 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
                             request.GET, "data", list(tasks.first().data.keys())
                         )
                     )
-                ann_filter1 = ann.filter(task__in=tasks).order_by("id")
+                ann_filter1 = annotations_of_tasks(ann, tasks).order_by("id")
 
                 task_objs = []
                 for an in ann_filter1:
