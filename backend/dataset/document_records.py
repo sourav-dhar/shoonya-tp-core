@@ -32,6 +32,8 @@ SHINGLE = 5
 
 _MASK = (1 << 64) - 1
 _SURROGATES = re.compile("[\ud800-\udfff]")
+#: bidirectional embeddings, overrides and isolates: noted, never removed (a joiner or a mark is not one of them)
+_BIDI_CONTROLS = re.compile("[\\u202a-\\u202e\\u2066-\\u2069]")
 REPLACEMENT = "\ufffd"
 
 
@@ -84,7 +86,9 @@ def clean_cell(value):
     Numbers, booleans and ``None`` pass unchanged (a number JSON cannot hold, ``nan`` or ``inf``, becomes ``None``).
     Lists and objects become compact JSON text; dates, bytes and anything else become text. In every string NUL
     and lone surrogates become U+FFFD (one for one) and the text is cut at ``MAX_CELL_CHARS`` characters.
-    ``flags`` is a sorted tuple of ``json``, ``converted``, ``nul``, ``surrogate``, ``truncated``, ``non_finite``.
+    ``flags`` is a sorted tuple of ``json``, ``converted``, ``nul``, ``surrogate``, ``truncated``, ``non_finite`` and
+    ``bidi_control`` (a bidirectional control character is noted but kept: it can make text look different from what
+    it is, and the owner may want to look at the cell; zero-width joiners stay unflagged, Bengali needs them).
     """
     flags = set()
     if value is None or isinstance(value, (bool, int)):
@@ -122,6 +126,8 @@ def clean_cell(value):
     if _SURROGATES.search(text):
         text = _SURROGATES.sub(REPLACEMENT, text)
         flags.add("surrogate")
+    if _BIDI_CONTROLS.search(text):
+        flags.add("bidi_control")
     if len(text) > MAX_CELL_CHARS:
         text = text[:MAX_CELL_CHARS]
         flags.add("truncated")
