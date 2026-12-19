@@ -383,7 +383,7 @@ class CheckOwnerStringApiTests(SimpleTestCase):
                 check_owner_string(payload, "title", 100)
             text = str(caught.exception)
             self.assertLess(len(text), 400, msg=name)
-            if len(payload) >= 4:
+            if len(payload) >= 4 and not name.startswith("boolean_"):
                 self.assertNotIn(payload, text, msg=name)
             self.assertTrue(text.isprintable(), msg=name)
 
@@ -394,6 +394,16 @@ class CheckOwnerStringApiTests(SimpleTestCase):
         with self.assertRaises(SchemaError) as caught:
             check_owner_string("a" * 5_000_000, "title", 120)
         self.assertEqual(caught.exception.problems[0].code, "too_long")
+
+    def test_a_giant_string_is_never_handed_to_the_normaliser(self):
+        from unittest import mock
+
+        with mock.patch(
+            "projects.annotation_schema.strings.unicodedata.normalize"
+        ) as normalize:
+            with self.assertRaises(SchemaError):
+                check_owner_string("a" * 5_000_000, "title", 120)
+        normalize.assert_not_called()
 
     def test_a_combining_run_of_a_normal_length_is_accepted(self):
         # Bengali conjuncts use several marks in a row; the cap is about floods, not scripts

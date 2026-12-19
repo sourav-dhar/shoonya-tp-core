@@ -951,6 +951,64 @@ class LimitTests(SchemaTestCase):
         # one more character per description crosses the line
         self.assertEqual([p.code for p in problems_of(build(low + 1))], ["too_large"])
 
+    def test_exactly_64_kib_is_accepted_and_one_byte_more_is_refused(self):
+        def build(instructions_length):
+            data = minimal()
+            data["instructions"] = "i" * instructions_length
+            data["questions"] = [
+                {
+                    "name": f"q{i}",
+                    "title": "Q",
+                    "type": "single_choice",
+                    "options": [
+                        {
+                            "code": f"c{j}",
+                            "label": f"l{j}" * 10,
+                            "description": "d" * 110,
+                        }
+                        for j in range(50)
+                    ],
+                }
+                for i in range(6)
+            ]
+            return data
+
+        # one character of instructions is one byte: binary search to the exact byte
+        low, high = 0, 4000
+        self.assertEqual(problems_of(build(low)), [])
+        self.assertNotEqual(problems_of(build(high)), [])
+        while high - low > 1:
+            middle = (low + high) // 2
+            if problems_of(build(middle)) == []:
+                low = middle
+            else:
+                high = middle
+        exact = low
+        self.assertEqual(
+            len(canonical_json(parse_schema(build(exact))).encode("utf-8")), 65536
+        )
+        self.assertEqual([p.code for p in problems_of(build(exact + 1))], ["too_large"])
+
+    def test_an_object_with_absurdly_many_keys_is_refused_unread(self):
+        data = minimal()
+        data.update({f"k{i}": 1 for i in range(100000)})
+        started = time.perf_counter()
+        problems = problems_of(data)
+        self.assertLess(time.perf_counter() - started, 1.0)
+        self.assertEqual([(p.path, p.code) for p in problems], [("", "too_many")])
+        # a legal object is far below the cap
+        data = minimal()
+        data["questions"][0].update({f"k{i}": 1 for i in range(60)})  # 4 keys + 60 = 64
+        with self.assertRaises(SchemaError) as caught:
+            parse_schema(data)
+        self.assertEqual({p.code for p in caught.exception.problems}, {"unknown_key"})
+        self.assertEqual(caught.exception.total, 60)
+        data["questions"][0]["one_more"] = 1
+        self.assertEqual(
+            [(p.path, p.code) for p in problems_of(data)],
+            [("questions[0]", "too_many")],
+        )
+
     def test_the_limit_counts_bytes_not_characters(self):
         # Bengali letters are three bytes each in UTF-8: 21,000 of them are over 64 KiB although they are few characters
         data = minimal()
@@ -1389,6 +1447,16 @@ class RatingRuleTests(SchemaTestCase):
             ),
         ):
             self.assertRefused(self.rating(**kwargs), path, code, msg=str(kwargs))
+
+    def test_more_scale_labels_than_levels_are_refused_unread(self):
+        labels = {str(level): "x" for level in range(12)}
+        self.assertOnly(
+            self.rating(min=0, max=10, scale_labels=labels),
+            "questions[0].scale_labels",
+            "too_many",
+        )
+        labels = {str(level): "x" for level in range(11)}
+        self.assertValid(self.rating(min=0, max=10, scale_labels=labels))
 
     def test_scale_labels(self):
         self.assertValid(self.rating(scale_labels={"1": "a", "5": "b"}))
