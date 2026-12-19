@@ -44,8 +44,10 @@ jobs:
 
       # --verbosity 2 prints every test name as it runs, so a hang is visible; the step timeout kills a hang
       # (parked item P16: one run once stalled for 34 minutes with no output).
+      # 25 minutes: the sweep test alone took up to 577 s on a slow runner and one 382 s outlier was seen; a normal
+      # shard takes 4 to 6 minutes.
       - name: Django test suite, shard ${{ matrix.index }} of ${{ env.SHARD_COUNT }}
-        timeout-minutes: 20
+        timeout-minutes: 25
         run: |
           mkdir -p ci-report
           docker compose -f docker-compose-test.yml run --rm -v "$PWD/ci-report:/report" -e PYTHONPATH=/usr/src/scripts/ci web \
@@ -56,17 +58,25 @@ jobs:
             --report "/report/shard-${{ matrix.index }}.json"
 
       # Diagnosis only (it cannot turn a red job green): when the suite fails or is stopped by its time limit, what was
-      # Postgres doing (a running query, a lock nobody grants) and how stale are the table statistics.
+      # Postgres doing (a running query, a lock nobody grants) and how stale are the table statistics. The server keeps
+      # 8192 characters of each running query (track_activity_query_size in docker-compose-test.yml). After a normal
+      # failing run Django has already destroyed the test database: then only the activity and a note are printed.
       - name: Postgres state of a failed or stalled run
         if: ${{ failure() || cancelled() }}
         continue-on-error: true
         timeout-minutes: 3
         run: |
-          docker compose -f docker-compose-test.yml exec -T db psql -U test -d postgres \
-            -c "select pid, datname, state, wait_event_type, wait_event, now() - query_start as running, left(query, 600) as query from pg_stat_activity where state <> 'idle' and pid <> pg_backend_pid()" \
+          psql() { docker compose -f docker-compose-test.yml exec -T db psql -U test "$@"; }
+          psql -d postgres -c "select version()"
+          psql -d postgres \
+            -c "select pid, datname, state, wait_event_type, wait_event, now() - query_start as running, left(query, 4000) as query from pg_stat_activity where state <> 'idle' and pid <> pg_backend_pid()" \
             -c "select pid, locktype, mode, granted from pg_locks where not granted"
-          docker compose -f docker-compose-test.yml exec -T db psql -U test -d test_main \
-            -c "select relname, n_live_tup, n_dead_tup, last_autovacuum, last_autoanalyze from pg_stat_user_tables order by n_dead_tup desc limit 15"
+          if [ "$(psql -d postgres -At -c "select count(*) from pg_database where datname = 'test_main'")" = "1" ]; then
+            psql -d test_main \
+              -c "select relname, n_live_tup, n_dead_tup, last_autovacuum, last_autoanalyze from pg_stat_user_tables order by n_dead_tup desc limit 15"
+          else
+            echo "The test database test_main no longer exists (Django destroys it after a finished run): no table statistics."
+          fi
 
       - name: Upload the shard report
         if: ${{ always() }}

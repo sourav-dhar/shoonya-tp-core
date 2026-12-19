@@ -11,6 +11,13 @@ Every test of the discovered suite belongs to exactly one shard: a shard is a se
 their setUpClass stay together, and the stock ordering (TestCase classes before TransactionTestCase classes) is
 applied inside each shard. Every shard discovers the whole suite, writes the full list of ids as `discovered`, and
 scripts/ci/check_shards.py compares the reports of all shards.
+
+Two properties worth knowing:
+  * a class whose setUpClass (or a module whose setUpModule) raises SkipTest is skipped by unittest as a whole and its
+    tests have no outcome of their own; the stock runner then ends green with "skipped=N", and so does the check
+    (the report holds a `setUpClass (module.Class)` outcome `skip`, and the checker exempts exactly that class's tests);
+  * a test class imported into a second module is discovered twice under the same id (its own module and name), which
+    check_shards.py refuses ("duplicate test ids"): import the module, not the class, into the other module.
 """
 
 import faulthandler
@@ -20,6 +27,9 @@ import unittest
 
 from django.test.runner import DiscoverRunner, reorder_suite
 
+
+# Weight (seconds) of a test module that is not in shard-weights.txt.
+DEFAULT_WEIGHT = 10.0
 
 # The slowest test takes about 6 minutes on a hosted runner; a stack dump after 10 minutes is a stall, not a slow test.
 STALL_SECONDS = 600
@@ -140,10 +150,10 @@ class ShardRunner(DiscoverRunner):
         parser.add_argument("--shard-index", type=int, default=0)
         parser.add_argument("--shard-count", type=int, default=1)
         parser.add_argument("--shard-weights", default="", help="text file of `module seconds` lines")
-        parser.add_argument("--shard-default-weight", type=float, default=20.0)
+        parser.add_argument("--shard-default-weight", type=float, default=DEFAULT_WEIGHT)
         parser.add_argument("--report", default="", help="write the JSON report here")
 
-    def __init__(self, shard_index=0, shard_count=1, shard_weights="", shard_default_weight=10.0, report="", **kwargs):
+    def __init__(self, shard_index=0, shard_count=1, shard_weights="", shard_default_weight=DEFAULT_WEIGHT, report="", **kwargs):
         super().__init__(**kwargs)
         if shard_count < 1 or not 0 <= shard_index < shard_count:
             raise ValueError("--shard-index must be in 0..shard-count-1")

@@ -225,8 +225,8 @@ class SkippedClassTests(SimpleTestCase):
         suite = unittest.TestSuite(
             [unittest.defaultTestLoader.loadTestsFromTestCase(Skipped), unittest.defaultTestLoader.loadTestsFromTestCase(Other)]
         )
+        ids = sorted(t.id() for t in ci_runner.flatten(suite))  # a suite empties itself while it runs
         result = unittest.TextTestRunner(stream=io.StringIO(), resultclass=result_class).run(suite)
-        ids = sorted(t.id() for t in ci_runner.flatten(suite))
         return result, ids
 
     def test_the_skip_is_recorded_under_the_class_holder(self):
@@ -244,7 +244,7 @@ class SkippedClassTests(SimpleTestCase):
             found, problems = check_shards.load(directory, 1)
         more, table = check_shards.check(found, 1)
         self.assertEqual(problems + more, [])
-        self.assertIn("1 in a skipped class", " ".join(table))
+        self.assertIn("2 in a skipped class", " ".join(table))
 
     def test_the_checker_still_wants_an_outcome_of_every_other_test(self):
         result, ids = self.run_sample()
@@ -254,9 +254,9 @@ class SkippedClassTests(SimpleTestCase):
             write_reports(directory, {0: data})
             found, _ = check_shards.load(directory, 1)
         more, _ = check_shards.check(found, 1)
-        self.assertTrue(any("no outcome recorded for" in p and p.endswith("test_c") for p in more), more)
+        self.assertTrue(any("no outcome recorded for" in p and ".Other.test_c" in p for p in more), more)
 
-    def test_a_skip_holder_of_a_class_the_shard_did_not_select_is_not_trusted(self):
+    def test_a_skip_holder_of_a_class_the_shard_did_not_select_is_harmless(self):
         data = report(0, 1, ["m.T.test_a"], ["m.T.test_a"], outcomes={"m.T.test_a": "ok", "setUpClass (other.X)": "skip"})
         with tempfile.TemporaryDirectory() as directory:
             write_reports(directory, {0: data})

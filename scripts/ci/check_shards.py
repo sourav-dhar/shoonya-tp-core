@@ -18,6 +18,21 @@ import sys
 BAD = {"fail", "error", "xpass"}
 
 
+def is_holder(test_id):
+    """`setUpClass (module.Class)` / `setUpModule (module)`: unittest's stand-in for a class or module level event."""
+    return test_id.startswith(("setUpClass (", "setUpModule ("))
+
+
+def skipped_by_setup(outcomes, selected):
+    """Selected tests that never ran because their class (setUpClass) or module (setUpModule) was skipped."""
+    prefixes = [
+        test[test.index("(") + 1 : -1] + "."
+        for test, outcome in outcomes.items()
+        if outcome == "skip" and is_holder(test) and test.endswith(")")
+    ]
+    return {test for test in selected if test.startswith(tuple(prefixes))} if prefixes else set()
+
+
 def load(directory, count):
     reports, problems = {}, []
     expected = {f"shard-{i}.json" for i in range(count)}
@@ -69,17 +84,19 @@ def check(reports, count):
                 problems.append(f"{test} is selected by shard {seen[test]} and shard {index}")
             seen[test] = index
         outcomes = report["outcomes"]
-        for test in sorted(set(selected) - set(outcomes)):
+        skipped = skipped_by_setup(outcomes, selected)
+        for test in sorted(set(selected) - set(outcomes) - skipped):
             problems.append(f"shard {index}: no outcome recorded for {test} (selected but not run)")
-        if report["tests_run"] != len(selected):
+        if report["tests_run"] != len(selected) - len(skipped):
             problems.append(
-                f"shard {index}: ran {report['tests_run']} tests but selected {len(selected)}"
+                f"shard {index}: ran {report['tests_run']} tests but selected {len(selected) - len(skipped)}"
+                + (f" ({len(skipped)} more are in skipped classes)" if skipped else "")
             )
         # an outcome without a selected id is a setUpClass/setUpModule error holder: it is a failure anyway
         for test, outcome in sorted(outcomes.items()):
             if outcome in BAD:
                 problems.append(f"shard {index}: {outcome.upper()} {test}")
-            if test not in set(selected) and outcome not in BAD:
+            if test not in set(selected) and outcome not in BAD and not (outcome == "skip" and is_holder(test)):
                 problems.append(f"shard {index}: outcome for unselected test {test}")
         if not report.get("was_successful", False) and not any(o in BAD for o in outcomes.values()):
             problems.append(f"shard {index}: the run was not successful")
@@ -89,6 +106,7 @@ def check(reports, count):
         table.append(
             f"shard {index}: {len(selected)} tests, "
             + ", ".join(f"{k}={v}" for k, v in sorted(counts.items()))
+            + (f", {len(skipped)} in a skipped class" if skipped else "")
         )
     for test in sorted(set(discovered) - set(seen)):
         problems.append(f"{test} was discovered but no shard selected it")
