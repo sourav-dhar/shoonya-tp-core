@@ -1,0 +1,61 @@
+# Seconds per test module of the Django gate, measured on the hosted runners (median of three runs of the sharded job, 2026-12-19):
+# only the proportions matter. scripts/ci/ci_runner.py balances the shards of the `backend-tests` job with it.
+# A module that is missing here gets --shard-default-weight (10 s), so a new test file is still run, just not balanced.
+# Regenerate: run the suite once with `--testrunner ci_runner.ShardRunner --report FILE` and sum the report's
+# `durations` per module. One test, test_wave4_body_sweep.IndependentBodyIdSweep.test_sweep, takes a quarter to a third of the time:
+# no shard can finish before it does.
+shoonya_backend.tests.test_authorization 11.8
+shoonya_backend.tests.test_ci_known_failures 0.0
+shoonya_backend.tests.test_ci_shards 0.1
+shoonya_backend.tests.test_dialect_languages 7.3
+shoonya_backend.tests.test_export 0.0
+shoonya_backend.tests.test_language_projects_script 10.7
+shoonya_backend.tests.test_login_and_throttling 9.3
+shoonya_backend.tests.test_password_reset 6.8
+shoonya_backend.tests.test_pipeline_generator 7.8
+shoonya_backend.tests.test_pipeline_joins 0.4
+shoonya_backend.tests.test_pipeline_migrations 34.0
+shoonya_backend.tests.test_pipeline_models 90.7
+shoonya_backend.tests.test_pipeline_presets 0.1
+shoonya_backend.tests.test_pipeline_records 0.3
+shoonya_backend.tests.test_pipeline_size 5.6
+shoonya_backend.tests.test_pipeline_spec 2.5
+shoonya_backend.tests.test_pipeline_strings 11.2
+shoonya_backend.tests.test_pipeline_task_data 0.0
+shoonya_backend.tests.test_sampling_seed 28.1
+shoonya_backend.tests.test_upload_robustness 52.0
+shoonya_backend.tests.test_wave2_flows 12.5
+shoonya_backend.tests.test_wave2_platform 8.0
+shoonya_backend.tests.test_wave2_privileges 15.1
+shoonya_backend.tests.test_wave2_tenancy 30.0
+shoonya_backend.tests.test_wave3_mass_assignment 28.4
+shoonya_backend.tests.test_wave3_proxy 4.6
+shoonya_backend.tests.test_wave3_route_sweep 20.4
+shoonya_backend.tests.test_wave3_scope 34.2
+shoonya_backend.tests.test_wave4_body_sweep 340.1
+shoonya_backend.tests.test_wave4_email_change 9.8
+shoonya_backend.tests.test_wave4_id_kinds 7.1
+shoonya_backend.tests.test_wave4_lookups 24.9
+shoonya_backend.tests.test_wave4_minor 42.5
+shoonya_backend.tests.test_wave4_unassign 18.6
+shoonya_backend.tests.test_wave5_availability 15.6
+shoonya_backend.tests.test_wave5_downstream 21.3
+shoonya_backend.tests.test_wave5_label_config 8.7
+shoonya_backend.tests.test_wave5_layers 10.8
+shoonya_backend.tests.test_wave5_member_privacy 8.7
+shoonya_backend.tests.test_wave5_members 14.6
+shoonya_backend.tests.test_wave5_minor 28.1
+shoonya_backend.tests.test_wave6_deallocate 22.1
+shoonya_backend.tests.test_wave6_mutation_gaps 8.1
+shoonya_backend.tests.test_wave6_page_size 16.6
+shoonya_backend.tests.test_wave6_patch_guard 27.5
+shoonya_backend.tests.test_wave6_profile 14.1
+shoonya_backend.tests.test_wave7_analytics 17.6
+shoonya_backend.tests.test_wave7_creator 31.9
+shoonya_backend.tests.test_wave7_mutation_gaps 9.1
+shoonya_backend.tests.test_wave7_pages 14.3
+shoonya_backend.tests.test_wave7_stage_guards 24.3
+shoonya_backend.tests.test_wave7_task_lists 27.9
+shoonya_backend.tests.test_wave7_unassign 13.6
+shoonya_backend.tests.test_wave7b_findings 36.7
+shoonya_backend.tests.test_wave7b_mutation_gaps 3.0
