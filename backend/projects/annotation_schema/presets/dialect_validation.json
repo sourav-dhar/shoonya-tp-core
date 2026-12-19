@@ -1,0 +1,146 @@
+{
+  "format": 1,
+  "title": "Dialect validation",
+  "instructions": "Read the dialect text next to its standard Bengali version. Say whether the text is really in the dialect it claims to be, which dialect it is if not, how natural it sounds, and which script it is written in. Correct the text if you can.",
+  "fields": [
+    {
+      "name": "standard_bengali",
+      "title": "Standard Bengali",
+      "type": "text",
+      "source": "standard_bengali"
+    },
+    {
+      "name": "dialect_text",
+      "title": "Dialect text",
+      "type": "text",
+      "source": "dialect_text",
+      "primary": true
+    },
+    {
+      "name": "claimed_dialect",
+      "title": "Claimed dialect",
+      "type": "metadata",
+      "source": "claimed_dialect"
+    }
+  ],
+  "questions": [
+    {
+      "name": "is_claimed",
+      "title": "Is this text in the claimed dialect?",
+      "type": "single_choice",
+      "required": true,
+      "options": [
+        {
+          "code": "yes",
+          "label": "Yes",
+          "description": "It is the claimed dialect",
+          "hotkey": "y"
+        },
+        {
+          "code": "standard_bengali",
+          "label": "Standard Bengali",
+          "description": "It is standard Bengali, not a dialect",
+          "hotkey": "s"
+        },
+        {
+          "code": "another_dialect",
+          "label": "Another dialect",
+          "description": "It is a different dialect",
+          "hotkey": "a"
+        },
+        {
+          "code": "unsure",
+          "label": "Unsure"
+        }
+      ]
+    },
+    {
+      "name": "which_dialect",
+      "title": "Which dialect is it?",
+      "type": "single_choice",
+      "required": true,
+      "layout": "dropdown",
+      "visible_when": {
+        "question": "is_claimed",
+        "any_of": [
+          "another_dialect"
+        ]
+      },
+      "options": [
+        {
+          "code": "khas_bangla",
+          "label": "Khas Bangla"
+        },
+        {
+          "code": "sylheti",
+          "label": "Sylheti"
+        },
+        {
+          "code": "noakhali",
+          "label": "Noakhali"
+        },
+        {
+          "code": "chittagonian",
+          "label": "Chittagonian"
+        },
+        {
+          "code": "cumilla",
+          "label": "Cumilla"
+        },
+        {
+          "code": "mymensingh",
+          "label": "Mymensingh"
+        },
+        {
+          "code": "dhakaiya",
+          "label": "Dhakaiya"
+        },
+        {
+          "code": "other",
+          "label": "Another dialect"
+        }
+      ]
+    },
+    {
+      "name": "naturalness",
+      "title": "How natural does it sound?",
+      "type": "rating",
+      "min": 1,
+      "max": 5,
+      "widget": "scale",
+      "scale_labels": {
+        "1": "Unnatural",
+        "3": "Understandable but odd",
+        "5": "Natural"
+      }
+    },
+    {
+      "name": "script",
+      "title": "Which script is it written in?",
+      "type": "single_choice",
+      "required": true,
+      "layout": "inline",
+      "options": [
+        {
+          "code": "bengali_script",
+          "label": "Bengali script"
+        },
+        {
+          "code": "romanised",
+          "label": "Romanised (Latin letters)"
+        },
+        {
+          "code": "mixed",
+          "label": "Mixed"
+        }
+      ]
+    },
+    {
+      "name": "corrected",
+      "title": "Corrected dialect text (optional)",
+      "type": "text",
+      "rows": 3,
+      "prefill_field": "dialect_text"
+    }
+  ]
+}

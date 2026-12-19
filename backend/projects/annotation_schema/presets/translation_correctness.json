@@ -1,0 +1,144 @@
+{
+  "format": 1,
+  "title": "Translation correctness",
+  "instructions": "Read the source sentence and its translation. Say whether the translation is correct, rate how well it carries the meaning and how fluent it reads, and when it has errors, correct it and name the kinds of error you found.",
+  "fields": [
+    {
+      "name": "source",
+      "title": "Source sentence",
+      "type": "text",
+      "source": "source",
+      "primary": true
+    },
+    {
+      "name": "translation",
+      "title": "Translation",
+      "type": "text",
+      "source": "translation"
+    },
+    {
+      "name": "target_language",
+      "title": "Target language",
+      "type": "metadata",
+      "source": "target_language"
+    }
+  ],
+  "questions": [
+    {
+      "name": "is_correct",
+      "title": "Is the translation correct?",
+      "type": "single_choice",
+      "required": true,
+      "target": "translation",
+      "options": [
+        {
+          "code": "correct",
+          "label": "Correct",
+          "description": "Accurate, natural and complete",
+          "hotkey": "c"
+        },
+        {
+          "code": "has_errors",
+          "label": "Has errors",
+          "description": "Understandable, but with mistakes",
+          "hotkey": "e"
+        },
+        {
+          "code": "wrong",
+          "label": "Wrong",
+          "description": "The meaning is lost or it cannot be used",
+          "hotkey": "w"
+        }
+      ]
+    },
+    {
+      "name": "adequacy",
+      "title": "Adequacy: how much of the meaning is kept?",
+      "type": "rating",
+      "min": 1,
+      "max": 5,
+      "widget": "scale",
+      "required": true,
+      "target": "translation",
+      "scale_labels": {
+        "1": "Not equivalent, very little in common",
+        "2": "Some details shared, not equivalent",
+        "3": "Mostly equivalent, minor details differ",
+        "4": "Near-equivalent, nothing major missing",
+        "5": "Exactly equivalent in meaning"
+      }
+    },
+    {
+      "name": "fluency",
+      "title": "Fluency (optional)",
+      "type": "rating",
+      "min": 1,
+      "max": 5,
+      "widget": "stars",
+      "target": "translation"
+    },
+    {
+      "name": "corrected",
+      "title": "Corrected translation",
+      "type": "text",
+      "rows": 4,
+      "required": true,
+      "target": "translation",
+      "prefill_field": "translation",
+      "visible_when": {
+        "question": "is_correct",
+        "any_of": [
+          "has_errors",
+          "wrong"
+        ]
+      }
+    },
+    {
+      "name": "error_types",
+      "title": "Kinds of error",
+      "type": "multi_choice",
+      "target": "translation",
+      "visible_when": {
+        "question": "is_correct",
+        "any_of": [
+          "has_errors",
+          "wrong"
+        ]
+      },
+      "options": [
+        {
+          "code": "mistranslation",
+          "label": "Mistranslation"
+        },
+        {
+          "code": "omission",
+          "label": "Omission"
+        },
+        {
+          "code": "addition",
+          "label": "Addition"
+        },
+        {
+          "code": "grammar",
+          "label": "Grammar"
+        },
+        {
+          "code": "spelling",
+          "label": "Spelling"
+        },
+        {
+          "code": "terminology",
+          "label": "Terminology"
+        },
+        {
+          "code": "untranslated",
+          "label": "Left untranslated"
+        },
+        {
+          "code": "wrong_script",
+          "label": "Wrong script"
+        }
+      ]
+    }
+  ]
+}
