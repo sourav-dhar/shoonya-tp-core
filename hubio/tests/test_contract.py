@@ -1,0 +1,140 @@
+import copy
+
+import jsonschema
+import pytest
+
+from hubio import contract
+
+KEY = "0123456789ab4def8123456789abcdef"
+SHA = "a" * 40
+INSPECT = {"job_id": 1, "job_key": KEY, "repo_id": "HuggingFaceFW/fineweb-2"}
+PREVIEW = {**INSPECT, "revision_sha": SHA, "config": "trp_Latn", "split": "train"}
+FETCH = {
+    **PREVIEW,
+    "mapping": {"columns": {"text": "text", "url": "source_url"}, "text_column": "text", "external_id_column": "id"},
+    "options": {
+        "row_cap": 1000,
+        "mode": "spread",
+        "seed": 7,
+        "block_size": 100,
+        "filters": [{"column": "language_score", "op": "min", "value": 0.9}],
+    },
+}
+
+GOOD = {
+    "hubio.ping": [],
+    "hubio.inspect": [INSPECT],
+    "hubio.preview": [PREVIEW],
+    "hubio.fetch": [FETCH],
+    "hub.tasks.inspect_ready": [
+        1,
+        {
+            "revision_sha": SHA,
+            "private": False,
+            "gated": False,
+            "license": "odc-by",
+            "viewer": True,
+            "splits": [{"config": "trp_Latn", "split": "train", "num_rows": 222}],
+        },
+    ],
+    "hub.tasks.preview_ready": [
+        1,
+        {"columns": [{"name": "text", "type": "string"}], "rows": [{"text": "a", "n": 1, "x": None, "b": True}]},
+    ],
+    "hub.tasks.ingest_chunk": [1, 0, {"rows": 500, "fetched": 600, "filtered_out": 100}],
+    "hub.tasks.fetch_finished": [1, {"requested": 1000, "found": 40, "chunks": 1}],
+    "hub.tasks.job_failed": [1, "source_changed", "The dataset changed."],
+    "hub.tasks.heartbeat": [1],
+}
+
+
+def changed(value, path, new):
+    value = copy.deepcopy(value)
+    target = value
+    for step in path[:-1]:
+        target = target[step]
+    target[path[-1]] = new
+    return value
+
+
+BAD = [
+    ("hubio.ping", [1]),
+    ("hubio.inspect", []),
+    ("hubio.inspect", [INSPECT, INSPECT]),
+    ("hubio.inspect", [changed(INSPECT, ["token"], "x")]),
+    ("hubio.inspect", [changed(INSPECT, ["url"], "https://evil.test")]),
+    ("hubio.inspect", [changed(INSPECT, ["job_id"], 0)]),
+    ("hubio.inspect", [changed(INSPECT, ["job_key"], "../x")]),
+    ("hubio.inspect", [changed(INSPECT, ["job_key"], KEY + "\n")]),
+    ("hubio.inspect", [changed(INSPECT, ["repo_id"], "../x")]),
+    ("hubio.inspect", [changed(INSPECT, ["repo_id"], "a/b/c")]),
+    ("hubio.inspect", [changed(INSPECT, ["repo_id"], "https://evil.test/a")]),
+    ("hubio.inspect", [changed(INSPECT, ["repo_id"], "a/b\n")]),
+    ("hubio.inspect", [changed(INSPECT, ["repo_id"], "a/" + "b" * 97)]),
+    ("hubio.inspect", [changed(INSPECT, ["revision"], "a/../b")]),
+    ("hubio.inspect", [changed(INSPECT, ["revision"], "main?x=1")]),
+    ("hubio.preview", [INSPECT]),
+    ("hubio.preview", [changed(PREVIEW, ["revision_sha"], "main")]),
+    ("hubio.preview", [changed(PREVIEW, ["config"], "a\x00b")]),
+    ("hubio.fetch", [PREVIEW]),
+    ("hubio.fetch", [changed(FETCH, ["options", "row_cap"], 20001)]),
+    ("hubio.fetch", [changed(FETCH, ["options", "mode"], "all")]),
+    ("hubio.fetch", [changed(FETCH, ["options", "filters"], [FETCH["options"]["filters"][0]] * 11)]),
+    ("hubio.fetch", [changed(FETCH, ["options", "filters", 0, "op"], "regex")]),
+    ("hubio.fetch", [changed(FETCH, ["mapping", "columns", "text"], "Text Key")]),
+    ("hubio.fetch", [changed(FETCH, ["mapping", "columns"], {})]),
+    ("hub.tasks.preview_ready", [1, {"columns": [], "rows": [{"text": "x" * 1001}]}]),
+    ("hub.tasks.preview_ready", [1, {"columns": [], "rows": [{}] * 21}]),
+    ("hub.tasks.preview_ready", [1, {"columns": [], "rows": [{"nested": {"a": 1}}]}]),
+    ("hub.tasks.ingest_chunk", [1, -1, {"rows": 1, "fetched": 1, "filtered_out": 0}]),
+    ("hub.tasks.ingest_chunk", [1, 0, {"rows": 501, "fetched": 501, "filtered_out": 0}]),
+    ("hub.tasks.job_failed", [1, "Bad Code", "m"]),
+    ("hub.tasks.job_failed", [1, "code", "m" * 501]),
+    ("hub.tasks.heartbeat", [True]),
+]
+
+
+def test_the_contract_parses_and_has_a_version():
+    data = contract.load()
+    assert data["version"] == contract.VERSION == 1
+    assert data["queues"] == {"to_hubio": "hubio", "to_django": "default"}
+    assert data["redis_keys"] == {"heartbeat": "hubio:heartbeat", "cancel": "hubjob:{job_key}:cancel"}
+    assert data["job_files"]["chunk"] == "chunk-{number}.jsonl"
+    assert data["job_files"]["max_rows_per_chunk"] == 500
+
+
+def test_task_names_in_both_directions():
+    data = contract.load()
+    assert sorted(data["to_hubio"]) == ["hubio.fetch", "hubio.inspect", "hubio.ping", "hubio.preview"]
+    assert sorted(data["to_django"]) == sorted(name for name in GOOD if name.startswith("hub.tasks."))
+
+
+def test_every_argument_schema_is_a_valid_json_schema():
+    data = contract.load()
+    for direction in ("to_hubio", "to_django"):
+        for task in data[direction].values():
+            for argument in task["args"]:
+                jsonschema.Draft202012Validator.check_schema({"$defs": data["$defs"], **argument["schema"]})
+
+
+@pytest.mark.parametrize("name", sorted(GOOD))
+def test_an_accepted_message_of_every_task(name):
+    contract.validate(name, GOOD[name])
+
+
+@pytest.mark.parametrize("name, args", BAD)
+def test_refused_messages(name, args):
+    with pytest.raises(contract.ContractError):
+        contract.validate(name, args)
+
+
+def test_an_unknown_task_is_refused():
+    with pytest.raises(contract.ContractError):
+        contract.validate("hubio.shell", [])
+
+
+def test_the_error_names_the_place_but_not_the_value():
+    with pytest.raises(contract.ContractError) as error:
+        contract.validate("hubio.inspect", [changed(INSPECT, ["repo_id"], "SECRET-VALUE")])
+    assert "repo_id" in str(error.value)
+    assert "SECRET-VALUE" not in str(error.value)
