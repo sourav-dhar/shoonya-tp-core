@@ -1,8 +1,8 @@
 # The hub-io image: the only part of the platform that talks to Hugging Face. Build from the repository root:
 #   docker build -f hubio/Dockerfile -t shoonya-hubio .                      # the worker (default target)
 #   docker build -f hubio/Dockerfile --target test -t shoonya-hubio-test .   # the worker plus the tests
-# python:3.12.15-slim, by digest.
-FROM python:3.12-slim@sha256:a0f57064cbdcd6285fa45f51237ab0b35ea8ebaed06a1f5973e89e19dfb86704 AS base
+# The base is pinned by digest: the newest python:3.12-slim at least two weeks old on 2026-12-22.
+FROM python:3.12.15-slim@sha256:a0f57064cbdcd6285fa45f51237ab0b35ea8ebaed06a1f5973e89e19dfb86704 AS base
 
 # HF_HUB_DISABLE_XET: the native Xet transfer opens its own connections, past the egress guard (hubio/egress.py).
 ENV PYTHONDONTWRITEBYTECODE=1 \

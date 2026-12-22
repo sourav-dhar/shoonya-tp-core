@@ -179,6 +179,12 @@ class WorkflowMutantTests(SimpleTestCase):
     def test_the_hubio_test_command_overridden(self):
         self.assertCaught(mutate("shoonya-hubio-test\n", "shoonya-hubio-test true\n"), "hubio")
 
+    def test_the_hubio_tests_step_skipped(self):
+        self.assertCaught(
+            mutate("      - name: hub-io tests, without a network\n", "      - name: hub-io tests, without a network\n        if: ${{ false }}\n"),
+            "has an if",
+        )
+
     def test_comparison_weakened_for_hubio(self):
         self.assertCaught(mutate('test "$HUBIO_RESULT" = "success"', 'test "$HUBIO_RESULT" != "failure"'), "HUBIO_RESULT")
 

@@ -14,6 +14,7 @@ GATE = "backend-tests"
 PINNED = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
 DIAGNOSTIC_STEP = "Postgres state"
 OR_TRUE = re.compile(r"\|\|\s*true\b")
+HUBIO_BUILD = "docker build --file hubio/Dockerfile --target test --tag shoonya-hubio-test ."
 
 
 def as_list(value):
@@ -76,6 +77,24 @@ def check(workflow):
             uses = step.get("uses")
             if uses and not PINNED.match(uses):
                 errors.append(f"action {uses!r} is not pinned by a full commit SHA")
+
+    # --- the hub-io job: hubio/ is not part of the Django suite, so this job is the only place its tests run
+    hubio = jobs.get("hubio")
+    if hubio is None:
+        errors.append("no job with the id hubio: the tests of hubio/ would not run")
+    else:
+        lines = [line.strip() for step in steps_of(hubio) for line in step.get("run", "").splitlines()]
+        if not any(HUBIO_BUILD in line for line in lines):
+            errors.append(f"the hubio job does not build the test image ({HUBIO_BUILD!r})")
+        # the image's own command is the test run: nothing may follow the image name
+        runs = [line for line in lines if line.startswith("docker run ") and line.endswith(" shoonya-hubio-test")]
+        if not runs:
+            errors.append("the hubio job does not run the tests of the image shoonya-hubio-test")
+        if any("--network none" not in line for line in runs):
+            errors.append("the hubio tests must run with --network none")
+        for step in steps_of(hubio):
+            if "if" in step:
+                errors.append(f"the step {step.get('name', step.get('uses', '?'))!r} of hubio has an if:")
 
     # --- the matrix is exactly the shard numbers
     shard = jobs.get("shard") or {}

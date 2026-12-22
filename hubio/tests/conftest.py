@@ -13,7 +13,7 @@ import httpx2
 import pytest
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "2026-12"
-PUBLIC_ADDRESS = "18.155.0.1"
+PUBLIC_ADDRESS = "1.1.1.1"
 
 
 class NetworkBlocked(RuntimeError):

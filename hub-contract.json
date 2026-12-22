@@ -1,0 +1,537 @@
+{
+  "version": 1,
+  "comment": "Messages between Django and hub-io (Celery, JSON, positional arguments as listed). They carry ids, small specs and counts only: rows travel as files on the shared volume, tokens never. Both containers run as uid 10001. A chunk file holds one JSON object per '\\n'-terminated line, UTF-8. The sender of hubio.ping deletes the heartbeat key first and waits for it to appear. Change the shape of a message: raise the version.",
+  "queues": {
+    "to_hubio": "hubio",
+    "to_django": "default"
+  },
+  "redis_keys": {
+    "heartbeat": "hubio:heartbeat",
+    "cancel": "hubjob:{job_key}:cancel"
+  },
+  "heartbeat_ttl_seconds": 60,
+  "job_files": {
+    "directory": "{job_key}",
+    "chunk": "chunk-{number}.jsonl",
+    "max_rows_per_chunk": 500
+  },
+  "to_hubio": {
+    "hubio.ping": {
+      "args": []
+    },
+    "hubio.inspect": {
+      "args": [
+        {
+          "name": "spec",
+          "schema": {
+            "$ref": "#/$defs/inspect_spec"
+          }
+        }
+      ]
+    },
+    "hubio.preview": {
+      "args": [
+        {
+          "name": "spec",
+          "schema": {
+            "$ref": "#/$defs/preview_spec"
+          }
+        }
+      ]
+    },
+    "hubio.fetch": {
+      "args": [
+        {
+          "name": "spec",
+          "schema": {
+            "$ref": "#/$defs/fetch_spec"
+          }
+        }
+      ]
+    }
+  },
+  "to_django": {
+    "hub.tasks.inspect_ready": {
+      "args": [
+        {
+          "name": "job_id",
+          "schema": {
+            "$ref": "#/$defs/job_id"
+          }
+        },
+        {
+          "name": "inspect",
+          "schema": {
+            "$ref": "#/$defs/inspect"
+          }
+        }
+      ]
+    },
+    "hub.tasks.preview_ready": {
+      "args": [
+        {
+          "name": "job_id",
+          "schema": {
+            "$ref": "#/$defs/job_id"
+          }
+        },
+        {
+          "name": "preview",
+          "schema": {
+            "$ref": "#/$defs/preview"
+          }
+        }
+      ]
+    },
+    "hub.tasks.ingest_chunk": {
+      "args": [
+        {
+          "name": "job_id",
+          "schema": {
+            "$ref": "#/$defs/job_id"
+          }
+        },
+        {
+          "name": "chunk_no",
+          "schema": {
+            "$ref": "#/$defs/count"
+          }
+        },
+        {
+          "name": "counts",
+          "schema": {
+            "$ref": "#/$defs/chunk_counts"
+          }
+        }
+      ]
+    },
+    "hub.tasks.fetch_finished": {
+      "args": [
+        {
+          "name": "job_id",
+          "schema": {
+            "$ref": "#/$defs/job_id"
+          }
+        },
+        {
+          "name": "summary",
+          "schema": {
+            "$ref": "#/$defs/fetch_summary"
+          }
+        }
+      ]
+    },
+    "hub.tasks.job_failed": {
+      "args": [
+        {
+          "name": "job_id",
+          "schema": {
+            "$ref": "#/$defs/job_id"
+          }
+        },
+        {
+          "name": "code",
+          "schema": {
+            "type": "string",
+            "pattern": "^[a-z_]{1,40}(?![\\s\\S])"
+          }
+        },
+        {
+          "name": "message",
+          "schema": {
+            "type": "string",
+            "maxLength": 500
+          }
+        }
+      ]
+    },
+    "hub.tasks.heartbeat": {
+      "args": [
+        {
+          "name": "job_id",
+          "schema": {
+            "$ref": "#/$defs/job_id"
+          }
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "job_id": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "job_key": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}(?![\\s\\S])"
+    },
+    "repo_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}(?![\\s\\S])"
+    },
+    "revision": {
+      "type": "string",
+      "pattern": "^(?![\\s\\S]*\\.\\.)[A-Za-z0-9._/-]{1,100}(?![\\s\\S])"
+    },
+    "sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}(?![\\s\\S])"
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[^\\x00-\\x1f\\x7f]{1,200}(?![\\s\\S])"
+    },
+    "record_key": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,63}(?![\\s\\S])"
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "inspect_spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "job_id",
+        "job_key",
+        "repo_id"
+      ],
+      "properties": {
+        "job_id": {
+          "$ref": "#/$defs/job_id"
+        },
+        "job_key": {
+          "$ref": "#/$defs/job_key"
+        },
+        "repo_id": {
+          "$ref": "#/$defs/repo_id"
+        },
+        "revision": {
+          "$ref": "#/$defs/revision"
+        }
+      }
+    },
+    "preview_spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "job_id",
+        "job_key",
+        "repo_id",
+        "revision_sha",
+        "config",
+        "split"
+      ],
+      "properties": {
+        "job_id": {
+          "$ref": "#/$defs/job_id"
+        },
+        "job_key": {
+          "$ref": "#/$defs/job_key"
+        },
+        "repo_id": {
+          "$ref": "#/$defs/repo_id"
+        },
+        "revision_sha": {
+          "$ref": "#/$defs/sha"
+        },
+        "config": {
+          "$ref": "#/$defs/name"
+        },
+        "split": {
+          "$ref": "#/$defs/name"
+        }
+      }
+    },
+    "fetch_spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "job_id",
+        "job_key",
+        "repo_id",
+        "revision_sha",
+        "config",
+        "split",
+        "mapping",
+        "options"
+      ],
+      "properties": {
+        "job_id": {
+          "$ref": "#/$defs/job_id"
+        },
+        "job_key": {
+          "$ref": "#/$defs/job_key"
+        },
+        "repo_id": {
+          "$ref": "#/$defs/repo_id"
+        },
+        "revision_sha": {
+          "$ref": "#/$defs/sha"
+        },
+        "config": {
+          "$ref": "#/$defs/name"
+        },
+        "split": {
+          "$ref": "#/$defs/name"
+        },
+        "mapping": {
+          "$ref": "#/$defs/mapping"
+        },
+        "options": {
+          "$ref": "#/$defs/options"
+        }
+      }
+    },
+    "mapping": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "columns",
+        "text_column"
+      ],
+      "properties": {
+        "columns": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 200,
+          "propertyNames": {
+            "$ref": "#/$defs/name"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/record_key"
+          }
+        },
+        "text_column": {
+          "$ref": "#/$defs/name"
+        },
+        "external_id_column": {
+          "$ref": "#/$defs/name"
+        }
+      }
+    },
+    "options": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "row_cap",
+        "mode",
+        "seed"
+      ],
+      "properties": {
+        "row_cap": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20000
+        },
+        "mode": {
+          "enum": [
+            "head",
+            "random",
+            "spread"
+          ]
+        },
+        "seed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "block_size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "filters": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "column",
+              "op",
+              "value"
+            ],
+            "properties": {
+              "column": {
+                "$ref": "#/$defs/name"
+              },
+              "op": {
+                "enum": [
+                  "min",
+                  "max",
+                  "len_min",
+                  "len_max",
+                  "equals"
+                ]
+              },
+              "value": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string",
+                    "maxLength": 1000
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "inspect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "revision_sha",
+        "private",
+        "gated",
+        "license",
+        "viewer",
+        "splits"
+      ],
+      "properties": {
+        "revision_sha": {
+          "$ref": "#/$defs/sha"
+        },
+        "private": {
+          "type": "boolean"
+        },
+        "gated": {
+          "type": "boolean"
+        },
+        "license": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 100
+        },
+        "viewer": {
+          "type": "boolean"
+        },
+        "splits": {
+          "type": "array",
+          "maxItems": 5000,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "config",
+              "split",
+              "num_rows"
+            ],
+            "properties": {
+              "config": {
+                "$ref": "#/$defs/name"
+              },
+              "split": {
+                "$ref": "#/$defs/name"
+              },
+              "num_rows": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    "preview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "columns",
+        "rows"
+      ],
+      "properties": {
+        "columns": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "type"
+            ],
+            "properties": {
+              "name": {
+                "$ref": "#/$defs/name"
+              },
+              "type": {
+                "type": "string",
+                "maxLength": 200
+              }
+            }
+          }
+        },
+        "rows": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "maxProperties": 200,
+            "additionalProperties": {
+              "type": [
+                "string",
+                "number",
+                "boolean",
+                "null"
+              ],
+              "maxLength": 1000
+            }
+          }
+        }
+      }
+    },
+    "chunk_counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rows",
+        "fetched",
+        "filtered_out"
+      ],
+      "properties": {
+        "rows": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 500
+        },
+        "fetched": {
+          "$ref": "#/$defs/count"
+        },
+        "filtered_out": {
+          "$ref": "#/$defs/count"
+        }
+      }
+    },
+    "fetch_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requested",
+        "found",
+        "chunks"
+      ],
+      "properties": {
+        "requested": {
+          "$ref": "#/$defs/count"
+        },
+        "found": {
+          "$ref": "#/$defs/count"
+        },
+        "chunks": {
+          "$ref": "#/$defs/count"
+        }
+      }
+    }
+  }
+}

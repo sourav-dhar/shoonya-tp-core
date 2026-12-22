@@ -3,6 +3,7 @@ import logging
 import httpx2
 import huggingface_hub
 import pytest
+from huggingface_hub.utils import _runtime
 
 from conftest import ATTEMPTS, FakeHub, NetworkBlocked, Resolver, recorded
 from hubio import egress
@@ -65,7 +66,7 @@ def test_allowed_hosts_pass(url):
         "https://hf.co/x",
         "https://huggingface.co./x",
         "https://127.0.0.1/x",
-        "https://18.155.0.1/x",
+        "https://1.1.1.1/x",
         "https://[::1]/x",
         "https://localhost/x",
         "https://huggingface.co@evil.test/x",
@@ -114,7 +115,7 @@ def test_a_name_that_resolves_to_a_non_public_address_is_refused(address):
 def test_one_private_address_among_public_ones_is_refused():
     hub = FakeHub([ok()])
     with pytest.raises(egress.EgressRefused):
-        client(hub, Resolver({"huggingface.co": ["18.155.0.1", "10.0.0.5"]})).get("https://huggingface.co/x")
+        client(hub, Resolver({"huggingface.co": ["1.1.1.1", "10.0.0.5"]})).get("https://huggingface.co/x")
     assert hub.requests == []
 
 
@@ -351,7 +352,7 @@ def test_the_async_client_of_huggingface_hub_is_refused():
 def test_the_native_xet_transfer_is_off():
     """hf_xet is Rust and opens its own connections: it would not pass the guard."""
     assert huggingface_hub.constants.HF_HUB_DISABLE_XET is True
-    assert huggingface_hub.utils.is_xet_available() is False
+    assert _runtime.is_xet_available() is False  # what the upload and download paths ask
 
 
 def test_the_library_sends_no_telemetry_and_no_implicit_token():
@@ -373,7 +374,7 @@ def test_socket_guard_blocks_real_connections():
     with pytest.raises(NetworkBlocked):
         socket.create_connection(("huggingface.co", 443))
     with pytest.raises(NetworkBlocked):
-        socket.socket().connect(("18.155.0.1", 443))
+        socket.socket().connect(("1.1.1.1", 443))
     with pytest.raises(NetworkBlocked):
         egress.guarded_client().get("https://huggingface.co/x")  # the real transport: stopped at name resolution
     assert ATTEMPTS
