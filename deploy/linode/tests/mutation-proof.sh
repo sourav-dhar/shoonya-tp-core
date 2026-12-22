@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Mutation proof for frontend-puller.sh and frontend-puller-alert.sh: every check is switched off, one at a time, in a
+# Mutation proof for frontend-puller.sh, frontend-puller-alert.sh and frontend-puller-install.sh: every check is switched off, one at a time, in a
 # copy of the script, and the named test cases must then FAIL. A check whose removal leaves the tests green is not tested.
 #   deploy/linode/tests/run-in-ubuntu.sh deploy/linode/tests/mutation-proof.sh
 # Each check line ends in a marker comment `# mut:<name>`. Prints KILLED or SURVIVED per mutation and exits non-zero if
@@ -11,6 +11,7 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SRC=""; TESTSH=""; SCRIPTVAR=""
 use_puller() { SRC=$HERE/../frontend-puller.sh; TESTSH=$HERE/frontend-puller.test.sh; SCRIPTVAR=PULLER_SCRIPT; }
 use_alert() { SRC=$HERE/../frontend-puller-alert.sh; TESTSH=$HERE/frontend-puller-alert.test.sh; SCRIPTVAR=ALERT_SCRIPT; }
+use_install() { SRC=$HERE/../frontend-puller-install.sh; TESTSH=$HERE/install.test.sh; SCRIPTVAR=INSTALL_SCRIPT; }
 use_puller
 M=$(mktemp -d); chmod 755 "$M"
 trap 'rm -rf "$M"' EXIT
@@ -241,6 +242,33 @@ OFF_NAME_BASH=(-e '/# mut:al-name-bash$/s/.*/  [[ $name =~ ^.*-(.*)\\.msg$ ]] ||
 run_mut al-name-all-layers-off unknown_names_are_ignored "${OFF_NAME_PY[@]}" "${OFF_NAME_BASH[@]}"
 run_ctl al-name-only-bash      unknown_names_are_ignored "${OFF_NAME_PY[@]}"
 run_ctl al-name-only-python    unknown_names_are_ignored "${OFF_NAME_BASH[@]}"
+
+# ---- the install script ------------------------------------------------------------------------------------
+use_install
+# a check written as `test \` + `|| die` on the next line: the marked line becomes `|| true`
+mut_or() { run_mut "$1" "$2" "/# mut:$1\$/s/.*/|| true/"; }
+run_mut in-test-mode     path_overrides_are_ignored_outside_test_mode '/# mut:in-test-mode$/s/.*/if true; then/'
+mut_sh in-root           refuses_another_operating_system_and_a_plain_user
+mut_sh in-os             refuses_another_operating_system_and_a_plain_user
+mut_sh in-source         refuses_an_incomplete_staging_directory
+mut_or in-alert-path     refuses_missing_backup_alert
+run_mut in-enable-guard  enable_waits_for_the_web_server_to_serve_current '/frontend-releases\/current. "\$BACKEND\/Caddyfile"/s/grep -q .*Caddyfile" 2>\/dev\/null/true/'
+mut_or in-signer-line    refuses_placeholder_signers
+mut_or in-signer-real    refuses_placeholder_signers
+mut_sh in-signer-none    refuses_placeholder_signers
+mut_sh in-app-host       refuses_bad_host_value
+mut_sh in-api-host       refuses_bad_host_value
+mut_sh in-groups         refuses_an_existing_user_with_groups
+run_mut in-shell         refuses_an_existing_user_with_groups '/# mut:in-shell$/s/die 4 "[^"]*"/:/'
+mut_sh in-traverse       refuses_a_server_directory_the_puller_user_cannot_enter
+mut_sh in-owner          refuses_a_releases_directory_owned_by_someone_else
+mut_sh in-sublink        refuses_to_follow_what_the_puller_user_planted
+mut_sh in-history        current_missing_after_releases_were_deployed_is_not_migrated_again
+mut_or in-live-files     refuses_an_unusable_live_build
+mut_or in-live-links     refuses_an_unusable_live_build
+mut_sh in-partial        refuses_a_live_build_that_rollback_would_refuse
+mut_sh in-modes          fresh_install_creates_user_dirs_copies_and_migrates
+mut_sh in-enable         second_run_is_idempotent
 
 echo "mutation proof: $killed/$total killed; layer controls: $ctl_held/$ctl_total held"
 [ "$bad" -eq 0 ]

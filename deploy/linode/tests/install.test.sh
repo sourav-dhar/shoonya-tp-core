@@ -151,7 +151,7 @@ test_refuses_placeholder_signers() {
   printf 'frontend-release namespaces="shoonya-frontend-release" ssh-ed25519 AAAAplaceholder\n' > "$SRC/deploy/linode/frontend-release.allowed_signers"
   install_ --source "$SRC"; assert_rc 3 "a key that is not a key"; nothing_was_created
   printf '%s\nsomebody-else ssh-ed25519 %s\n' "$KEY_LINE" "$(cut -d' ' -f2 "$KEYS/k1.pub")" > "$SRC/deploy/linode/frontend-release.allowed_signers"
-  install_ --source "$SRC"; assert_rc 3 "a second principal"; nothing_was_created
+  install_ --source "$SRC"; assert_rc 3 "a second principal"; assert_contains "not a release key line"; nothing_was_created
 }
 
 test_refuses_missing_backup_alert() {
@@ -280,6 +280,12 @@ test_enable_waits_for_the_web_server_to_serve_current() {
   sed -i 's|/srv/frontend-releases/current|/srv/frontend|' "$ROOT/backend/deploy/linode/Caddyfile"
   install_ --source "$SRC" --enable; assert_rc 3; assert_contains "Caddyfile"; nothing_was_created
   install_ --source "$SRC"; assert_rc 0 "installing without enabling is allowed (the order of the runbook)"
+}
+
+test_refuses_a_server_directory_the_puller_user_cannot_enter() {
+  chmod 700 "$ROOT"
+  install_ --source "$SRC"; assert_rc 3; assert_contains "cannot enter"
+  assert_absent "$ROOT/frontend-releases"; assert_absent "$T/lib"; assert_eq "$(cat "$T/systemctl.log")" "" "systemctl calls"
 }
 
 # ---- runner -----------------------------------------------------------------------------------------------
