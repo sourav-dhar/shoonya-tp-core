@@ -52,6 +52,7 @@ from projects.utils import (
 )
 
 from . import resources
+from .columns import SAMPLE_RECORDS, summarise_columns
 from .models import *
 from .serializers import *
 from .tasks import (
@@ -242,6 +243,28 @@ class DatasetInstanceViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
         if self.action == "upload":
             return DatasetInstanceUploadSerializer
         return DatasetInstanceSerializer
+
+    @action(detail=True, methods=["get"], url_path="columns", url_name="columns")
+    def columns(self, request, pk=None):
+        """What the columns of a ``DocumentRecord`` dataset hold, for the question builder: the keys of
+        ``fields_json``, the kinds of their values, up to three samples of each and in how many records they have a
+        value, read from the first records that are not withdrawn."""
+        # get_object() runs the dataset permission class, which is stricter than the scope check
+        dataset_instance = self.get_object()
+        if dataset_instance.dataset_type != "DocumentRecord":
+            return Response(
+                {"message": "Columns can only be listed for a DocumentRecord dataset."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        rows = (
+            DocumentRecord.objects.filter(
+                instance_id=dataset_instance, withdrawn_at__isnull=True
+            )
+            .order_by("pk")
+            .values_list("fields_json", flat=True)[:SAMPLE_RECORDS]
+        )
+        # a record may hold 512 KB: read them a few at a time
+        return Response(summarise_columns(rows.iterator(chunk_size=20)))
 
     @is_organization_owner
     def retrieve(self, request, pk, *args, **kwargs):

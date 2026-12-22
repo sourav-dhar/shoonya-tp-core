@@ -63,7 +63,13 @@ from tasks.models import Task
 from tasks.serializers import TaskSerializer
 from tasks.views import tasks_with_annotations_in
 from .models import *
-from .label_config_source import CUSTOM_PROJECT_TYPE, publish_schema_version
+from .label_config_source import (
+    CUSTOM_PROJECT_TYPE,
+    is_custom_project_type,
+    publish_schema_version,
+    schema_write_lock,
+)
+from .schema_views import SchemaRoutesMixin
 from .registry_helper import ProjectRegistry
 from dataset import models as dataset_models
 
@@ -1467,7 +1473,7 @@ def claim_in_order(task_ids, wanted, claim):
     return missed and not claimed
 
 
-class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
+class ProjectViewSet(SchemaRoutesMixin, ScopedViewSetMixin, viewsets.ModelViewSet):
     """
     Project ViewSet
     """
@@ -1849,7 +1855,14 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
                         "super_check_count": 0,
                         "review_count": 0,
                     }
-                    task.save()
+                    # not the whole row: ``data`` may have been rewritten by a schema publish in the meantime
+                    task.save(
+                        update_fields=[
+                            "super_check_user",
+                            "review_user",
+                            "revision_loop_count",
+                        ]
+                    )
                 tasks.update(task_status="incomplete")  # unassign user from tasks
                 # project.annotators.remove(user)
                 if freeze_user == True:
@@ -2872,6 +2885,15 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
                     lock_set = True
                 except Exception as e:
                     continue
+        # a custom project's tasks are rewritten by a schema publish: read and assign them under the same row lock
+        with schema_write_lock(project):
+            return self._assign_locked_tasks(
+                project, pk, cur_user, tasks_to_be_assigned
+            )
+
+    def _assign_locked_tasks(self, project, pk, cur_user, tasks_to_be_assigned):
+        """The second half of ``assign_new_tasks``, called with the project's annotation lock held. A task row is
+        not saved here: a whole-row save would write back the data as it was read."""
         # check if the project contains eligible tasks to pull
         tasks = Task.objects.filter(project_id=pk)
         tasks = tasks.order_by("id")
@@ -3021,7 +3043,8 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
                     # task.unassign(user)
                     task.annotation_users.clear()
                     task.task_status = INCOMPLETE
-                    task.save()
+                    # not the whole row: ``data`` may have been rewritten by a schema publish in the meantime
+                    task.save(update_fields=["task_status", "revision_loop_count"])
 
                 return Response(
                     {"message": "Tasks unassigned"}, status=status.HTTP_200_OK
@@ -4995,6 +5018,12 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
     )
     def change_task_language_field_to_project_target_language(self, request, pk):
         project = Project.objects.get(pk=pk)
+        if is_custom_project_type(project.project_type):
+            # the data of its tasks holds the fields of its questions and nothing else
+            return Response(
+                {"message": "A project with custom questions has no language field to change."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         tasks = Task.objects.filter(project_id=project)
         tasks_list = []
         for task in tasks:
