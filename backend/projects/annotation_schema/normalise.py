@@ -30,8 +30,8 @@ Pure Python, no Django.
 from .results import (
     _chosen_codes,
     _condition_holds,
-    _is_text_of,
     _Shown,
+    matches_mark,
     same_as_prefill,
 )
 from .spec import NUMBER_ABS_MAX, Schema
@@ -127,10 +127,10 @@ def _span(question, item, shown):
     if not labels or type(start) is not int or type(end) is not int:
         return None
     document = shown.text(question.target)
-    if not 0 <= start < end <= len(document) or type(sent) is not str:
+    if not 0 <= start < end <= len(document):
         return None
     piece = document[start:end]
-    if not _is_text_of(sent, piece, question.target in shown.word_fields):
+    if not matches_mark(sent, piece, question.target in shown.word_fields):
         return None
     return {"start": start, "end": end, "text": piece, "labels": labels}
 
