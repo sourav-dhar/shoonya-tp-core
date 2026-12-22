@@ -16,6 +16,7 @@ from projects.annotation_schema.results import (
     PREFILL_MARGIN,
     ResultRefused,
     check_result,
+    is_submission,
     same_as_prefill,
     text_as_shown,
     visible_questions,
@@ -677,6 +678,31 @@ class SpanTests(Base):
                 self.word_marks(text, start, end, sent)
             self.assertEqual(caught.exception.code, "span_mismatch", repr(sent))
 
+    def test_the_list_an_older_screen_stored_for_a_mark_s_text(self):
+        # before P3-2 an update stored value.text[0] of a mark, wrapped: its first character, later the whole text
+        for text, start, end, kept in (
+            ("Karim went", 0, 5, ["K"]),
+            ("Karim went", 0, 5, ["Karim"]),
+            ("😀 Karim went", 2, 7, ["K"]),
+            ("one  two", 0, 8, ["one two"]),
+            ("one\ntwo", 0, 7, ["one\\ntwo"]),
+            # a selection that began with the line break before the word: its first character is the backslash
+            ("one\ntwo", 3, 7, ["\\"]),
+        ):
+            value = self.marks(text, start, end, kept)
+            self.assertEqual(value["text"], text[start:end], repr(kept))
+        self.span_refused("Karim went", 0, 5, ["w"])
+        self.span_refused("Karim went", 1, 6, ["K"])  # shifted offsets
+        for wrong in ([], ["K", "a"], [1], [None], [["K"]], None, {"0": "K"}):
+            self.span_refused("Karim went", 0, 5, wrong, code="bad_value")
+
+    def test_an_older_screen_s_mark_in_a_word_field(self):
+        # the first character of the selection as it was before the mark was widened to whole words
+        (mark,) = self.word_marks("alpha beta gamma", 6, 16, ["e"])
+        self.assertEqual(mark["value"]["text"], "beta gamma")
+        with self.assertRaises(ResultRefused):
+            self.word_marks("alpha beta gamma", 6, 16, ["z"])
+
     def test_a_stored_mark_whose_label_was_removed_does_not_block_the_save(self):
         # the screen loads it without "labels" and sends it back that way every time
         stale = item(
@@ -843,6 +869,41 @@ class SpanTests(Base):
         four = [span("marks", i, i + 1, TEXT[i], "person") for i in range(4)]
         self.assertEqual(len(self.check(four[:3])), 3)
         self.refused(four, "too_many_spans", "Names in the text")
+
+
+class SubmissionStatusTests(SimpleTestCase):
+    def test_which_requests_hand_in_work(self):
+        for status in (
+            "labeled",
+            "accepted",
+            "accepted_with_minor_changes",
+            "accepted_with_major_changes",
+            "validated",
+            "validated_with_changes",
+        ):
+            for key in ("annotation_status", "review_status", "supercheck_status"):
+                self.assertTrue(is_submission({key: status}, partial=False), status)
+                self.assertTrue(is_submission({key: status}, partial=True), status)
+        for status in (
+            "unlabeled",
+            "draft",
+            "skipped",
+            "unreviewed",
+            "to_be_revised",
+            "unvalidated",
+            "rejected",
+            None,
+            ["labeled"],
+            {"labeled": 1},
+        ):
+            data = {"annotation_status": status}
+            self.assertFalse(is_submission(data, partial=False), status)
+        self.assertFalse(is_submission({}, partial=False))
+
+    def test_only_an_update_can_be_an_auto_save(self):
+        data = {"annotation_status": "labeled", "auto_save": False}
+        self.assertFalse(is_submission(data, partial=True))
+        self.assertTrue(is_submission(data, partial=False))
 
 
 class RecordedShapeTests(SimpleTestCase):

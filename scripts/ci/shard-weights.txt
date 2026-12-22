@@ -24,6 +24,7 @@ shoonya_backend.tests.test_pipeline_models 90.7
 shoonya_backend.tests.test_pipeline_normalise 0.3
 shoonya_backend.tests.test_pipeline_presets 0.1
 shoonya_backend.tests.test_pipeline_records 0.3
+shoonya_backend.tests.test_pipeline_result_checks 40.0
 shoonya_backend.tests.test_pipeline_results 0.2
 shoonya_backend.tests.test_pipeline_schema_routes 65.0
 shoonya_backend.tests.test_pipeline_size 5.6
