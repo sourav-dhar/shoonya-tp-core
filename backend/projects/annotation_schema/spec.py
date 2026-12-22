@@ -1050,7 +1050,10 @@ class _Parser:
                 )
                 continue
             source = parsed[source_index]
-            if source_index >= index:
+            # stored only (the server's mark). A retired question is in no form; its condition says which old
+            # answers count, so it keeps codes and a source that have since been taken out or moved
+            kept = question.retired
+            if source_index >= index and not kept:
                 self.add(
                     f"{where}.question",
                     "bad_reference",
@@ -1062,24 +1065,26 @@ class _Parser:
                     "bad_reference",
                     "A question can only depend on a choice question.",
                 )
-            elif self.has_condition.get(source_index):
+            elif self.has_condition.get(source_index) and not kept:
                 self.add(
                     f"{where}.question",
                     "bad_reference",
                     "A question cannot depend on a question that is itself conditional.",
                 )
-            elif source.retired:
+            elif source.retired and not kept:
                 self.add(
                     f"{where}.question",
                     "bad_reference",
                     "A question cannot depend on a retired question.",
                 )
             else:
-                active = {
-                    option.code for option in source.options if not option.deprecated
+                codes = {
+                    option.code
+                    for option in source.options
+                    if kept or not option.deprecated
                 }
                 for position, code in enumerate(condition.any_of):
-                    if code not in active:
+                    if code not in codes:
                         self.add(
                             f"{where}.any_of[{position}]",
                             "unknown_reference",

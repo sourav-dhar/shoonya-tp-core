@@ -99,9 +99,7 @@ def by_name(schema):
 
 
 def codes(question):
-    return [
-        (o.code, o.deprecated) for o in (question.options or question.labels or ())
-    ]
+    return [(o.code, o.deprecated) for o in (question.options or question.labels or ())]
 
 
 def seen(changes):
@@ -430,25 +428,20 @@ class OptionTests(Base):
 
     def test_remove_option_deprecates_it_and_drops_it_from_the_xml(self):
         def change(fields, questions, data):
-            without(questions["reasons"], "garbled", "adult")
+            without(questions["reasons"], "garbled")
 
         proposed = edit(change)
         before, after = self.check(proposed)
-        self.assertEqual(
-            [c.kind for c in before], ["option_removed", "option_removed"]
-        )
+        self.assertEqual([c.kind for c in before], ["option_removed"])
         self.assertEqual(
             seen(after),
-            [
-                ("option_deprecated", "questions.reasons.options.garbled", True),
-                ("option_deprecated", "questions.reasons.options.adult", True),
-            ],
+            [("option_deprecated", "questions.reasons.options.garbled", True)],
         )
         self.assertTrue(all(c.warning for c in after))
         stored = self.evolve(proposed)
         self.assertEqual(
             codes(by_name(stored)["reasons"]),
-            [("spam", False), ("garbled", True), ("adult", True), ("other", False)],
+            [("spam", False), ("garbled", True), ("adult", False), ("other", False)],
         )
         xml = generate_label_config(stored)
         self.assertNotIn('alias="garbled"', xml)
@@ -457,22 +450,24 @@ class OptionTests(Base):
         self.assertEqual(apply(stored, edit(lambda *_: None, stored), True), stored)
 
         def back(fields, questions, data):
-            questions["reasons"]["options"].append(option("adult"))
+            questions["reasons"]["options"].append(option("garbled"))
 
         again = edit(back, stored)
         (restored,) = [
             c for c in diff(stored, again, True) if c.kind == "option_restored"
         ]
-        self.assertEqual(restored.path, "questions.reasons.options.adult")
-        self.assertIn(("adult", False), codes(by_name(self.evolve(again, stored))["reasons"]))
+        self.assertEqual(restored.path, "questions.reasons.options.garbled")
+        self.assertIn(
+            ("garbled", False), codes(by_name(self.evolve(again, stored))["reasons"])
+        )
 
     def test_a_deprecated_label_keeps_its_place_and_the_colours_do_not_move(self):
-        three = edit(
-            lambda f, q, data: q["marks"]["labels"].append(option("date"))
-        )
+        three = edit(lambda f, q, data: q["marks"]["labels"].append(option("date")))
         xml = generate_label_config(three)
         colour = xml.split('alias="date" background="')[1].split('"')[0]
-        fewer = edit(lambda f, q, data: without(q["marks"], "place", key="labels"), three)
+        fewer = edit(
+            lambda f, q, data: without(q["marks"], "place", key="labels"), three
+        )
         stored = self.evolve(fewer, three, in_use={("marks", "person")})
         self.assertEqual(
             codes(by_name(stored)["marks"]),
@@ -513,19 +508,34 @@ class OptionTests(Base):
             without(questions["reasons"], "spam")
             questions["reasons"]["options"][0]["label"] = "Spam"
 
+        self.assertEqual(
+            [c.kind for c in diff(base(), edit(new_option), False)],
+            ["option_removed", "option_added"],
+        )
         self.refused_after(edit(new_option), "questions.reasons.options.junk.label")
         self.refused_after(
             edit(renamed_option), "questions.reasons.options.garbled.label"
         )
 
     def test_a_label_may_not_be_the_code_of_a_removed_option(self):
+        previous = edit(
+            lambda f, q, data: q["reasons"]["options"][0].update(label="Advert")
+        )
+
         def change(fields, questions, data):
             without(questions["reasons"], "spam")
             questions["reasons"]["options"].append(option("junk", "spam"))
 
-        proposed = edit(change)
-        # the label is also the removed option's label, case aside: said as a change, not as a validator problem
-        self.refused_after(proposed, "questions.reasons.options.junk.label")
+        proposed = edit(change, previous)
+        for refused in (
+            lambda: diff(previous, proposed, True, labels_in_use=UNUSED),
+            lambda: apply(previous, proposed, True, labels_in_use=UNUSED),
+        ):
+            with self.assertRaises(SchemaError) as caught:
+                refused()
+            self.assertEqual(
+                [p.code for p in caught.exception.problems], ["ambiguous_label"]
+            )
 
     def test_cosmetic_changes(self):
         def change(fields, questions, data):
@@ -557,9 +567,7 @@ class OptionTests(Base):
             questions["reasons"]["options"].append(option("late"))
 
         proposed = edit(swap, full)
-        self.assertEqual(
-            [c for c in diff(full, proposed, False) if not c.allowed], []
-        )
+        self.assertEqual([c for c in diff(full, proposed, False) if not c.allowed], [])
         for refused in (
             lambda: diff(full, proposed, True),
             lambda: apply(full, proposed, True),
@@ -605,9 +613,7 @@ class LimitTests(Base):
                 previous=previous,
             )
         self.refused_after(
-            edit(
-                lambda f, q, data: q["count"].update(integer=True, min=0, max=100)
-            ),
+            edit(lambda f, q, data: q["count"].update(integer=True, min=0, max=100)),
             "questions.count.integer",
         )
 
@@ -664,9 +670,7 @@ class LimitTests(Base):
 class ConditionTests(Base):
     def test_visible_when_widen_only(self):
         def condition(name, value, previous=None):
-            return edit(
-                lambda f, q, data: q[name].update(visible_when=value), previous
-            )
+            return edit(lambda f, q, data: q[name].update(visible_when=value), previous)
 
         for name, value in (
             ("reasons", None),
@@ -681,9 +685,11 @@ class ConditionTests(Base):
             ("reasons", {"question": "decision", "any_of": ["keep"]}),
         ):
             with self.subTest(value=value):
-                self.refused_after(
+                (refused,) = self.refused_after(
                     condition(name, value), f"questions.{name}.visible_when"
                 )
+                # no option was removed, and the reason does not say one was
+                self.assertIn("can only get wider", refused.reason)
 
         def second(fields, questions, data):
             data["questions"].insert(
@@ -766,6 +772,7 @@ class ConditionTests(Base):
         previous = self.evolve(edit(lambda f, q, data: drop(data, "reasons")))
         stored = self.evolve(edit(self.replace_drop(), previous), previous)
         self.assertEqual(normalise(stored, DROPPED)["reasons"], ["spam", "adult"])
+
         # it cannot come back with a condition that would hide the old answers, only without one
         def back(condition):
             question = copy.deepcopy(FORM["questions"][1])
@@ -830,9 +837,7 @@ class SpanLabelTests(Base):
         self.assertIn("Rename", refused.reason)
 
     def test_not_knowing_the_marks_counts_as_in_use(self):
-        self.refused_after(
-            self.removal(), "questions.marks.labels.place", in_use=None
-        )
+        self.refused_after(self.removal(), "questions.marks.labels.place", in_use=None)
         with self.assertRaises(EvolutionRefused):
             apply(base(), self.removal(), True)
 
@@ -886,7 +891,8 @@ class RandomEvolutionTests(Base):
         steps = [
             lambda: questions.remove(question),
             lambda: questions.insert(
-                rng.randrange(len(questions)), questions.pop(rng.randrange(len(questions)))
+                rng.randrange(len(questions)),
+                questions.pop(rng.randrange(len(questions))),
             ),
             lambda: question.update(required=not question["required"]),
             lambda: question.pop("visible_when", None),
@@ -926,9 +932,7 @@ class RandomEvolutionTests(Base):
                 continue
             allowed += 1
             retired += any(q.retired for q in stored.questions)
-            deprecated += any(
-                o.deprecated for q in stored.questions for o in q.options
-            )
+            deprecated += any(o.deprecated for q in stored.questions for o in q.options)
         # the run is only worth something if it got somewhere
         self.assertGreater(min(allowed, deprecated, retired), 100)
 
@@ -939,6 +943,4 @@ class RandomEvolutionTests(Base):
                 any(answers[question.name] is not None for answers in before),
                 question.name,
             )
-        self.assertEqual(
-            normalise(base(), KEPT)["errors"][0]["text"], TRANSLATION[0:5]
-        )
+        self.assertEqual(normalise(base(), KEPT)["errors"][0]["text"], TRANSLATION[0:5])

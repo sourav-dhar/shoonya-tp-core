@@ -24,7 +24,8 @@ What Label Studio 1.4.0 sends, seen in the real build, and handled here:
 * rows the screens stored before card P3-2 hold a list as the text of a span: the first character (their update kept
   ``value.text[0]``), or the whole text. It is taken when the shown text at the offsets starts with it, and what is
   stored is the slice again;
-* a stored span whose label the form no longer has comes back without ``labels``.
+* a stored span whose label the form no longer has comes back without ``labels`` and is dropped, which is why
+  ``evolution`` keeps a label that marks use in the form.
 
 One thing it sends is wrong and is refused, not repaired: for a span that follows emoji or other characters outside
 the Basic Multilingual Plane (Chakma among them) **on an earlier line, or before an earlier mark**, the offsets count
