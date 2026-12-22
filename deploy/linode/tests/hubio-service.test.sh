@@ -2,9 +2,10 @@
 # The hubio service of docker-compose-linode.yml as compose reads it, through deploy/linode/compose.sh (needs Docker with
 # compose and python3; runs on the host, bash 3.2 is enough; creates no container, network or volume):
 #   deploy/linode/tests/hubio-service.test.sh
-# Proven: hub-io is off unless the `hub` profile is chosen (in .env.prod or on the command line), so a normal deploy
-# neither builds nor starts it and does not need hub.env; it is hardened and limited; it gets nothing of .env.prod; it
-# shares a network with Redis only; the Django worker shares its job volume.
+# Proven: hub-io, its own Redis (hubredis) and the Django worker of its messages (celery-hub) are off unless the `hub`
+# profile is chosen (in .env.prod or on the command line), so a normal deploy neither builds nor starts them; hub-io is
+# hardened and limited and gets nothing of .env.prod but the password of hubredis; the only container it shares a network
+# with is hubredis, so it cannot reach the platform's Redis, Postgres or web; the platform's Redis is as it was.
 # COMPOSE_SRC=<file> tests another copy of the compose file. Prints PASS <n>/<total> or FAIL lines.
 set -uo pipefail
 
@@ -19,12 +20,13 @@ new_server() {
   n=$((n + 1)); ROOT=$T/$n; mkdir -p "$ROOT/backend/deploy/linode"
   cp "$COMPOSE_SRC" "$ROOT/backend/docker-compose-linode.yml"
   printf '%s\n' APP_HOST=app.example.invalid API_HOST=api.example.invalid DB_NAME=x DB_USER=x \
-    DB_PASSWORD=SENTINEL-db-password SECRET_KEY=SENTINEL-secret-key "$@" > "$ROOT/.env.prod"
+    DB_PASSWORD=SENTINEL-db-password SECRET_KEY=SENTINEL-secret-key HUB_REDIS_PASSWORD=SENTINEL-hub-password \
+    "$@" > "$ROOT/.env.prod"
 }
 compose_sh() { env -u COMPOSE_PROFILES -u FRONTEND_RELEASES_DIR SHOONYA_ROOT="$ROOT" sh "$HERE/../compose.sh" "$@"; }
 services() { compose_sh "$@" config --services 2>"$T/err" | sort | tr '\n' ' '; }
 EVERYTHING_ELSE="caddy celery celery-beat celery-low db migrate redis web "
-WITH_HUBIO="caddy celery celery-beat celery-low db hubio migrate redis web "
+WITH_HUBIO="caddy celery celery-beat celery-hub celery-low db hubio hubredis migrate redis web "
 assert_eq() { [ "$1" = "$2" ] || fail "$3: expected '$2', got '$1'"; }
 run_case() {
   CASE_FAILS=0; total=$((total + 1)); "$1"
@@ -88,44 +90,109 @@ hubio_gets_nothing_of_the_django_secrets() {
 import json, sys
 services = json.load(open(sys.argv[1]))["services"]
 env = services["hubio"].get("environment", {})
-if env != {"CELERY_BROKER_URL": "redis://redis:6379", "SENTINEL_HUB": "in-hub-env"}:
-    sys.exit("hubio's environment is not just the broker and hub.env: %s" % sorted(env))
+want = {"CELERY_BROKER_URL": "redis://:SENTINEL-hub-password@hubredis:6379", "SENTINEL_HUB": "in-hub-env"}
+if env != want:
+    sys.exit("hubio's environment is not just its broker and hub.env: %s" % sorted(env))
 others = [n for n, s in services.items() if n != "hubio" and "SENTINEL_HUB" in s.get("environment", {})]
-sys.exit("hub.env reaches %s" % others if others else 0)
+if others:
+    sys.exit("hub.env reaches %s" % others)
+redis_env = services["hubredis"].get("environment", {})
+sys.exit("hubredis gets %s" % sorted(redis_env) if sorted(redis_env) != ["HUB_REDIS_PASSWORD"] else 0)
 PY
 }
 
-hubio_reaches_redis_only() {
+# hubio -> hubredis <- web and celery-hub: no other path
+hubio_reaches_its_own_redis_only() {
   new_server
   check_config <<'PY'
 import json, sys
 config = json.load(open(sys.argv[1]))
 nets = {name: sorted(s.get("networks", {})) for name, s in config["services"].items()}
 want = {name: ["default"] for name in nets}
-want.update(hubio=["hub"], redis=["default", "hub"])
+want.update({"hubio": ["hub"], "hubredis": ["hub", "hublink"], "web": ["default", "hublink"],
+             "celery-hub": ["default", "hublink"]})
 if nets != want:
-    sys.exit("networks: %s" % {k: v for k, v in nets.items() if v != want[k]})
+    sys.exit("networks: %s" % {k: v for k, v in nets.items() if v != want.get(k)})
 if config["networks"]["hub"].get("internal"):
     sys.exit("the hub network is internal: hub-io could not reach the Hub")
+if not config["networks"]["hublink"].get("internal"):
+    sys.exit("the hublink network is not internal")
 PY
 }
 
-the_django_worker_shares_the_job_volume() {
+hubredis_is_closed_and_limited() {
+  new_server
+  check_config <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))["services"]["hubredis"]
+bad = {k: s.get(k) for k, v in {"read_only": True, "cap_drop": ["ALL"], "user": "999:1000",
+                                "security_opt": ["no-new-privileges:true"]}.items() if s.get(k) != v}
+if int(s.get("mem_limit", 0)) != 128 * 1024 * 1024:
+    bad["mem_limit"] = s.get("mem_limit")
+if int(s.get("pids_limit", 0)) != 64:
+    bad["pids_limit"] = s.get("pids_limit")
+if s.get("ports") or s.get("cap_add") or s.get("privileged"):
+    bad["extra"] = True
+command = " ".join(s.get("command") or [])
+# a password is required; one user, without the commands that reconfigure the server or reach another one
+for needed in ('test -n "$$HUB_REDIS_PASSWORD"', "--user default on", "-@admin", "-@dangerous", "--maxmemory 64mb",
+               "noeviction"):
+    if needed not in command:
+        bad.setdefault("command lacks", []).append(needed)
+sys.exit("hubredis: " + repr(bad) if bad else 0)
+PY
+}
+
+the_platform_redis_is_not_changed() {
+  new_server
+  check_config <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))["services"]["redis"]
+if sorted(s.get("networks", {})) != ["default"] or "--requirepass" in s["command"]:
+    sys.exit("redis changed: %s %s" % (s.get("networks"), s.get("command")))
+PY
+}
+
+the_job_volume_is_shared_with_the_hub_worker_only() {
   new_server
   check_config <<'PY'
 import json, sys
 services = json.load(open(sys.argv[1]))["services"]
 users = sorted(n for n, s in services.items() for v in s.get("volumes", []) if v.get("source") == "hubjobs")
-if users != ["celery", "hubio"]:
+if users != ["celery-hub", "hubio"]:
     sys.exit("hubjobs is mounted by %s" % users)
+command = " ".join(services["celery-hub"]["command"])
+if "celery -A hub.worker worker" not in command or " -B " not in command:
+    sys.exit("celery-hub does not run the minimal app with its schedule: %s" % command)
+if any("hub.worker" in " ".join(s.get("command") or []) for n, s in services.items() if n != "celery-hub"):
+    sys.exit("another service runs hub.worker")
 PY
 }
 
+# `up` recreates the platform's containers and then starts them in dependency order: if it gave up waiting for a hub
+# service to become healthy (a missing HUB_REDIS_PASSWORD is enough), web and the workers would stay created and not
+# started. So nothing waits for more than a start of a hub service.
+a_broken_hub_cannot_hold_back_the_platform() {
+  new_server
+  check_config <<'PY'
+import json, sys
+services = json.load(open(sys.argv[1]))["services"]
+hub = {"hubio", "hubredis", "celery-hub"}
+bad = ["%s waits for %s: %s" % (name, other, how.get("condition"))
+       for name, s in services.items() for other, how in (s.get("depends_on") or {}).items()
+       if other in hub and (name not in hub or how.get("condition") != "service_started")]
+sys.exit("; ".join(sorted(bad)) if bad else 0)
+PY
+}
+
+run_case a_broken_hub_cannot_hold_back_the_platform
 run_case off_by_default
 run_case on_with_the_profile
 run_case hubio_is_hardened_and_limited
 run_case hubio_gets_nothing_of_the_django_secrets
-run_case hubio_reaches_redis_only
-run_case the_django_worker_shares_the_job_volume
+run_case hubio_reaches_its_own_redis_only
+run_case hubredis_is_closed_and_limited
+run_case the_platform_redis_is_not_changed
+run_case the_job_volume_is_shared_with_the_hub_worker_only
 if [ "$passed" = "$total" ]; then echo "PASS $passed/$total"; exit 0; fi
 echo "FAILED $((total - passed)) of $total"; exit 1
