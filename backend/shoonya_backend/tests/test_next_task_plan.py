@@ -6,8 +6,8 @@ The same planner cliff as in ``test_task_list_plan`` (read its docstring for how
 * the next-task endpoint built ``Task.objects.filter(annotations__in=ann).distinct()`` and then
   ``ann.filter(task__in=<that>)``: with 300 tasks the second query ran for more than 20 s;
 * ``assign_new_review_tasks`` and ``assign_new_supercheck_tasks`` put the ``DISTINCT`` queryset of the eligible tasks
-  inside ``IN``: with the statistics of the assignment table missing too, 1000 tasks took up to 10 s and 2000 tasks
-  more than 20 s."""
+  inside ``IN``: with the statistics of the assignment table missing too, 1000 tasks took 5 to 12 s and 2000 tasks
+  from 19 s to more than 30 s."""
 import json
 import os
 from datetime import datetime, timedelta, timezone
