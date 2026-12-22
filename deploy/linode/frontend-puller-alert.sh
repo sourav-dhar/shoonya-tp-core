@@ -24,14 +24,22 @@
 #     sends the subject and body base64-wrapped, so neither can add a header or a recipient.
 # At most 10 mails are attempted per run, oldest first; entries that are not plain readable files (links, FIFOs,
 # directories, files the puller's user cannot read) are moved out of the outbox AT ONCE (to the sibling directory
-# outbox-failed/, or deleted when that is not possible) and never use up that window; up to 2000 directory entries are
-# scanned per run. A sent file is deleted (as the user) only if it has not changed since it was read. A file whose mail
+# outbox-failed/, or deleted when that is not possible) and never use up that window.
+# A sent file is deleted (as the user) only if it has not changed since it was read. A file whose mail
 # failed stays for the next run; once it is more than 24 hours old it is moved to outbox-failed/. Limits kept in a
 # ROOT-owned directory outside the outbox (the puller's own limits live in the distrusted party): per UTC day at most
 # 20 mails and 5 per reason, and 60 failed mail attempts; excess files are deleted (as the user) and ONE summary mail
 # "alerts suppressed" says how many. The lock is a root-only file (a lock on this script could be held by anyone who
 # can read it); a busy lock is logged and counted. The helper exits 0 for mail and file problems (a mail problem must
 # never mark the puller failed); exit 2 means bad arguments.
+# A run looks at no more than 20000 directory entries (bounded time and memory); the listing order is the file system's
+# and cannot be resumed. An outbox that fits is looked at in full and what is not an alert is left alone. When it holds
+# more, an alert could stay behind the other entries for ever, so the entries looked at that do not have an alert's name
+# are removed (as the user, by name, inside the outbox): a file or link is deleted, never followed; an empty directory
+# is removed; a directory with content is moved to outbox-failed/, never walked. The puller's temporary files
+# (.tmp.<pid>) changed less than 10 minutes ago are kept. So a later run usually reaches further. That is no guarantee
+# against the puller's user: if outbox-failed/ cannot be used, directories with content stay, and temporary files kept
+# fresh stay; 20000 of either can still hide an alert (that user owns the outbox and can delete an alert anyway).
 set -uo pipefail
 export LC_ALL=C
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -105,6 +113,9 @@ CMD, OUTBOX = sys.argv[1], sys.argv[2]
 NAME = re.compile(r'([0-9]{8}T[0-9]{6}Z)-(verify-failed|smoke-failed|rolled-back-after-check|disk-low|older-tag|fetch-stale|crashed|manual-rollback)\.msg')
 TAG = re.compile(r'frontend-[0-9]{8}-[0-9]{4}-[0-9a-f]{7}')
 MAXREAD, WRAP, MAXLINES = 4096, 200, 80
+WINDOW = 20000   # directory entries looked at per run
+TMPNAME = re.compile(r'\.tmp\.[0-9]+')   # what the puller calls a file while it writes an alert
+TMPFRESH = 600   # seconds
 DIRFLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW   # mut:al-dir-nofollow
 # printable ASCII, newline and tab survive; every other byte becomes '?'
 TABLE = bytes(c if (0x20 <= c <= 0x7e or c in (0x09, 0x0a)) else 0x3f for c in range(256))   # mut:al-clean
@@ -114,28 +125,53 @@ def fingerprint(st):
     return '%d:%d:%d' % (st.st_ino, st.st_mtime_ns, st.st_size)
 
 
+def clear(fd, name):
+    # one entry without an alert's name, in an overfull outbox: returns 1 when it is gone from the outbox
+    try:
+        st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        if TMPNAME.fullmatch(name) and abs(time.time() - st.st_mtime) < TMPFRESH:   # mut:al-tmp-fresh
+            return 0
+        if not stat.S_ISDIR(st.st_mode):
+            os.unlink(name, dir_fd=fd)
+        else:
+            try:
+                os.rmdir(name, dir_fd=fd)
+            except OSError:   # it has content: moved out under a name of our own
+                to_failed(fd, name, 'junk-%d-%d' % (time.time_ns(), st.st_ino))
+    except OSError:
+        return 0
+    return 1
+
+
 def do_list():
-    # scan at most 2000 entries; valid names are classified without being opened: plain files first, the rest to be moved out
+    # look at no more than WINDOW entries; valid names are classified without being opened: plain files first, the rest
+    # to be moved out
     fd = os.open(OUTBOX, DIRFLAGS)
-    regular, other, ignored, scanned = [], [], 0, 0
+    regular, other, junk, scanned, over = [], [], [], 0, False
     with os.scandir(fd) as it:
         for e in it:
-            scanned += 1
-            if scanned > 2000:
+            if scanned >= WINDOW:
+                over = True
                 break
+            scanned += 1
             if not NAME.fullmatch(e.name):   # mut:al-name
-                ignored += 1
+                junk.append(e.name)
                 continue
             try:
                 st = os.stat(e.name, dir_fd=fd, follow_symlinks=False)
             except OSError:
                 continue
             (regular if stat.S_ISREG(st.st_mode) else other).append(e.name)   # mut:al-classify
+    # an alert may be listed behind a full window: make room, so that a later run reaches further
+    cleared = 0
+    if over:   # mut:al-clear-overfull
+        for n in junk:
+            cleared += clear(fd, n)
     for n in sorted(regular)[:200]:
         print('R ' + n)
     for n in sorted(other)[:200]:
         print('B ' + n)
-    print('X %d %d' % (ignored, max(0, scanned - 2000)))
+    print('X %d %d %d' % (len(junk), WINDOW if over else 0, cleared))
 
 
 def do_read():
@@ -202,14 +238,35 @@ def do_delete():
     os.unlink(name, dir_fd=fd)
 
 
-def to_failed(fd, name):
+def make_movable(fd, name):
+    # Moving a directory to another parent needs write permission on it. The mode is changed through a handle that does
+    # not follow links, so what is changed is the entry that was checked: this helper runs outside the puller's sandbox
+    # (ExecStartPost=+), and a link swapped in must not steer it to something the sandboxed puller could not change.
+    h = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=fd)   # mut:al-chmod-nofollow
+    try:
+        st = os.fstat(h)
+        if stat.S_ISDIR(st.st_mode) and st.st_mode & 0o700 != 0o700:
+            os.chmod('/proc/self/fd/%d' % h, stat.S_IMODE(st.st_mode) | 0o700)   # mut:al-dir-writable
+    finally:
+        os.close(h)
+
+
+def to_failed(fd, name, dest=None):
+    # every handle is closed again: an overfull outbox moves thousands of directories out in one run
+    make_movable(fd, name)
     pfd = os.open(os.path.dirname(OUTBOX.rstrip('/')) or '/', os.O_RDONLY | os.O_DIRECTORY)
     try:
-        os.mkdir('outbox-failed', 0o700, dir_fd=pfd)
-    except FileExistsError:
-        pass
-    ffd = os.open('outbox-failed', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=pfd)   # mut:al-failed-nofollow
-    os.rename(name, name, src_dir_fd=fd, dst_dir_fd=ffd)
+        try:
+            os.mkdir('outbox-failed', 0o700, dir_fd=pfd)
+        except FileExistsError:
+            pass
+        ffd = os.open('outbox-failed', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=pfd)   # mut:al-failed-nofollow
+        try:
+            os.rename(name, dest or name, src_dir_fd=fd, dst_dir_fd=ffd)
+        finally:
+            os.close(ffd)   # mut:al-failed-close
+    finally:
+        os.close(pfd)
 
 
 def do_park():
@@ -273,9 +330,9 @@ attempts=0; suppressed_now=0; stop_sending=0
 while IFS= read -r line; do
   case "$line" in
     "X "*)
-      read -r _ ignored skipped <<<"$line"
+      read -r _ ignored window cleared <<<"$line"
       [[ $ignored =~ ^[0-9]+$ ]] && [ "$ignored" -gt 0 ] && log "ignored $ignored entries in the outbox that are not alert files"
-      [[ $skipped =~ ^[0-9]+$ ]] && [ "$skipped" -gt 0 ] && log "the outbox holds more than 2000 entries; the rest is scanned next time"
+      [[ $window =~ ^[0-9]+$ ]] && [ "$window" -gt 0 ] && log "the outbox holds more than $window entries: removed $cleared that are not alert files; entries past the first $window were not looked at in this run"
       continue ;;
     "B "*)
       name=${line#B }

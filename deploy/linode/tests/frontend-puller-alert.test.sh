@@ -271,6 +271,7 @@ time.sleep(20)
 }
 
 test_a_huge_outbox_is_handled() {
+  # fewer entries than the scan window: all are looked at in one run, and what is not an alert file is left alone
   as_user python3 -I -c '
 import os, sys
 d = sys.argv[1]
@@ -279,6 +280,142 @@ for i in range(3000): open(os.path.join(d, "junk%05d" % i), "wb").close()
   put "$N1" "b'$TAGX\\nx\\n'"
   helper
   assert_rc 0; assert_eq "$(sent_count)" 1 "mails"
+  assert_eq "$(outbox_entries)" 3000 "entries left in place"
+}
+
+# ---- more entries than the scan window. No case may depend on the order in which the directory lists them. ----
+
+WINDOW=20000   # the helper's scan window
+outbox_entries() { find "$T/s/outbox" -mindepth 1 -maxdepth 1 -printf x | wc -c | tr -d ' '; }
+
+test_a_real_alert_listed_beyond_the_scan_window_is_still_found() {
+  # candidates are created before and after the junk, so that newest-first, oldest-first and hashed listing orders all
+  # leave one of them past the window; the one listed last is kept and its position is checked
+  local pos=-1 name=""
+  read -r pos name <<<"$(as_user python3 -I -c '
+import os, sys
+d, junk = sys.argv[1], int(sys.argv[2])
+def put(n, data):
+    with open(os.path.join(d, n), "wb") as f:
+        f.write(data)
+cands = ["20261219T0000%02dZ-crashed.msg" % i for i in range(20)]
+for n in cands[:10]: put(n, b"-\nthe real alert\n")
+for i in range(junk): put("junk%05d" % i, b"")
+for n in cands[10:]: put(n, b"-\nthe real alert\n")
+keep = [e.name for e in os.scandir(d) if e.name in cands][-1]
+for n in cands:
+    if n != keep: os.unlink(os.path.join(d, n))
+print([e.name for e in os.scandir(d)].index(keep), keep)
+' "$T/s/outbox" $((2 * WINDOW + 5000)))"
+  [ "$pos" -ge "$WINDOW" ] || fail "setup: the real alert $name is listed at position $pos, inside the window"
+  helper
+  assert_rc 0
+  [ "$(outbox_entries)" -le $((WINDOW + 5001)) ] || fail "the first run made no room: $(outbox_entries) entries left"
+  case "$OUT" in *"more than $WINDOW entries: removed "*) ;; *) fail "no log line about the overfull outbox: $OUT" ;; esac
+  helper; helper   # at most three windows of entries: found by the third run
+  assert_eq "$(sent_count)" 1 "mails after three runs"
+  grep -q 'the real alert' "$SENT" || fail "the real alert was not sent"
+  assert_absent "$T/s/outbox/$name"
+}
+
+test_clearing_an_overfull_outbox_deletes_nothing_outside_it() {
+  # every entry is a link to something the puller's user could delete
+  as_user bash -c 'mkdir "$1/victim-dir" && echo precious > "$1/victim-dir/file" && echo precious > "$1/victim"' _ "$T/s"
+  as_user python3 -I -c '
+import os, sys
+d, up, n = sys.argv[1], sys.argv[2], int(sys.argv[3])
+for i in range(n):
+    os.symlink(os.path.join(up, "victim" if i % 2 else "victim-dir"), os.path.join(d, "link%05d" % i))
+' "$T/s/outbox" "$T/s" $((WINDOW + 100))
+  helper
+  assert_rc 0
+  assert_eq "$(outbox_entries)" 100 "entries left (one window is cleared per run)"
+  assert_eq "$(cat "$T/s/victim" 2>/dev/null)" precious "the file behind the links"
+  assert_eq "$(cat "$T/s/victim-dir/file" 2>/dev/null)" precious "the file in the directory behind the links"
+}
+
+test_non_empty_read_only_directories_cannot_hold_the_scan_window() {
+  as_user python3 -I -c '
+import os, sys
+d, n = sys.argv[1], int(sys.argv[2])
+for i in range(n):
+    p = os.path.join(d, "junkdir%05d" % i)
+    os.mkdir(p)
+    open(os.path.join(p, "inner"), "wb").close()
+    os.chmod(p, 0o500)
+' "$T/s/outbox" $((WINDOW + 100))
+  # a low limit on open files: moving many directories out must not keep a handle for each one
+  local fds; fds=$(ulimit -Sn); ulimit -Sn 64
+  helper
+  ulimit -Sn "$fds"
+  assert_rc 0
+  assert_eq "$(outbox_entries)" 100 "entries left (one window is moved out per run)"
+  assert_eq "$(find "$T/s/outbox-failed" -mindepth 2 -maxdepth 2 -name inner -printf x | wc -c | tr -d ' ')" "$WINDOW" "directories moved out with their content"
+}
+
+test_a_read_only_non_empty_directory_with_an_alert_name_is_moved_out() {
+  as_user sh -c 'mkdir "$1" && : > "$1/inner" && chmod 500 "$1"' _ "$T/s/outbox/$N1"
+  helper
+  assert_rc 0; assert_eq "$(sent_count)" 0 "mails"
+  assert_absent "$T/s/outbox/$N1"; assert_exists "$T/s/outbox-failed/$N1/inner"
+}
+
+test_making_a_directory_movable_never_follows_a_link() {
+  # the helper's own function, with the entry already a link, and with the entry swapped for a link right after it was
+  # looked at (a race that cannot be timed from outside, so the look itself does the swap here)
+  sed -n "/^PY=\$(cat <<'PY'\$/,/^PY\$/p" "$ALERT_SCRIPT" | sed '1d;$d' > "$T/helper.py"; chmod 644 "$T/helper.py"
+  as_user bash -c 'mkdir "$1/victim" "$1/outbox/entry" && : > "$1/outbox/entry/inner" && chmod 500 "$1/victim" "$1/outbox/entry" && ln -s "$1/victim" "$1/outbox/link"' _ "$T/s"
+  OUT=$(as_user python3 -I -c '
+import os, stat, sys
+src, d = sys.argv[1], sys.argv[2]
+sys.argv = ["-", "none", d]
+code = open(src).read()
+exec(code[:code.index("\ntry:\n    {")])
+fd = os.open(d, DIRFLAGS)
+
+to_failed(fd, "link", "moved-link")
+print("link-at-first", oct(stat.S_IMODE(os.stat(os.path.join(d, "..", "victim")).st_mode)))
+
+swapped = []
+def swapping(look):
+    def looked(*a, **kw):
+        st = look(*a, **kw)
+        if not swapped and stat.S_ISDIR(st.st_mode):
+            swapped.append(1)
+            os.rename("entry", "entry-aside", src_dir_fd=fd, dst_dir_fd=fd)
+            os.symlink(os.path.join(d, "..", "victim"), "entry", dir_fd=fd)
+        return st
+    return looked
+os.stat, os.fstat = swapping(os.stat), swapping(os.fstat)
+to_failed(fd, "entry", "moved-entry")
+print("swapped", len(swapped), oct(stat.S_IMODE(os.lstat(os.path.join(d, "..", "victim")).st_mode)))
+' "$T/helper.py" "$T/s/outbox" 2>&1)
+  assert_eq "$(printf '%s' "$OUT" | tr '\n' ' ')" "link-at-first 0o500 swapped 1 0o500" "mode of the directory behind the link"
+}
+
+plant_tmp() {   # plant_tmp <count> <seconds from now for the mtime, alternating list>: the puller's temporary file names
+  as_user python3 -I -c '
+import os, sys, time
+d, n, ages = sys.argv[1], int(sys.argv[2]), [float(a) for a in sys.argv[3:]]
+now = time.time()
+for i in range(n):
+    p = os.path.join(d, ".tmp.%d" % (100000 + i))
+    open(p, "wb").close()
+    os.utime(p, (now + ages[i % len(ages)],) * 2)
+' "$T/s/outbox" "$@"
+}
+
+test_an_overfull_outbox_keeps_the_fresh_temporary_files_of_the_puller() {
+  plant_tmp $((WINDOW + 100)) 0   # an alert that is being written right now
+  helper
+  assert_rc 0; assert_eq "$(outbox_entries)" $((WINDOW + 100)) "fresh temporary files left"
+  case "$OUT" in *"removed 0 "*) ;; *) fail "the log does not say that nothing was removed: $OUT" ;; esac
+}
+
+test_old_and_future_dated_temporary_files_do_not_hold_the_scan_window() {
+  plant_tmp $((WINDOW + 100)) -3600 315360000
+  helper
+  assert_rc 0; assert_eq "$(outbox_entries)" 100 "entries left"
 }
 
 test_a_missing_outbox_is_not_an_error() {
