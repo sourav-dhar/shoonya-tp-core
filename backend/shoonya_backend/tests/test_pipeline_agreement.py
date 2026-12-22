@@ -101,9 +101,7 @@ class PublishedExampleTests(SimpleTestCase):
         for c in range(1, 6):
             for k in range(1, 6):
                 with self.subTest(c=c, k=k):
-                    self.assertAlmostEqual(
-                        matrix.get((c, k), 0), printed[c - 1][k - 1]
-                    )
+                    self.assertAlmostEqual(matrix.get((c, k), 0), printed[c - 1][k - 1])
         margins = [sum(matrix.get((c, k), 0) for k in range(1, 6)) for c in range(1, 6)]
         for margin, expected in zip(margins, (9, 13, 10, 5, 3)):
             self.assertAlmostEqual(margin, expected)
@@ -332,7 +330,9 @@ class QuestionStatsTests(SimpleTestCase):
         self.assertEqual(
             (decision["answers"], decision["tasks"], decision["pairs"]), (60, 30, 30)
         )
-        self.assertAlmostEqual(value(decision["agreement"]["percent_agreement"]), 25 / 30)
+        self.assertAlmostEqual(
+            value(decision["agreement"]["percent_agreement"]), 25 / 30
+        )
         # n 60, 45 keep, 15 drop, 5 disagreeing tasks: 1 - (10 / 60) / (2 * 45 * 15 / (60 * 59))
         self.assertAlmostEqual(value(decision["agreement"]["alpha"]), 76 / 135)
         json.dumps(found)
@@ -368,7 +368,9 @@ class QuestionStatsTests(SimpleTestCase):
         # every task: one says adult, the other does not: 1 - 1 / (2 * 30 * 30 / (60 * 59))
         self.assertAlmostEqual(value(per_option["adult"]), -29 / 30)
         for code in ("spam", "garbled"):  # everybody, and nobody
-            self.assertEqual(per_option[code], {"value": None, "reason": "no variation"})
+            self.assertEqual(
+                per_option[code], {"value": None, "reason": "no variation"}
+            )
 
     def test_multi_choice_without_an_answer_is_missing_not_no(self):
         one, none = answers(reasons=["spam"]), answers()
@@ -422,6 +424,20 @@ class QuestionStatsTests(SimpleTestCase):
         blind = question_stats(data, tasks)["corrected"]
         self.assertEqual((blind["answers"], blind["tasks"]), (40, 0))
         self.assertIsNone(blind["agreement"]["mean_edit_distance"]["value"])
+
+    def test_a_retired_prefilled_box_is_not_read_as_unchanged(self):
+        form = dict(FORM, questions=[dict(q) for q in FORM["questions"]])
+        form["questions"][5]["retired"] = True
+        data = parse_schema(form, server_managed=True)
+        texts = {
+            task: task_data_for(data, {"text": "T", "draft": "abcd"}, "Bengali", task)
+            for task in range(1, 31)
+        }
+        one = answers(decision="keep")
+        found = question_stats(data, by_task((30, [one, one])), texts)["corrected"]
+        self.assertEqual((found["answers"], found["tasks"]), (0, 0))
+        rates = reviewer_change_rates(data, [(one, one)])["corrected"]
+        self.assertEqual(rates["compared"], 0)
 
     def test_no_agreement_for_number_free_text_and_spans(self):
         one = answers(count=1, note="x", marks=[])
