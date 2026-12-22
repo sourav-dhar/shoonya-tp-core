@@ -33,7 +33,7 @@ from .utils import (
     convert_time_to_seconds,
     parse_json_for_ste,
 )
-from django.http import FileResponse, HttpResponse, JsonResponse
+from django.http import HttpResponse, JsonResponse, StreamingHttpResponse
 from django.utils import timezone as django_timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -133,7 +133,6 @@ from users.utils import generate_random_string
 from notifications.views import createNotification
 from notifications.utils import get_userids_from_project_id
 import json
-import tempfile
 
 # Create your views here.
 
@@ -1498,8 +1497,9 @@ _ANSWER_COUNT_HEADERS = {
 def _download_custom_answers(project, params):
     """The download of a custom project: one normalised row per finished task (design spec B.10).
 
-    The file is written to disk first and then streamed, so memory does not grow with the project and a failure on
-    the way is an error, not a shortened file."""
+    The rows are sent as they are read, so a download has no size limit and needs no disk (``/tmp`` of the live
+    server is a small RAM disk). The counts in the headers are taken just before. A failure after the first bytes
+    cannot change the status any more: the server closes the connection before the end of the answer is sent."""
     export_type = _ANSWER_FORMATS.get(params.get("export_type", "JSONL"))
     version = ProjectSchemaVersion.latest_for(project)
     if export_type is None or version is None:
@@ -1513,37 +1513,25 @@ def _download_custom_answers(project, params):
     if "task_status" in params:
         statuses = params["task_status"].split(",")
 
-    report = {}
-    body = tempfile.TemporaryFile()
-    try:
-        custom_export.write_file(
-            custom_export.iter_rows(
-                project, statuses=statuses, report=report, version=version
-            ),
-            body,
-            export_type,
-            version.parsed(),
-        )
-    except BaseException:
-        body.close()
-        raise
+    report = custom_export.tally(project, statuses=statuses)
+    report["rows"] = report.pop("exported")
     if not report["rows"]:
-        body.close()
         message = "No finished task with a final answer to download. "
         return Response(
             dict(report, message=(message + custom_export.describe(report)).strip()),
             status=status.HTTP_404_NOT_FOUND,
         )
 
-    size = body.tell()
-    body.seek(0)
+    rows = custom_export.iter_rows(project, statuses=statuses, version=version)
     filename = "project-%d-answers-%s.%s" % (
         project.pk,
         django_timezone.now().strftime("%Y-%m-%d-%H-%M"),
         export_type.lower(),
     )
-    response = FileResponse(body, content_type=_ANSWER_CONTENT_TYPES[export_type])
-    response["Content-Length"] = size
+    response = StreamingHttpResponse(
+        custom_export.file_pieces(rows, export_type, version.parsed()),
+        content_type=_ANSWER_CONTENT_TYPES[export_type],
+    )
     response["Content-Disposition"] = 'attachment; filename="%s"' % filename
     response["filename"] = filename
     for key, header in _ANSWER_COUNT_HEADERS.items():
@@ -1565,7 +1553,8 @@ def _export_custom_answers(project):
     else:
         export_project_in_place.delay(
             annotation_fields=[],
-            project_id=project.pk,
+            # as text: the project's export status is found by the text of these arguments
+            project_id=str(project.pk),
             project_type=project.project_type,
             get_request_data={},
         )

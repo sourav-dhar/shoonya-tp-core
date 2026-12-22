@@ -52,6 +52,7 @@ from django.apps import apps
 from rest_framework.test import APIRequestFactory
 from django.http import QueryDict
 from rest_framework.request import Request
+from rest_framework.response import Response
 import os
 import tempfile
 
@@ -1625,6 +1626,7 @@ def schedule_mail_to_download_all_projects(
         wid,
         0,
         did,
+        None,
     )
     if len(proj_objs) == 0 and workspace_level_projects:
         print(f"No projects found for workspace id- {wid}")
@@ -1661,9 +1663,16 @@ def schedule_mail_to_download_all_projects(
             except Exception as e:
                 print(f"Downloading project timed out, Project id- {proj.id}")
                 continue
+            # an API answer instead of a file: nothing to download, or not allowed (it is not rendered here)
+            if isinstance(proj_file, Response) or proj_file.status_code != 200:
+                print(f"Nothing downloaded, Project id- {proj.id}")
+                continue
             file_path = os.path.join(temp_dir, f"{proj.id} - {proj.title}.csv")
             with open(file_path, "wb") as f:
-                f.write(proj_file.content)
+                if proj_file.streaming:  # custom projects
+                    f.writelines(proj_file.streaming_content)
+                else:
+                    f.write(proj_file.content)
         url = upload_all_projects_to_blob_and_get_url(temp_dir)
     if url:
         message = (

@@ -62,8 +62,9 @@ Both are for the organisation's owner and Admin, as for every project type.
 - `/projects/<id>/download/?export_type=JSONL` (default; `JSON` means the same) or `CSV`: one normalised row per finished
   task, with the question codes and user ids, never e-mail addresses. Finished means the status of the project's stage
   (`annotated`, `reviewed`, `super_checked`) or `exported`; `task_status=` narrows that. Response headers
-  `X-Export-Rows`, `-Without-Final-Answer`, `-Withdrawn`, `-Without-Record` say what was written and left out; with no
-  row at all the answer is 404 with the same counts. CSV is UTF-8 with a byte order mark; a cell that starts like a
+  `X-Export-Rows`, `-Without-Final-Answer`, `-Withdrawn`, `-Without-Record` (counted just before) say what is written
+  and left out; with no row at all the answer is 404 with the same counts. Rows are sent as they are read, so there is
+  no size limit; a download that fails on the way ends as a broken transfer, not as a complete file. CSV is UTF-8 with a byte order mark; a cell that starts like a
   formula gets a leading apostrophe, so span offsets are to be read from JSONL.
 - "Export" (`/projects/<id>/project_export/`) writes `answers_json["p<id>"]` of each dataset record and marks the tasks
   `exported`. Running it again changes only what changed; it never removes an entry, so a task sent back after an export

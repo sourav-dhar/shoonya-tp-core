@@ -9,6 +9,7 @@ A row is a dict:
 * ``annotated_by``, ``reviewed_by``, ``super_checked_by``: user ids, never e-mails (internal downloads only);
 * ``source``: the keys of the record's ``source_json`` that the server itself writes (``_SOURCE_KEYS``). The name
   of an uploaded file is not one of them: it is whatever the uploader typed, a person's name or address included.
+  The import's ``revision_sha`` is ``revision`` here, and ``cleaned`` keeps only the columns the form reads.
 
 JSONL writes the row as it is, so what may not leave the server must not be in it. CSV writes only the columns of
 ``csv_columns``: one per field and per question, named as the JSONL paths are.
@@ -21,8 +22,8 @@ Which tasks: see ``final_tasks``. A finished task without a final answer (two or
 stage, or an answer that never reached the project's stage) is counted in the report, not written.
 """
 
+import codecs
 import csv
-import io
 import json
 
 from django.db import transaction
@@ -48,20 +49,23 @@ from .models import REVIEW_STAGE, SUPERCHECK_STAGE, ProjectSchemaVersion
 
 #: tasks read (and, on export, locked) at a time
 BATCH = 500
+#: characters of a download gathered before they are sent
+PIECE = 64 * 1024
 
+#: the key in ``source_json`` and the key it has in a row
 _SOURCE_KEYS = (
-    "kind",
-    "repo_id",
-    "revision",
-    "config",
-    "split",
-    "row_index",
-    "license",
-    "cleaned",
-    "from_instance",
-    "from_item",
-    "uploaded_at",
-    "preset",
+    ("kind", "kind"),
+    ("repo_id", "repo_id"),
+    ("revision_sha", "revision"),
+    ("config", "config"),
+    ("split", "split"),
+    ("row_index", "row_index"),
+    ("license", "license"),
+    ("cleaned", "cleaned"),
+    ("from_instance", "from_instance"),
+    ("from_item", "from_item"),
+    ("uploaded_at", "uploaded_at"),
+    ("preset", "preset"),
 )
 #: the status that finishes a task at each project stage, and the lowest annotation type that may be its answer
 _STAGES = {
@@ -98,11 +102,16 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
+def _jsonl_lines(rows):
+    for row in rows:
+        yield _json(row).translate(_LINE_ENDS) + "\n"
+
+
 def write_jsonl(rows, fp):
     """One line per row into the text file ``fp`` (UTF-8). Returns the number of rows."""
     count = 0
-    for row in rows:
-        fp.write(_json(row).translate(_LINE_ENDS) + "\n")
+    for line in _jsonl_lines(rows):
+        fp.write(line)
         count += 1
     return count
 
@@ -147,30 +156,47 @@ def _csv_row(row, schema, shown_names):
     return escape_row([_cell(value) for value in values])
 
 
+class _Line:
+    """A "file" whose ``write`` gives the text back, so ``csv.writer.writerow`` returns the line."""
+
+    def write(self, text):
+        return text
+
+
+def _csv_lines(rows, schema):
+    """The header line, then one line per row."""
+    writer = csv.writer(_Line())
+    yield writer.writerow(escape_row(csv_columns(schema)))
+    shown_names = _span_targets(schema)
+    for row in rows:
+        yield writer.writerow(_csv_row(row, schema, shown_names))
+
+
 def write_csv(rows, fp, schema):
     """A header and one line per row into ``fp``, a text file opened with ``newline=""``. Text that a spreadsheet
     would run as a formula is escaped (``utils.csv_safe``). Returns the number of rows.
     """
-    writer = csv.writer(fp)
-    writer.writerow(escape_row(csv_columns(schema)))
-    shown_names = _span_targets(schema)
-    count = 0
-    for row in rows:
-        writer.writerow(_csv_row(row, schema, shown_names))
+    count = -1  # the header
+    for line in _csv_lines(rows, schema):
+        fp.write(line)
         count += 1
     return count
 
 
-def write_file(rows, fp, export_type, schema):
-    """``rows`` as ``"JSONL"`` or ``"CSV"`` into the binary file ``fp``, which stays open."""
+def file_pieces(rows, export_type, schema):
+    """The bytes of a ``"JSONL"`` or ``"CSV"`` download, in pieces, as ``rows`` are read: nothing is kept in memory
+    or on disk, so there is no size at which a download stops working."""
     is_csv = export_type == "CSV"
-    text = io.TextIOWrapper(fp, encoding="utf-8-sig" if is_csv else "utf-8", newline="")
-    if is_csv:
-        write_csv(rows, text, schema)
-    else:
-        write_jsonl(rows, text)
-    text.flush()
-    text.detach()
+    lines = _csv_lines(rows, schema) if is_csv else _jsonl_lines(rows)
+    held, size = [codecs.BOM_UTF8.decode("utf-8")] if is_csv else [], 0
+    for line in lines:
+        held.append(line)
+        size += len(line)
+        if size >= PIECE:
+            yield "".join(held).encode("utf-8")
+            held, size = [], 0
+    if held:
+        yield "".join(held).encode("utf-8")
 
 
 # ---- what is finished ----
@@ -264,10 +290,13 @@ def describe(report):
     return " ".join(sentences)
 
 
-def tally(project):
-    """What ``export_in_place`` would do now, without doing it: how many tasks it would export and leave out."""
+def tally(project, statuses=None):
+    """What ``export_in_place`` or a download would do now, without doing it: how many tasks it would write
+    (``exported``) and leave out. ``statuses`` as in ``iter_rows``."""
     report = _new_report(exported=0)
     tasks = final_tasks(project)
+    if statuses is not None:
+        tasks = tasks.filter(task_status__in=statuses)
     for batch in _chunks(list(tasks.values_list("pk", flat=True))):
         chunk = list(
             tasks.filter(pk__in=batch).values(
@@ -292,6 +321,22 @@ def _people(annotation, annotations):
         by_type[annotation["annotation_type"]] = annotation["completed_by_id"]
         annotation = annotations.get(annotation["parent_annotation_id"])
     return {key: by_type.get(kind) for key, kind in _USER_KEYS}
+
+
+def _source(record, schema):
+    """What of a record's ``source_json`` may leave the server."""
+    source = record["source_json"]
+    if not isinstance(source, dict):
+        return {}
+    kept = {outside: source[key] for key, outside in _SOURCE_KEYS if key in source}
+    # its keys are columns of the uploaded or imported file: names the form does not read stay here
+    cleaned = kept.pop("cleaned", None)
+    if isinstance(cleaned, dict):
+        read = {field.source for field in schema.fields}
+        cleaned = {column: how for column, how in cleaned.items() if column in read}
+        if cleaned:
+            kept["cleaned"] = cleaned
+    return kept
 
 
 def _field_texts(task):
@@ -334,8 +379,6 @@ def iter_rows(project, internal=True, statuses=None, report=None, version=None):
             texts = _field_texts(task)
             fields = record_fields(schema, record["fields_json"])
             answers = normalise_result(schema, annotation["result"], texts)
-            source = record["source_json"]
-            source = source if isinstance(source, dict) else {}
             row = {
                 "record_id": record["id"],
                 "external_id": record["external_id"],
@@ -352,7 +395,7 @@ def iter_rows(project, internal=True, statuses=None, report=None, version=None):
                 row["shown_fields"] = shown
             if internal:
                 row.update(_people(annotation, annotations))
-            row["source"] = {k: source[k] for k in _SOURCE_KEYS if k in source}
+            row["source"] = _source(record, schema)
             report["rows"] += 1
             yield row
 
