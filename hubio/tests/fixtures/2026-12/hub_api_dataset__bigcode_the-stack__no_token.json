@@ -1,0 +1,138 @@
+{
+ "status": 200,
+ "headers": {
+  "content-type": "application/json; charset=utf-8",
+  "ratelimit": "\"api\";r=494;t=7",
+  "ratelimit-policy": "\"fixed window\";\"api\";q=500;w=300"
+ },
+ "body": {
+  "_id": "633a585e593f7e38374056ec",
+  "id": "bigcode/the-stack",
+  "author": "bigcode",
+  "sha": "153f6301d232928d7f90d09b37fceb4fadc2c950",
+  "lastModified": "2026-08-03T13:24:27.000Z",
+  "private": false,
+  "gated": "auto",
+  "disabled": false,
+  "tags": [
+   "task_categories:text-generation",
+   "language_creators:crowdsourced",
+   "language_creators:expert-generated",
+   "multilinguality:multilingual",
+   "language:code",
+   "license:other",
+   "size_categories:100M<n<1B",
+   "format:parquet",
+   "modality:tabular",
+   "modality:text",
+   "library:datasets",
+   "library:dask",
+   "library:polars",
+   "library:mlcroissant",
+   "arxiv:2211.15533",
+   "arxiv:2107.03374",
+   "arxiv:2207.14157",
+   "region:us"
+  ],
+  "description": "\n\t\n\t\t\n\t\n\t\n\t\tDataset Card for The Stack\n\t\n\n\n\n\t\n\t\t\n\t\n\t\n\t\tChangelog\n\t\n\n\n\t\n\t\t\nRelease\nDescription\n\n\n\t\t\nv1.0\nInitial release of the Stack. Included 30 programming languages and 18 permissive licenses. Note: Three included licenses (MPL/EPL/LGPL) are considered weak copyleft licenses. The resulting near-deduplicated dataset is 3TB in size.\n\n\nv1.1\nThe three copyleft licenses ((MPL/EPL/LGPL) were excluded and the list of permissive licenses extended to 193 licenses in total. The list of programming… See the full description on the dataset page: https://huggingface.co/datasets/bigcode/the-stack.",
+  "downloads": 10006,
+  "likes": 1109,
+  "cardData": {
+   "annotations_creators": [],
+   "language_creators": [
+    "crowdsourced",
+    "expert-generated"
+   ],
+   "language": [
+    "code"
+   ],
+   "license": [
+    "other"
+   ],
+   "multilinguality": [
+    "multilingual"
+   ],
+   "pretty_name": "The-Stack",
+   "size_categories": [
+    "unknown"
+   ],
+   "source_datasets": [],
+   "task_categories": [
+    "text-generation"
+   ],
+   "task_ids": [],
+   "extra_gated_prompt": "## Terms of Use for The Stack\n\nThe Stack dataset is a collection of source code in over 300 programming languages. We ask that you read and acknowledge the following points before using the dataset:\n1. The Stack is a collection of source code from repositories with various licenses. Any use of all or part of the code gathered in The Stack must abide by the terms of the original licenses, including attribution clauses when relevant. We facilitate this by providing provenance information for each data point.\n2. The Stack is regularly updated to enact validated data removal requests. By clicking on \"Access repository\", you agree to update your own version of The Stack to the most recent usable version specified by the maintainers in [the following thread](https://huggingface.co/datasets/bigcode/the-stack/discussions/7). If you have questions about dataset versions and allowed uses, please also ask them in the dataset’s [community discussions](https://huggingface.co/datasets/bigcode/the-stack/discussions/new). We will also notify users via email when the latest usable version changes.\n3. To host, share, or otherwise provide access to The Stack dataset, you must include [these Terms of Use](https://huggingface.co/datasets/bigcode/the-stack#terms-of-use-for-the-stack) and require users to agree to it.\n\nBy clicking on \"Access repository\" below, you accept that your contact information (email address and username) can be shared with the dataset maintainers as well.\n  ",
+   "extra_gated_fields": {
+    "Email": "text",
+    "I have read the License and agree with its terms": "checkbox"
+   }
+  },
+  "siblings": [
+   {
+    "rfilename": ".gitattributes"
+   },
+   {
+    "rfilename": "README.md"
+   },
+   {
+    "rfilename": "data/abap/train-00000-of-00001.parquet"
+   },
+   {
+    "rfilename": "data/actionscript/train-00000-of-00002.parquet"
+   },
+   {
+    "rfilename": "data/actionscript/train-00001-of-00002.parquet"
+   },
+   {
+    "rfilename": "data/ada/train-00000-of-00001.parquet"
+   },
+   {
+    "rfilename": "data/agda/train-00000-of-00001.parquet"
+   },
+   {
+    "rfilename": "data/ags-script/train-00000-of-00001.parquet"
+   },
+   {
+    "rfilename": "data/alloy/train-00000-of-00001.parquet"
+   },
+   {
+    "rfilename": "data/ampl/train-00000-of-00001.parquet"
+   },
+   {
+    "rfilename": "data/antlr/train-00000-of-00001.parquet"
+   },
+   {
+    "rfilename": "data/apacheconf/train-00000-of-00001.parquet"
+   },
+   {
+    "rfilename": "data/api-blueprint/train-00000-of-00001.parquet"
+   },
+   {
+    "rfilename": "data/apl/train-00000-of-00001.parquet"
+   },
+   {
+    "rfilename": "data/applescript/train-00000-of-00001.parquet"
+   },
+   {
+    "rfilename": "data/arc/train-00000-of-00001.parquet"
+   },
+   {
+    "rfilename": "data/arduino/train-00000-of-00002.parquet"
+   },
+   {
+    "rfilename": "data/arduino/train-00001-of-00002.parquet"
+   },
+   {
+    "rfilename": "data/asciidoc/train-00000-of-00006.parquet"
+   },
+   {
+    "rfilename": "data/asciidoc/train-00001-of-00006.parquet"
+   }
+  ],
+  "siblings__trimmed_from": 6828,
+  "createdAt": "2022-10-03T03:34:54.000Z",
+  "usedStorage": 1428808044994,
+  "hashAlgorithm": "sha1",
+  "storageVersion": 1
+ }
+}

@@ -2,7 +2,8 @@
 
 The only part of the platform that talks to Hugging Face: a small Celery worker (queue `hubio`, one job at a time) in
 its own image, with no database credentials. The service is off by default on the server (profile `hub`; switching it
-on, limits and tokens: `docs/DEPLOY_LINODE.md`, "hub-io"). No token exists yet, and `ping` is its only task.
+on, limits and tokens: `docs/DEPLOY_LINODE.md`, "hub-io"). No token exists yet, so only public datasets can be read.
+Tasks: `ping`, `inspect`, `preview`.
 
 | File | What it holds |
 |---|---|
@@ -10,7 +11,9 @@ on, limits and tokens: `docs/DEPLOY_LINODE.md`, "hub-io"). No token exists yet, 
 | `hubio/redact.py` | takes query strings (signed CDN addresses) and tokens out of every log record |
 | `hubio/jobs.py` | job directories on the shared volume, disk budgets, chunk files, cancel flag |
 | `hubio/contract.py` | checks messages against `../hub-contract.json`, which the Django side shares |
-| `hubio/app.py`, `hubio/tasks.py` | the Celery app and `hubio.ping` |
+| `hubio/viewer.py` | `inspect` (commit, licence, gated, splits) and `preview` (first 20 rows) through the Hub API and the dataset viewer; an answer from another commit than the pinned one is not used |
+| `hubio/columns.py` | the columns of a dataset from its `features`: label numbers as names, one level of nested columns flattened (`translation.en` to `translation_en`), name clashes suffixed; a row that would grow too large raises `RowTooLarge`. A fetch of rows must use it too |
+| `hubio/app.py`, `hubio/tasks.py` | the Celery app and its tasks |
 
 Settings: `CELERY_BROKER_URL` (in compose: `hubredis`, the worker's own Redis), `HUB_JOBS_DIR` (default
 `/var/lib/shoonya-hub`). The process runs as uid 10001 and needs a writable `HUB_JOBS_DIR` and `/tmp`.
@@ -77,6 +80,11 @@ Dependencies are locked with hashes; the commands are at the top of `requirement
 
 ## Known limits
 
+- `inspect` and `preview` take an answer of at most 4 MiB (`/splits`, `/size`, repository information) or 8 MiB
+  (rows), with at most a million values; one row may grow to 200,000 values or 8 MiB of text (`hubio/columns.py`).
+  Past that the job fails with `too_large`, so a preview of very long documents can fail.
+- A split the viewer converted only in part has `partial: true` and, when known, `estimated_num_rows`; `num_rows`
+  is what can be read.
 - Xet transfers are switched off: `hf_xet` is native code and would not pass the guard.
 - The guard is in-process. It stops mistakes and hostile redirects, not code that opens its own sockets; a host
   firewall rule would be a second layer.
