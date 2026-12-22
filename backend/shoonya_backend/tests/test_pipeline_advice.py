@@ -5,6 +5,9 @@
 publishable text answer (text of the dataset, not a comment), and it stays silent where it cannot know.
 """
 
+import unicodedata
+from unittest import mock
+
 from django.test import SimpleTestCase
 
 from projects.annotation_schema.advice import advise
@@ -136,6 +139,14 @@ class WrongScriptTests(WritingCase):
 
     def test_a_few_words_of_another_script_are_fine(self):
         self.assertEqual(self.written(SYLHETI + " school bus"), [])
+
+    def test_vowel_signs_count_with_their_letters(self):
+        """As many Bengali characters as English ones: signs are part of the script, not less than letters."""
+        self.assertEqual(self.written("আমি office যাই"), [])
+
+    def test_an_accent_belongs_to_no_script(self):
+        # letters that no single code point writes, so the accents stay marks after composition
+        self.assertEqual(self.written("q\u0301\u0302 q\u0301\u0302 " * 4, "Mizo"), [])
 
     def test_an_annotator_who_says_roman_or_mixed_is_believed(self):
         for script in ("romanised", "mixed"):
@@ -345,6 +356,62 @@ class CorrectionTests(Case):
         self.assertEqual(
             self.codes(schema, items, {"text": BENGALI}), ["same_as_source"]
         )
+
+
+#: more combining marks on one letter than any script writes
+FLOOD = "a" + "\u0301" * 40
+
+
+class CostTests(Case):
+    """A record or an answer may be built to be slow to normalise (a flood of combining marks), and a form may ask
+    many questions about the same texts."""
+
+    schema = parse_schema(
+        {
+            "format": 1,
+            "title": "Three boxes",
+            "fields": [
+                {"name": "text", "title": "Sentence", "type": "text", "primary": True},
+                {"name": "other", "title": "Other", "type": "text"},
+            ],
+            "questions": [
+                {
+                    "name": "box_%d" % number,
+                    "title": "Box %d" % number,
+                    "type": "text",
+                    "publishable": True,
+                }
+                for number in range(3)
+            ],
+        }
+    )
+
+    def normalised(self, fields, answer_text):
+        """The codes, and every text that was handed to ``unicodedata.normalize``."""
+        items = [answer("box_%d" % number, answer_text, "text") for number in range(3)]
+        real = unicodedata.normalize
+        with mock.patch(
+            "projects.annotation_schema.advice.unicodedata.normalize", side_effect=real
+        ) as normalize:
+            codes = self.codes(self.schema, items, fields, project="Sylheti")
+        return codes, [call[0][1] for call in normalize.call_args_list]
+
+    def test_each_field_is_normalised_once(self):
+        codes, seen = self.normalised({"text": BENGALI, "other": ENGLISH}, SYLHETI)
+        self.assertEqual(codes, [])
+        self.assertEqual(seen.count(BENGALI), 1)
+        self.assertEqual(seen.count(ENGLISH), 1)
+
+    def test_no_advice_on_an_answer_flooded_with_combining_marks(self):
+        codes, seen = self.normalised({"text": BENGALI, "other": ""}, ENGLISH + FLOOD)
+        self.assertEqual(codes, [])
+        self.assertFalse([text for text in seen if FLOOD in text])
+
+    def test_a_flooded_field_is_left_out_of_the_comparisons(self):
+        fields = {"text": BENGALI + FLOOD, "other": ENGLISH}
+        codes, seen = self.normalised(fields, ENGLISH)
+        self.assertEqual(codes, ["same_as_source"] * 3)
+        self.assertFalse([text for text in seen if FLOOD in text])
 
 
 class CommentTests(Case):
