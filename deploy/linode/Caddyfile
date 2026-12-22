@@ -47,6 +47,13 @@
 	# Everything else: serve the file if it exists, otherwise fall back to index.html.
 	handle {
 		header Cache-Control "no-cache"
+		# No validators here. Releases are reproducible: every file carries the same fixed time, and the index.html of
+		# two builds has the same size, so the ETag and Last-Modified made from time and size would NOT change with a new
+		# release, and a browser would be told (304) to keep its old index.html. These files are small: send them again.
+		request_header -If-None-Match
+		request_header -If-Modified-Since
+		header -Etag
+		header -Last-Modified
 		try_files {path} /index.html
 		file_server
 	}
