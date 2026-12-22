@@ -11,7 +11,8 @@ Who reaches what (every other organisation gets 404 for an object of ours; unaut
                                             public to managers), organisation owner, superuser
   GET  /projects/<id>/schema/               members who may see the project; only editors get history, author and
                                             ``has_annotations``, everybody else only the active version and schema
-  POST /projects/<id>/schema/               ``can_edit_project`` and not archived; 10/min per user
+  POST /projects/<id>/schema/               ``can_edit_project`` and not archived; 10/min per user. A version that
+                                            reads a new column needs access to every dataset of the project (404)
 
 No body is parsed when it is over 64 KiB; JSON nested over 20 levels is refused.
 """
@@ -22,12 +23,13 @@ import threading
 from unittest import mock
 
 from django.db import connection, connections
-from django.db.models.signals import m2m_changed, post_save
+from django.db.models.signals import m2m_changed, post_save, pre_save
 from django.test import SimpleTestCase
 from django.test.utils import CaptureQueriesContext
 from rest_framework.test import APIClient
 
 from dataset.models import DatasetInstance, DocumentRecord, SentenceText
+from projects import label_config_source
 from projects.annotation_schema import presets
 from projects.annotation_schema.generator import generate_label_config
 from projects.annotation_schema.spec import canonical_dict, parse_schema, schema_sha256
@@ -1328,8 +1330,6 @@ class RebuildTests(SchemaRoutesCase):
         self.assertEqual(len(self.updates()), 1)
 
     def test_the_limits_of_a_rebuild(self):
-        from projects import label_config_source
-
         self.assertEqual(label_config_source.REBUILD_BATCH, 50)
         self.assertEqual(label_config_source.REBUILD_FLUSH_CHARS, 2000000)
 
@@ -1622,3 +1622,281 @@ class AssignDuringPublishTests(SchemaRoutesCase):
         self.assertEqual(self.versions(project), [1])
         for task in Task.objects.filter(project_id=project):
             self.assertNotIn("f_extra", task.data)
+
+
+def with_source(schema, name, source):
+    schema = copy.deepcopy(schema)
+    next(f for f in schema["fields"] if f["name"] == name)["source"] = source
+    return schema
+
+
+def without_field(schema, name):
+    schema = copy.deepcopy(schema)
+    schema["fields"] = [f for f in schema["fields"] if f["name"] != name]
+    return schema
+
+
+class NewColumnAccessTests(SchemaRoutesCase):
+    """A version that reads a column the one before it did not shows that column in the tasks, so it needs access to
+    every dataset of the project (re-review of pull request 30: M1). The manager here edits the project but was
+    never given its dataset."""
+
+    def setUp(self):
+        super().setUp()
+        self.project = self.make_project()
+        self.ds.users.remove(self.manager)
+
+    def datas(self):
+        return list(
+            Task.objects.filter(project_id=self.project)
+            .order_by("pk")
+            .values_list("data", flat=True)
+        )
+
+    def assert_refused(self, schema, expected=1):
+        before, versions = self.datas(), self.versions(self.project)
+        response = self.publish(self.manager, self.project, schema, expected)
+        self.assertEqual(response.status_code, 404, response.content)
+        self.assertEqual(self.versions(self.project), versions)
+        self.assertEqual(self.datas(), before)
+
+    def assert_published(self, schema, expected=1, user=None):
+        response = self.publish(user or self.manager, self.project, schema, expected)
+        self.assertEqual(response.status_code, 201, response.content)
+
+    def test_a_field_reading_a_new_column_is_refused(self):
+        self.assert_refused(with_field(keep_drop()))
+
+    def test_a_changed_source_of_an_existing_field_counts(self):
+        self.assert_refused(with_source(keep_drop(), "url", "secret_note"))
+
+    def test_a_field_without_a_source_reads_the_column_of_its_name(self):
+        schema = keep_drop()
+        schema["fields"].append(
+            {"name": "secret_note", "title": "Extra", "type": "text"}
+        )
+        self.assert_refused(schema)
+
+    def test_versions_that_read_no_new_column_are_allowed(self):
+        self.assert_published(with_question_title(keep_drop(), "Keep?"))
+        # a second field on a column that is already shown
+        self.assert_published(with_field(keep_drop(), source="text"), expected=2)
+        self.assert_published(without_field(keep_drop(), "url"), expected=3)
+
+    def test_the_comparison_is_with_the_version_being_replaced(self):
+        extra = with_field(keep_drop())
+        self.assert_published(extra, user=self.owner)
+        self.assert_published(with_question_title(extra, "Keep?"), expected=2)
+        self.assert_published(keep_drop(), expected=3)
+        # read once, by a version that is no longer the active one
+        self.assert_refused(extra, expected=4)
+
+    def test_a_manager_added_to_the_dataset_may(self):
+        self.ds.users.add(self.manager)
+        self.assert_published(with_field(keep_drop()))
+
+    def test_a_dataset_public_to_managers_is_enough(self):
+        DatasetInstance.objects.filter(pk=self.ds.pk).update(public_to_managers=True)
+        self.assert_published(with_field(keep_drop()))
+
+    def test_the_owner_needs_not_be_added(self):
+        self.ds.users.remove(self.owner)
+        self.assert_published(with_field(keep_drop()), user=self.owner)
+
+    def test_every_dataset_of_the_project_is_needed(self):
+        second = DatasetInstance.objects.create(
+            instance_name="second",
+            organisation_id=self.org,
+            dataset_type="DocumentRecord",
+        )
+        self.project.dataset_id.add(second)
+        for hidden, open_one in ((second, self.ds), (self.ds, second)):
+            open_one.users.add(self.manager)
+            hidden.users.remove(self.manager)
+            self.assert_refused(with_field(keep_drop()))
+        self.ds.users.add(self.manager)
+        second.users.add(self.manager)
+        self.assert_published(with_field(keep_drop()))
+
+    def test_a_stale_version_is_still_a_conflict(self):
+        response = self.publish(
+            self.manager, self.project, with_field(keep_drop()), expected=5
+        )
+        self.assertEqual(response.status_code, 409, response.content)
+
+
+class PatchDuringPublishTests(SchemaRoutesCase):
+    """PATCH of a task saves the whole row, data included, so for a project with custom questions it is read and
+    saved under the project row lock that a publish takes (re-review of pull request 30: L1)."""
+
+    @classmethod
+    def _databases_support_transactions(cls):
+        return False  # commit for real, so the threads see the rows
+
+    def setUp(self):
+        super().setUp()
+        self.project = self.make_project()
+        self.task = Task.objects.filter(project_id=self.project).order_by("pk").first()
+        self.answers = {}
+
+    def in_thread(self, name, call):
+        def run():
+            try:
+                self.answers[name] = call()
+            finally:
+                connections.close_all()
+
+        thread = threading.Thread(target=run)
+        thread.start()
+        return thread
+
+    def patch_task(self):
+        return self.client_for(self.manager).patch(
+            "/task/%d/" % self.task.pk, {"task_status": "skipped"}, format="json"
+        )
+
+    def publish_extra(self):
+        return self.publish(self.manager, self.project, with_field(keep_drop()))
+
+    def assert_both_took_effect(self):
+        self.assertEqual(
+            self.answers["patch"].status_code, 200, self.answers["patch"].content
+        )
+        self.assertEqual(
+            self.answers["publish"].status_code, 201, self.answers["publish"].content
+        )
+        for task in Task.objects.filter(project_id=self.project):
+            self.assertIn("f_extra", task.data)
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.task_status, "skipped")
+
+    def test_a_publish_waits_for_a_patch_in_progress(self):
+        paused, published = threading.Event(), threading.Event()
+
+        def pause(sender, instance, **kwargs):
+            if instance.task_status == "skipped" and not paused.is_set():
+                paused.set()  # the task has been read and is not yet written
+                published.wait(3)  # times out when the publish is (rightly) waiting
+
+        def publish():
+            response = self.publish_extra()
+            published.set()
+            return response
+
+        pre_save.connect(pause, sender=Task, weak=False)
+        try:
+            first = self.in_thread("patch", self.patch_task)
+            self.assertTrue(paused.wait(30))
+            second = self.in_thread("publish", publish)
+            first.join(60)
+            second.join(60)
+        finally:
+            pre_save.disconnect(pause, sender=Task)
+        self.assert_both_took_effect()
+
+    def test_a_patch_that_arrives_during_a_publish_reads_the_new_data(self):
+        real = label_config_source.task_data_for
+        paused, release = threading.Event(), threading.Event()
+
+        def slow(*args, **kwargs):
+            if not paused.is_set():
+                paused.set()  # every lock of the publish is held
+                release.wait(30)
+            return real(*args, **kwargs)
+
+        with mock.patch.object(label_config_source, "task_data_for", slow):
+            first = self.in_thread("publish", self.publish_extra)
+            self.assertTrue(paused.wait(30))
+            second = self.in_thread("patch", self.patch_task)
+            second.join(2)  # it has read what it was going to read before the commit
+            release.set()
+            first.join(60)
+            second.join(60)
+        self.assert_both_took_effect()
+
+
+class LanguageFieldTests(SchemaRoutesCase):
+    """The route that writes ``output_language`` into the data of every task (re-review of pull request 30: L2)."""
+
+    URL = "/projects/%d/change_task_language_field_to_project_target_language/"
+
+    def test_it_is_refused_for_a_project_with_custom_questions(self):
+        project = self.make_project()
+        before = list(
+            Task.objects.filter(project_id=project)
+            .order_by("pk")
+            .values_list("data", flat=True)
+        )
+        for user in (self.manager, self.owner):
+            response = self.client_for(user).get(self.URL % project.pk)
+            self.assertEqual(response.status_code, 400, response.content)
+            self.assertIn("custom questions", response.json()["message"])
+        self.assertEqual(
+            list(
+                Task.objects.filter(project_id=project)
+                .order_by("pk")
+                .values_list("data", flat=True)
+            ),
+            before,
+        )
+
+    def test_other_project_types_still_take_it(self):
+        response = self.client_for(self.owner).get(self.URL % self.project_a.pk)
+        self.assertEqual(response.status_code, 200, response.content)
+
+    def test_who_may_not_edit_is_still_refused_first(self):
+        project = self.make_project()
+        project.annotators.add(self.annotator)
+        response = self.client_for(self.annotator).get(self.URL % project.pk)
+        self.assertEqual(response.status_code, 403)
+
+
+class RebuildLeftoverTests(SchemaRoutesCase):
+    """A task that is not rebuilt from its record keeps only what the new version still says: no value of a removed
+    field, and none read from a source the field no longer names (re-review of pull request 30: L3)."""
+
+    def setUp(self):
+        super().setUp()
+        self.project = self.make_project()
+        self.record = self.records[0]
+        DocumentRecord.objects.filter(pk=self.record.pk).update(
+            withdrawn_at="2026-01-01T00:00:00Z"
+        )
+        self.before = self.kept_data()
+
+    def kept_data(self):
+        return Task.objects.get(
+            project_id=self.project, input_data_id=self.record.pk
+        ).data
+
+    def publish_ok(self, schema, expected=1):
+        response = self.publish(self.manager, self.project, schema, expected)
+        self.assertEqual(response.status_code, 201, response.content)
+
+    def test_the_value_of_a_removed_field_is_dropped(self):
+        self.publish_ok(without_field(keep_drop(), "url"))
+        expected = dict(self.before)
+        del expected["f_url"]
+        self.assertEqual(self.kept_data(), expected)
+
+    def test_the_value_of_a_changed_source_is_not_kept(self):
+        self.publish_ok(with_source(keep_drop(), "url", "secret_note"))
+        self.assertEqual(self.kept_data(), dict(self.before, f_url=""))
+
+    def test_a_key_that_is_no_field_of_the_schema_is_dropped(self):
+        stray = Task.objects.create(
+            project_id=self.project,
+            data={"language": "Bengali", "f_gone": "old", "output_language": "x"},
+        )
+        self.publish_ok(with_field(keep_drop()))
+        stray.refresh_from_db()
+        self.assertEqual(
+            stray.data,
+            {
+                "language": "Bengali",
+                "f_text": "",
+                "f_url": "",
+                "f_language_score": "",
+                "f_extra": "",
+            },
+        )
