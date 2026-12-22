@@ -1524,7 +1524,15 @@ class TaskRowWriteTests(SchemaRoutesCase):
             {
                 "task": task.pk,
                 "completed_by": self.annotator.pk,
-                "result": [],
+                # a submission is checked (P3-1b): the form's one required question
+                "result": [
+                    {
+                        "from_name": "q_decision",
+                        "to_name": "f_text",
+                        "type": "choices",
+                        "value": {"choices": ["keep"]},
+                    }
+                ],
                 "annotation_status": "labeled",
                 "lead_time": 1,
             },

@@ -6,7 +6,7 @@ store: only the answers the form asks for, only the keys a form answer has, with
 never holds anything the client sent. The input is not changed.
 
 ``submitting`` adds what a draft or an auto-save may still lack: required questions and the minimum and maximum
-number of choices. Which request is a submission is the caller's business.
+number of choices. ``is_submission`` says which requests hand work in.
 
 ``field_texts`` is the task data of the record (``task_data.task_data_for``): ``f_<name>`` to the displayed value.
 
@@ -21,6 +21,9 @@ What Label Studio 1.4.0 sends, seen in the real build, and handled here:
   has no line break. In a field with word granularity it is the selection as it was before being widened to whole
   words. So whitespace is not compared, a word field needs the sent text somewhere in the span, and what is stored
   is the slice of the shown text;
+* rows the screens stored before card P3-2 hold a list as the text of a span: the first character (their update kept
+  ``value.text[0]``), or the whole text. It is taken when the shown text at the offsets starts with it, and what is
+  stored is the slice again;
 * a stored span whose label the form no longer has comes back without ``labels``.
 
 One thing it sends is wrong and is refused, not repaired: for a span that follows emoji or other characters outside
@@ -55,6 +58,27 @@ _LINE_BREAK = re.compile("[\r\n]")
 _UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
 _ID = re.compile(r"[!-~]{1,128}")
 _ORIGINS = ("manual", "prediction", "prediction-changed")
+
+#: the statuses of handed-in work: of an annotator, of a reviewer and of a super checker. Sending work back
+#: (``to_be_revised``, ``rejected``) hands in nothing
+SUBMITTED_STATUSES = (
+    "labeled",
+    "accepted",
+    "accepted_with_minor_changes",
+    "accepted_with_major_changes",
+    "validated",
+    "validated_with_changes",
+)
+_STATUS_KEYS = ("annotation_status", "review_status", "supercheck_status")
+
+
+def is_submission(request_data, partial):
+    """Whether a request hands work in, so that the answers have to be complete. Only an update (``partial``) can be
+    an auto-save: a create that says ``auto_save`` stores its status all the same."""
+    if partial and "auto_save" in request_data:
+        return False
+    # "in" of a tuple compares, so that a list or object sent as a status is no error
+    return any(request_data.get(key) in SUBMITTED_STATUSES for key in _STATUS_KEYS)
 
 
 class ResultRefused(ValueError):
@@ -311,6 +335,24 @@ def _is_text_of(sent, piece, widened):
     return any(part == whole for part, whole in _spellings(sent, piece))
 
 
+def _is_old_screen_text(sent):
+    """Whether ``sent`` has the shape the screens before card P3-2 stored for the text of a span."""
+    return type(sent) is list and len(sent) == 1 and type(sent[0]) is str
+
+
+def matches_mark(sent, piece, widened):
+    """Whether the ``text`` of a span, sent or stored, belongs to ``piece``, the shown text at its offsets."""
+    if type(sent) is str:
+        return _is_text_of(sent, piece, widened)
+    if not _is_old_screen_text(sent):
+        return False
+    # what is left of it is the start of the text; in a word field, of a selection inside the widened mark
+    return any(
+        whole.startswith(part) or (widened and part in whole)
+        for part, whole in _spellings(sent[0], piece)
+    )
+
+
 def _span_value(question, value, shown):
     if value.get("labels") is None:
         # the mark of a removed label: refusing it would block every later save
@@ -330,10 +372,10 @@ def _span_value(question, value, shown):
     ):
         raise ResultRefused("span_outside", "A mark is outside the text.", question)
     sent = value.get("text")
-    if type(sent) is not str:
+    if type(sent) is not str and not _is_old_screen_text(sent):
         raise ResultRefused("bad_value", "The answer has the wrong shape.", question)
     piece = document[start:end]
-    if not _is_text_of(sent, piece, question.target in shown.word_fields):
+    if not matches_mark(sent, piece, question.target in shown.word_fields):
         raise ResultRefused(
             "span_mismatch",
             "A mark does not match the text. Remove it and mark the words again.",
