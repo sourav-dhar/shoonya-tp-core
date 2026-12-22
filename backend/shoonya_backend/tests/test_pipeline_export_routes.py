@@ -19,6 +19,8 @@ from unittest import mock
 from django.utils import timezone
 from django_celery_results.models import TaskResult
 
+from django.core import mail
+
 from dataset.models import DatasetInstance, DocumentRecord, TranslationPair
 from functions.tasks import schedule_mail_to_download_all_projects
 from hub import ingest
@@ -928,7 +930,23 @@ class ExportInPlaceTests(ExportCase):
 
 
 class DownloadAllProjectsTests(ExportCase):
-    """``functions.tasks`` downloads every project of a workspace through the same view, in the worker."""
+    """``functions.tasks`` downloads every project of a workspace through the same view, in the worker.
+
+    That task is dormant: its call of ``get_proj_objs`` lacks an argument, so it stops before it reads a project.
+    It mails the data of every project type and nobody has reviewed who may get what (FORK_NOTES.md, "Known
+    issues"), so it stays that way until somebody has. Its handling of the download is tested past that call."""
+
+    def test_the_task_stays_dormant(self):
+        self.annotated(self.tasks[0])
+        with mock.patch(
+            "functions.tasks.upload_all_projects_to_blob_and_get_url"
+        ) as upload, mock.patch("functions.tasks.Lock"):
+            with self.assertRaisesRegex(TypeError, "get_proj_objs"):
+                schedule_mail_to_download_all_projects.run(
+                    True, False, self.ws_a.pk, None, self.owner.pk
+                )
+        upload.assert_not_called()
+        self.assertEqual(mail.outbox, [])
 
     def test_custom_and_refused_downloads_are_handled(self):
         self.annotated(self.tasks[0])
@@ -946,7 +964,10 @@ class DownloadAllProjectsTests(ExportCase):
 
         with mock.patch(
             "functions.tasks.upload_all_projects_to_blob_and_get_url", upload
-        ), mock.patch("functions.tasks.Lock"):
+        ), mock.patch("functions.tasks.Lock"), mock.patch(
+            "functions.tasks.get_proj_objs",
+            return_value=Project.objects.filter(workspace_id=self.ws_a),
+        ):
             schedule_mail_to_download_all_projects.run(
                 True, False, self.ws_a.pk, None, self.owner.pk
             )
