@@ -24,7 +24,12 @@
 	import security_headers SAMEORIGIN
 	encode zstd gzip
 
-	root * /srv/frontend
+	# The frontend puller (deploy/linode/frontend-puller.sh) installs each signed release in its own directory and
+	# switches this relative symlink with one rename, so a new release is served with no restart. The mount is the
+	# PARENT directory, so that the link's target is visible inside the container. docker-compose-linode.yml sets
+	# FRONTEND_ROOT to it. The default is the old directory on purpose: a container created before the puller (old
+	# mounts, no variable) reads this file after any restart, and must go on serving what it has.
+	root * {$FRONTEND_ROOT:/srv/frontend}
 
 	# Content-Security-Policy. The directives that cannot break the app are enforced, including
 	# `script-src 'self'` (the frontend build has no inline scripts and the browser tests run under it: this is the
@@ -44,6 +49,13 @@
 	# Everything else: serve the file if it exists, otherwise fall back to index.html.
 	handle {
 		header Cache-Control "no-cache"
+		# No validators here. Releases are reproducible: every file carries the same fixed time, and the index.html of
+		# two builds has the same size, so the ETag and Last-Modified made from time and size would NOT change with a new
+		# release, and a browser would be told (304) to keep its old index.html. These files are small: send them again.
+		request_header -If-None-Match
+		request_header -If-Modified-Since
+		header -Etag
+		header -Last-Modified
 		try_files {path} /index.html
 		file_server
 	}

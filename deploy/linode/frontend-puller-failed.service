@@ -1,0 +1,39 @@
+# Started by frontend-puller.service's OnFailure= (a crash, a timeout or a setup problem): queues one "crashed" alert a
+# day and mails it. It has no OnFailure= of its own.
+[Unit]
+Description=Alert that the Shoonya frontend puller failed
+Documentation=file:///opt/shoonya/backend/docs/DEPLOY_LINODE.md
+
+[Service]
+Type=oneshot
+User=shoonya-frontend
+Group=shoonya-frontend
+EnvironmentFile=/etc/shoonya/frontend-puller.conf
+Environment=FRONTEND_ALLOWED_SIGNERS=/etc/shoonya/frontend-release.allowed_signers
+ExecStart=/usr/local/lib/shoonya/frontend-puller.sh crash-alert
+ExecStartPost=+/usr/local/lib/shoonya/frontend-puller-alert.sh
+# The sandbox: the puller's user may write its two directories and nothing else on the host.
+UMask=0022
+MemoryMax=512M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/shoonya/frontend-releases /opt/shoonya/frontend-state
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
