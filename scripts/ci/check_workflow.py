@@ -14,6 +14,11 @@ GATE = "backend-tests"
 PINNED = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
 DIAGNOSTIC_STEP = "Postgres state"
 OR_TRUE = re.compile(r"\|\|\s*true\b")
+HUBIO_BUILD = "docker build --file hubio/Dockerfile --target test --tag shoonya-hubio-test ."
+HUBIO_TEST = (
+    "docker run --rm --network none --read-only --tmpfs /tmp:size=64m --cap-drop ALL "
+    "--security-opt no-new-privileges shoonya-hubio-test"
+)
 
 
 def as_list(value):
@@ -76,6 +81,27 @@ def check(workflow):
             uses = step.get("uses")
             if uses and not PINNED.match(uses):
                 errors.append(f"action {uses!r} is not pinned by a full commit SHA")
+
+    # --- the hub-io job: hubio/ is not part of the Django suite, so this job is the only place its tests run. Its
+    # commands are compared whole: an added option (a network, another entry point) or line would change what runs.
+    hubio = jobs.get("hubio")
+    if hubio is None:
+        errors.append("no job with the id hubio: the tests of hubio/ would not run")
+    else:
+        if "defaults" in workflow or "defaults" in hubio:
+            errors.append("defaults: could replace the shell of the hubio steps")
+        for step in steps_of(hubio):
+            for key in ("if", "shell"):
+                if key in step:
+                    errors.append(f"the step {step.get('name', step.get('uses', '?'))!r} of hubio has an {key}:")
+        lines = [line.strip() for step in steps_of(hubio) for line in step.get("run", "").splitlines()]
+        if HUBIO_BUILD not in lines:
+            errors.append(f"the hubio job does not build the test image with exactly {HUBIO_BUILD!r}")
+        if not any(step.get("run", "").strip() == HUBIO_TEST for step in steps_of(hubio)):
+            errors.append(f"the hubio job needs a step whose whole command is {HUBIO_TEST!r} (--network none)")
+        for line in lines:
+            if "shoonya-hubio-test" in line and line not in (HUBIO_BUILD, HUBIO_TEST):
+                errors.append(f"another command of the hubio job names shoonya-hubio-test: {line!r}")
 
     # --- the matrix is exactly the shard numbers
     shard = jobs.get("shard") or {}

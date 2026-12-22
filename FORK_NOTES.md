@@ -62,6 +62,10 @@ It refuses to run when `PROD_SECURITY` is set.
 Shoonya's `TranslationPair` / `SentenceText` fields, writes an import CSV, and can upload it (`--upload`, token from
 `$SHOONYA_TOKEN`). See the examples at the top of the script. Always check the dataset's licence first.
 
+## hub-io (Hugging Face connection, first piece)
+`hubio/` is a separate image for all Hugging Face traffic (no database access, egress guard); `hub-contract.json` holds
+the messages between it and Django. It is in no compose file yet and nothing uses it. See `hubio/README.md`.
+
 ## Scripts
 - `deploy/linode/frontend-puller.sh` pulls signed frontend releases (verify, atomic switch, post-swap check, rollback, retention);
   `deploy/linode/frontend-puller-alert.sh` is the root helper that mails the puller's alert files. Runbook:

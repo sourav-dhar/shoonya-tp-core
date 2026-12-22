@@ -93,14 +93,14 @@ class WorkflowMutantTests(SimpleTestCase):
 
     # 2. a job dropped from `needs`
     def test_checks_dropped_from_needs(self):
-        self.assertCaught(mutate("needs: [shard, checks]", "needs: [shard]"), "needs")
+        self.assertCaught(mutate("needs: [shard, checks, hubio]", "needs: [shard, hubio]"), "needs")
 
     def test_shard_dropped_from_needs(self):
-        self.assertCaught(mutate("needs: [shard, checks]", "needs: [checks]"), "needs")
+        self.assertCaught(mutate("needs: [shard, checks, hubio]", "needs: [checks, hubio]"), "needs")
 
     # 3. always() removed from the gate
     def test_always_removed_from_the_gate(self):
-        self.assertCaught(mutate("    needs: [shard, checks]\n    if: ${{ always() }}\n", "    needs: [shard, checks]\n"), "always()")
+        self.assertCaught(mutate("    needs: [shard, checks, hubio]\n    if: ${{ always() }}\n", "    needs: [shard, checks, hubio]\n"), "always()")
 
     def test_always_replaced_by_success(self):
         self.assertCaught(mutate("    if: ${{ always() }}\n    runs-on: ubuntu-26.04\n    timeout-minutes: 10", "    if: ${{ success() }}\n    runs-on: ubuntu-26.04\n    timeout-minutes: 10"), "always()")
@@ -155,6 +155,65 @@ class WorkflowMutantTests(SimpleTestCase):
 
     def test_an_if_on_the_shard_job(self):
         self.assertCaught(mutate("  shard:\n    name:", "  shard:\n    if: ${{ false }}\n    name:"), "shard")
+
+    # the hub-io image and its tests (hubio/ is not part of the Django suite)
+    def test_the_hubio_job_runs_the_tests_of_the_built_image_without_a_network(self):
+        wf = yaml.safe_load(TEXT)
+        run = "\n".join(step.get("run", "") for step in wf["jobs"]["hubio"]["steps"])
+        self.assertIn("docker build --file hubio/Dockerfile --target test", run)
+        self.assertIn("docker run --rm --network none", run)
+
+    def test_the_hubio_job_removed(self):
+        wf = yaml.safe_load(TEXT)
+        del wf["jobs"]["hubio"]
+        wf["jobs"]["backend-tests"]["needs"].remove("hubio")
+        found = check_workflow.check(wf)
+        self.assertTrue(any("no job with the id hubio" in p for p in found), found)
+
+    def test_the_hubio_tests_given_a_network(self):
+        self.assertCaught(mutate("docker run --rm --network none --read-only", "docker run --rm --read-only"), "--network none")
+
+    def test_the_hubio_tests_replaced_by_a_build_only(self):
+        self.assertCaught(mutate("docker run --rm --network none --read-only", "echo --network none"), "hubio")
+
+    def test_the_hubio_test_command_overridden(self):
+        self.assertCaught(mutate("shoonya-hubio-test\n", "shoonya-hubio-test true\n"), "hubio")
+
+    def test_the_hubio_tests_step_skipped(self):
+        self.assertCaught(
+            mutate("      - name: hub-io tests, without a network\n", "      - name: hub-io tests, without a network\n        if: ${{ false }}\n"),
+            "has an if",
+        )
+
+    def test_the_hubio_test_entrypoint_replaced(self):
+        self.assertCaught(mutate("--security-opt no-new-privileges shoonya-hubio-test", "--security-opt no-new-privileges --entrypoint true shoonya-hubio-test"), "hubio")
+
+    def test_a_second_network_given_to_the_hubio_tests(self):
+        self.assertCaught(mutate("docker run --rm --network none --read-only", "docker run --rm --network none --network host --read-only"), "hubio")
+
+    def test_a_shell_that_ignores_the_hubio_test_command(self):
+        self.assertCaught(
+            mutate("      - name: hub-io tests, without a network\n", "      - name: hub-io tests, without a network\n        shell: bash -c true {0}\n"),
+            "shell",
+        )
+
+    def test_a_default_shell_for_every_step(self):
+        self.assertCaught(mutate("jobs:\n", "defaults:\n  run:\n    shell: bash -c true {0}\njobs:\n"), "defaults")
+
+    def test_the_hubio_test_image_build_only_echoed(self):
+        self.assertCaught(mutate("docker build --file hubio/Dockerfile --target test", "echo docker build --file hubio/Dockerfile --target test"), "hubio")
+
+    def test_the_hubio_test_image_replaced_after_the_build(self):
+        self.assertCaught(
+            mutate("docker build --file hubio/Dockerfile --tag shoonya-hubio .", "docker tag alpine shoonya-hubio-test"),
+            "shoonya-hubio-test",
+        )
+
+    def test_comparison_weakened_for_hubio(self):
+        self.assertCaught(mutate('test "$HUBIO_RESULT" = "success"', 'test "$HUBIO_RESULT" != "failure"'), "HUBIO_RESULT")
+
+    def test_hubio_dropped_from_needs(self):
+        self.assertCaught(mutate("needs: [shard, checks, hubio]", "needs: [shard, checks]"), "needs")
 
     def test_every_mutant_changes_the_text(self):
         # mutate() asserts that its target exists; this guards the helper itself

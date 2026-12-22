@@ -1,0 +1,12 @@
+# The build context is the repository root; only these files are sent to the builder.
+*
+!hub-contract.json
+!hubio/requirements.txt
+!hubio/requirements-test.txt
+!hubio/pytest.ini
+!hubio/hubio
+!hubio/tests
+**/__pycache__
+**/*.pyc
+**/.env*
+**/*.env

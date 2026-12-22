@@ -1,0 +1,10 @@
+# Direct dependencies of the hub-io image. Lock (hashes) from the repository root, releases at least two weeks old:
+#   uv pip compile --universal --python-version 3.12 --generate-hashes --exclude-newer <date> \
+#     hubio/requirements.in -o hubio/requirements.txt
+#   uv pip compile --universal --python-version 3.12 --generate-hashes --exclude-newer <date> \
+#     hubio/requirements-test.in -o hubio/requirements-test.txt
+celery[redis]>=5.7,<6
+huggingface_hub>=2,<3
+httpx2>=2,<3
+jsonschema>=4,<5
+pyarrow>=26

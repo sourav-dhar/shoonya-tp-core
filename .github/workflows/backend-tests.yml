@@ -122,11 +122,39 @@ jobs:
         if: ${{ always() }}
         run: docker compose -f docker-compose-test.yml down -v
 
+  # hubio/ is a separate image with its own Python and packages; its tests are not part of the Django suite. They run
+  # with `--network none`: nothing in them may reach the Hub or anything else. No token exists in CI.
+  hubio:
+    name: backend-tests-hubio
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Build the hub-io test and worker images
+        timeout-minutes: 12
+        run: |
+          docker build --file hubio/Dockerfile --target test --tag shoonya-hubio-test .
+          docker build --file hubio/Dockerfile --tag shoonya-hubio .
+
+      - name: hub-io tests, without a network
+        timeout-minutes: 5
+        run: |
+          docker run --rm --network none --read-only --tmpfs /tmp:size=64m --cap-drop ALL --security-opt no-new-privileges shoonya-hubio-test
+
+      - name: The worker image loads its tasks
+        timeout-minutes: 2
+        run: |
+          docker run --rm --network none --read-only --tmpfs /tmp:size=64m shoonya-hubio \
+            python -c "from hubio.app import app; app.loader.import_default_modules(); assert 'hubio.ping' in app.tasks"
+
   # The required check. It must stay named exactly `backend-tests` and must run (`always()`) even when a shard failed,
   # was skipped or was cancelled: a skipped job would be reported as skipped, which a required check treats as passed.
   backend-tests:
     name: backend-tests
-    needs: [shard, checks]
+    needs: [shard, checks, hubio]
     if: ${{ always() }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
@@ -135,9 +163,10 @@ jobs:
         env:
           SHARD_RESULT: ${{ needs.shard.result }}
           CHECKS_RESULT: ${{ needs.checks.result }}
+          HUBIO_RESULT: ${{ needs.hubio.result }}
         run: |
-          echo "shard jobs: $SHARD_RESULT; migrations and inherited-failures job: $CHECKS_RESULT"
-          test "$SHARD_RESULT" = "success" && test "$CHECKS_RESULT" = "success"
+          echo "shard jobs: $SHARD_RESULT; migrations and inherited-failures job: $CHECKS_RESULT; hub-io: $HUBIO_RESULT"
+          test "$SHARD_RESULT" = "success" && test "$CHECKS_RESULT" = "success" && test "$HUBIO_RESULT" = "success"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: ${{ always() }}

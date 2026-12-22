@@ -1,0 +1,459 @@
+{
+ "status": 200,
+ "headers": {
+  "content-type": "application/json; charset=utf-8",
+  "ratelimit": "\"api\";r=499;t=221",
+  "ratelimit-policy": "\"fixed window\";\"api\";q=500;w=300"
+ },
+ "body": {
+  "_id": "6751d39f333cc16b83338960",
+  "id": "HuggingFaceFW/fineweb-2",
+  "author": "HuggingFaceFW",
+  "sha": "af9c13333eb981300149d5ca60a8e9d659b276b9",
+  "lastModified": "2025-10-27T18:32:07.000Z",
+  "private": false,
+  "gated": false,
+  "disabled": false,
+  "tags": [
+   "task_categories:text-generation",
+   "language:aai",
+   "language:aak",
+   "language:aau",
+   "language:aaz",
+   "language:aba",
+   "language:abi",
+   "language:abk",
+   "language:abn",
+   "language:abq",
+   "language:abs",
+   "language:abt",
+   "language:abx",
+   "language:aby",
+   "language:abz",
+   "language:aca",
+   "language:acd",
+   "language:ace",
+   "language:acf",
+   "language:ach"
+  ],
+  "tags__trimmed_from": 1823,
+  "description": "\n\t\n\t\t\n\t\n\t\n\t\t🥂 FineWeb2\n\t\n\n\n    \n\n\n\nA sparkling update with 1000s of languages\n\n\n\t\n\t\t\n\t\n\t\n\t\tWhat is it?\n\t\n\nThis is the second iteration of the popular 🍷 FineWeb dataset, bringing high quality pretraining data to over 1000 🗣️ languages.\nThe 🥂 FineWeb2 dataset is fully reproducible, available under the permissive ODC-By 1.0 license and extensively validated through hundreds of ablation experiments.\nIn particular, on the set of 9 diverse languages we used to guide our processing decisions, 🥂… See the full description on the dataset page: https://huggingface.co/datasets/HuggingFaceFW/fineweb-2.",
+  "downloads": 367740,
+  "likes": 1054,
+  "cardData": {
+   "license": "odc-by",
+   "task_categories": [
+    "text-generation"
+   ],
+   "dataset_info": {
+    "features": [
+     {
+      "name": "text",
+      "dtype": "string"
+     },
+     {
+      "name": "id",
+      "dtype": "string"
+     },
+     {
+      "name": "dump",
+      "dtype": "string"
+     },
+     {
+      "name": "url",
+      "dtype": "string"
+     },
+     {
+      "name": "date",
+      "dtype": "string"
+     },
+     {
+      "name": "file_path",
+      "dtype": "string"
+     },
+     {
+      "name": "language",
+      "dtype": "string"
+     },
+     {
+      "name": "language_score",
+      "dtype": "float64"
+     },
+     {
+      "name": "language_script",
+      "dtype": "string"
+     },
+     {
+      "name": "minhash_cluster_size",
+      "dtype": "int64"
+     },
+     {
+      "name": "top_langs",
+      "dtype": "string"
+     },
+     {
+      "name": "wordlist_ratio",
+      "dtype": "float64"
+     }
+    ]
+   },
+   "language": [
+    "aai",
+    "aak",
+    "aau",
+    "aaz",
+    "aba",
+    "abi",
+    "abk",
+    "abn",
+    "abq",
+    "abs",
+    "abt",
+    "abx",
+    "aby",
+    "abz",
+    "aca",
+    "acd",
+    "ace",
+    "acf",
+    "ach",
+    "acm"
+   ],
+   "language__trimmed_from": 1813,
+   "pretty_name": "🥂 FineWeb 2",
+   "size_categories": [
+    "n>1T"
+   ],
+   "configs": [
+    {
+     "config_name": "aai_Latn",
+     "data_files": [
+      {
+       "split": "test",
+       "path": "data/aai_Latn/test/*"
+      },
+      {
+       "split": "train",
+       "path": "data/aai_Latn/train/*"
+      }
+     ]
+    },
+    {
+     "config_name": "aak_Latn",
+     "data_files": [
+      {
+       "split": "test",
+       "path": "data/aak_Latn/test/*"
+      },
+      {
+       "split": "train",
+       "path": "data/aak_Latn/train/*"
+      }
+     ]
+    },
+    {
+     "config_name": "aau_Latn",
+     "data_files": [
+      {
+       "split": "test",
+       "path": "data/aau_Latn/test/*"
+      },
+      {
+       "split": "train",
+       "path": "data/aau_Latn/train/*"
+      }
+     ]
+    },
+    {
+     "config_name": "aaz_Latn",
+     "data_files": [
+      {
+       "split": "test",
+       "path": "data/aaz_Latn/test/*"
+      },
+      {
+       "split": "train",
+       "path": "data/aaz_Latn/train/*"
+      }
+     ]
+    },
+    {
+     "config_name": "aba_Latn",
+     "data_files": [
+      {
+       "split": "test",
+       "path": "data/aba_Latn/test/*"
+      },
+      {
+       "split": "train",
+       "path": "data/aba_Latn/train/*"
+      }
+     ]
+    },
+    {
+     "config_name": "abi_Latn",
+     "data_files": [
+      {
+       "split": "test",
+       "path": "data/abi_Latn/test/*"
+      },
+      {
+       "split": "train",
+       "path": "data/abi_Latn/train/*"
+      }
+     ]
+    },
+    {
+     "config_name": "abk_Cyrl",
+     "data_files": [
+      {
+       "split": "test",
+       "path": "data/abk_Cyrl/test/*"
+      },
+      {
+       "split": "train",
+       "path": "data/abk_Cyrl/train/*"
+      }
+     ]
+    },
+    {
+     "config_name": "abn_Latn",
+     "data_files": [
+      {
+       "split": "test",
+       "path": "data/abn_Latn/test/*"
+      },
+      {
+       "split": "train",
+       "path": "data/abn_Latn/train/*"
+      }
+     ]
+    },
+    {
+     "config_name": "abq_Cyrl",
+     "data_files": [
+      {
+       "split": "test",
+       "path": "data/abq_Cyrl/test/*"
+      },
+      {
+       "split": "train",
+       "path": "data/abq_Cyrl/train/*"
+      }
+     ]
+    },
+    {
+     "config_name": "abs_Latn",
+     "data_files": [
+      {
+       "split": "test",
+       "path": "data/abs_Latn/test/*"
+      },
+      {
+       "split": "train",
+       "path": "data/abs_Latn/train/*"
+      }
+     ]
+    },
+    {
+     "config_name": "abt_Latn",
+     "data_files": [
+      {
+       "split": "test",
+       "path": "data/abt_Latn/test/*"
+      },
+      {
+       "split": "train",
+       "path": "data/abt_Latn/train/*"
+      }
+     ]
+    },
+    {
+     "config_name": "abx_Latn",
+     "data_files": [
+      {
+       "split": "test",
+       "path": "data/abx_Latn/test/*"
+      },
+      {
+       "split": "train",
+       "path": "data/abx_Latn/train/*"
+      }
+     ]
+    },
+    {
+     "config_name": "aby_Latn",
+     "data_files": [
+      {
+       "split": "test",
+       "path": "data/aby_Latn/test/*"
+      },
+      {
+       "split": "train",
+       "path": "data/aby_Latn/train/*"
+      }
+     ]
+    },
+    {
+     "config_name": "abz_Latn",
+     "data_files": [
+      {
+       "split": "test",
+       "path": "data/abz_Latn/test/*"
+      },
+      {
+       "split": "train",
+       "path": "data/abz_Latn/train/*"
+      }
+     ]
+    },
+    {
+     "config_name": "aca_Latn",
+     "data_files": [
+      {
+       "split": "test",
+       "path": "data/aca_Latn/test/*"
+      },
+      {
+       "split": "train",
+       "path": "data/aca_Latn/train/*"
+      }
+     ]
+    },
+    {
+     "config_name": "acd_Latn",
+     "data_files": [
+      {
+       "split": "test",
+       "path": "data/acd_Latn/test/*"
+      },
+      {
+       "split": "train",
+       "path": "data/acd_Latn/train/*"
+      }
+     ]
+    },
+    {
+     "config_name": "ace_Latn",
+     "data_files": [
+      {
+       "split": "test",
+       "path": "data/ace_Latn/test/*"
+      },
+      {
+       "split": "train",
+       "path": "data/ace_Latn/train/*"
+      }
+     ]
+    },
+    {
+     "config_name": "acf_Latn",
+     "data_files": [
+      {
+       "split": "test",
+       "path": "data/acf_Latn/test/*"
+      },
+      {
+       "split": "train",
+       "path": "data/acf_Latn/train/*"
+      }
+     ]
+    },
+    {
+     "config_name": "ach_Latn",
+     "data_files": [
+      {
+       "split": "test",
+       "path": "data/ach_Latn/test/*"
+      },
+      {
+       "split": "train",
+       "path": "data/ach_Latn/train/*"
+      }
+     ]
+    },
+    {
+     "config_name": "acm_Arab",
+     "data_files": [
+      {
+       "split": "test",
+       "path": "data/acm_Arab/test/*"
+      },
+      {
+       "split": "train",
+       "path": "data/acm_Arab/train/*"
+      }
+     ]
+    }
+   ],
+   "configs__trimmed_from": 1870
+  },
+  "siblings": [
+   {
+    "rfilename": ".gitattributes"
+   },
+   {
+    "rfilename": "README.md"
+   },
+   {
+    "rfilename": "data/aai_Latn/test/000_00000.parquet"
+   },
+   {
+    "rfilename": "data/aai_Latn/train/000_00000.parquet"
+   },
+   {
+    "rfilename": "data/aai_Latn_removed/train/000_00000.parquet"
+   },
+   {
+    "rfilename": "data/aak_Latn/test/000_00000.parquet"
+   },
+   {
+    "rfilename": "data/aak_Latn/train/000_00000.parquet"
+   },
+   {
+    "rfilename": "data/aak_Latn_removed/train/000_00000.parquet"
+   },
+   {
+    "rfilename": "data/aau_Latn/test/000_00000.parquet"
+   },
+   {
+    "rfilename": "data/aau_Latn/train/000_00000.parquet"
+   },
+   {
+    "rfilename": "data/aau_Latn_removed/train/000_00000.parquet"
+   },
+   {
+    "rfilename": "data/aaz_Latn/test/000_00000.parquet"
+   },
+   {
+    "rfilename": "data/aaz_Latn/train/000_00000.parquet"
+   },
+   {
+    "rfilename": "data/aaz_Latn_removed/train/000_00000.parquet"
+   },
+   {
+    "rfilename": "data/aba_Latn/test/000_00000.parquet"
+   },
+   {
+    "rfilename": "data/aba_Latn/train/000_00000.parquet"
+   },
+   {
+    "rfilename": "data/aba_Latn_removed/train/000_00000.parquet"
+   },
+   {
+    "rfilename": "data/abi_Latn/train/000_00000.parquet"
+   },
+   {
+    "rfilename": "data/abi_Latn_removed/train/000_00000.parquet"
+   },
+   {
+    "rfilename": "data/abk_Cyrl/test/000_00000.parquet"
+   }
+  ],
+  "siblings__trimmed_from": 9597,
+  "createdAt": "2024-12-05T16:23:59.000Z",
+  "usedStorage": 49168360025353,
+  "hashAlgorithm": "sha1",
+  "storageVersion": 1
+ }
+}
