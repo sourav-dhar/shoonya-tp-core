@@ -7,10 +7,12 @@
 #   frontend-puller.sh unskip <tag>            forget that a release was refused or rolled back; reset its counters
 #   frontend-puller.sh prune                   apply the retention now (also runs after every deploy)
 #   frontend-puller.sh crash-alert             queue one "crashed" alert a day (run by the unit's OnFailure=)
+#   frontend-puller.sh adopt                   once, run by frontend-puller-install.sh: the hand-built site, copied to
+#                                              releases/frontend-00000000-0000-0000000, becomes the first release
 #
 # Runs every few minutes as an unprivileged user (never root: exit 2, for every command). It holds no secret; its only
 # trust anchor is the allowed-signers file (a public key). It writes only under FRONTEND_RELEASES_DIR and
-# FRONTEND_STATE_DIR. pull, rollback, unskip and prune hold one lock (puller.lock), so they never overlap.
+# FRONTEND_STATE_DIR. pull, rollback, unskip, prune and adopt hold one lock (puller.lock), so they never overlap.
 # A release is deployed only when ALL of these pass, in this order:
 #   asset URLs under the release prefix and sizes within caps -> disk space -> download -> signature by the pinned
 #   principal in the pinned namespace -> SHA256SUMS is exactly one line naming this tag's archive -> checksum ->
@@ -44,7 +46,7 @@
 # Environment (all read by systemd from a root-owned file in production):
 #   FRONTEND_RELEASES_DIR [/opt/shoonya/frontend-releases]   FRONTEND_STATE_DIR [/opt/shoonya/frontend-state]
 #   FRONTEND_ALLOWED_SIGNERS [/etc/shoonya/frontend-release.allowed_signers]
-#   FRONTEND_API_HOST: REQUIRED for a real pull and for rollback (the bundle must name https://<host>)
+#   FRONTEND_API_HOST: REQUIRED for a real pull, for rollback and for adopt (the bundle must name https://<host>)
 #   FRONTEND_APP_HOST: the web server's host name for the post-swap check. A pull REFUSES to run (exit 1) without it,
 #   unless FRONTEND_POSTCHECK=off says knowingly that there is no check (then `status` shows "post-swap check: OFF")
 #   FRONTEND_ALLOW_PREPULLER_ROLLBACK [0]: 1 lets rollback accept the pre-puller build, which has no recorded digest;
@@ -126,7 +128,7 @@ case "$cmd" in
         *) usage; exit 2 ;;
       esac
     done ;;
-  status|list|prune|crash-alert) [ $# -eq 0 ] || { usage; exit 2; } ;;
+  status|list|prune|crash-alert|adopt) [ $# -eq 0 ] || { usage; exit 2; } ;;
   rollback) [ $# -le 1 ] || { usage; exit 2; }; if [ $# -eq 1 ]; then TARGET=$1; HAVE_TARGET=1; fi ;;
   unskip) [ $# -eq 1 ] || { usage; exit 2; }; TARGET=$1; HAVE_TARGET=1 ;;
   *) usage; exit 2 ;;
@@ -142,8 +144,8 @@ if [ "$HAVE_TARGET" = 1 ] && ! [[ $TARGET =~ $TAG_RE ]]; then echo "frontend-pul
 if [ -n "$CHECK_CACERT" ]; then CACERT_ARGS=(--cacert "$CHECK_CACERT"); fi
 [[ $CHECK_SLEEP =~ ^[0-9]{1,3}$ ]] || { echo "frontend-puller: FRONTEND_CHECK_SLEEP must be a number" >&2; exit 2; }
 [[ $API_HOST =~ ^[A-Za-z0-9.-]*$ ]] || { echo "frontend-puller: FRONTEND_API_HOST is not a host name" >&2; exit 2; }
-if [ "$DRY" = 0 ] && { [ "$cmd" = pull ] || [ "$cmd" = rollback ]; } && [ -z "$API_HOST" ] && ! { [ "$TEST_MODE" = 1 ] && [ "${FRONTEND_ALLOW_NO_API_HOST:-}" = 1 ]; }; then   # mut:host-required
-  echo "frontend-puller: FRONTEND_API_HOST is not set; a pull or a rollback needs it for the bundle's API-origin check" >&2; exit 1
+if [ "$DRY" = 0 ] && { [ "$cmd" = pull ] || [ "$cmd" = rollback ] || [ "$cmd" = adopt ]; } && [ -z "$API_HOST" ] && ! { [ "$TEST_MODE" = 1 ] && [ "${FRONTEND_ALLOW_NO_API_HOST:-}" = 1 ]; }; then   # mut:host-required
+  echo "frontend-puller: FRONTEND_API_HOST is not set; a pull, a rollback or an adopt needs it for the bundle's API-origin check" >&2; exit 1
 fi
 
 if [ "$DRY" = 0 ] && [ "$cmd" = pull ] && [ "$POSTCHECK" = on ] && [ -z "$APP_HOST" ]; then   # mut:app-host-required
@@ -655,6 +657,25 @@ cmd_rollback() {
   log "rolled back to $target (skipping $curtag)"
 }
 
+# adopt: the build the server served before there was a puller (copied to releases/$ZERO_TAG by the install script)
+# becomes the first release. It is made read-only like every release BEFORE it is digested, because the next release
+# hard-links its files (carry-forward) and is then made read-only itself: that must not change what was digested, or
+# rollback would refuse this build. It is recorded first in the history, never pruned, and made live only when
+# rollback would accept it. Refused once anything else has been live.
+cmd_adopt() {
+  local dir="$REL/releases/$ZERO_TAG" digest
+  if [ -e "$REL/current" ] || [ -L "$REL/current" ]; then die 2 "there is already a live release: nothing to adopt"; fi   # mut:adopt-no-current
+  if [ -f "$STATE/history" ] && grep -qvxF -- "$ZERO_TAG" "$STATE/history"; then die 2 "the history already holds pulled releases: not adopting"; fi   # mut:adopt-history
+  if [ -L "$dir" ] || [ ! -d "$dir" ]; then die 2 "releases/$ZERO_TAG is not a directory"; fi   # mut:adopt-dir
+  chmod -R a-w "$dir"   # mut:adopt-readonly
+  digest=$(tree_digest "$dir") && [ -n "$digest" ] && printf '%s\n' "$digest" > "$STATE/digest-$ZERO_TAG" || die 1 "could not record the digest of the pre-puller build"
+  printf '%s\n' "$ZERO_TAG" > "$STATE/history"
+  : > "$STATE/keep-$ZERO_TAG"   # mut:adopt-keep
+  verify_release "$ZERO_TAG" || die 2 "rollback would refuse the pre-puller build: $WHY"   # mut:adopt-verify
+  swap_to "$ZERO_TAG"
+  log "adopted the pre-puller build as $ZERO_TAG"
+}
+
 case "$cmd" in
   status) cmd_status; exit 0 ;;
   list) cmd_list; exit 0 ;;
@@ -668,6 +689,10 @@ case "$cmd" in
     setup_dirs; take_lock; trap cleanup EXIT
     cmd_prune; exit 0 ;;
   crash-alert) setup_state; cmd_crash_alert; exit 0 ;;
+  adopt)
+    setup_tools python3 flock sha256sum find head grep xargs sort
+    setup_dirs; take_lock; trap cleanup EXIT
+    cmd_adopt; exit 0 ;;
 esac
 
 # ---- the pull ---------------------------------------------------------------------------------------------

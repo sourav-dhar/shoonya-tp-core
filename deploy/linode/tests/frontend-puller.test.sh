@@ -939,7 +939,7 @@ test_status_ignores_hostile_marker_names() {
 
 test_every_command_refuses_root() {
   local c
-  for c in pull status list rollback unskip prune crash-alert bogus; do
+  for c in pull status list rollback unskip prune crash-alert adopt bogus; do
     OUT=$(env -i PATH="$PATH" HOME="$T/home" FRONTEND_RELEASES_DIR="$T/r" FRONTEND_STATE_DIR="$T/s2" FRONTEND_API_HOST=api.example.invalid \
         bash "$PULLER_SCRIPT" "$c" 2>&1); RC=$?
     assert_rc 2 "$c as root"
@@ -952,6 +952,7 @@ test_unknown_command_and_extra_arguments_are_usage_errors() {
   puller status extra; assert_rc 2 "status with an argument"
   puller list extra; assert_rc 2 "list with an argument"
   puller crash-alert extra; assert_rc 2 "crash-alert with an argument"
+  puller adopt extra; assert_rc 2 "adopt with an argument"
   puller pull --bogus; assert_rc 2 "pull with an unknown flag"
 }
 
@@ -1471,6 +1472,70 @@ test_status_shows_what_the_mail_helper_did_today() {
   assert_rc 0; assert_contains "mail helper today: sent 7, suppressed 3, lock busy 2, failed attempts 0"
   case "$OUT" in *$'\033'*) fail "status echoed a control character" ;; esac
   PEXTRA=(FRONTEND_ALERT_STATE_DIR="$T/nothing"); puller status; assert_contains "mail helper today: no counters"
+}
+
+# ---- adopt: the hand-built site becomes release zero (run once, by the install script) -------------------
+
+# put the files of a fake release where the install puts the hand-built build: plain files of the puller's user
+place_zero() {   # [maker options]
+  release "$TA" "$@" || return 1
+  mkdir -p "$T/r/releases/$ZERO"
+  tar -xzf "$T/rel/download/$TA/$TA.tar.gz" -C "$T/r/releases/$ZERO"
+  chmod -R u=rwX,go=rX "$T/r/releases/$ZERO"; chown -R fpuller "$T/r/releases/$ZERO"
+}
+
+test_adopt_makes_the_prepuller_build_the_first_release() {
+  place_zero; puller adopt
+  assert_rc 0; assert_current "$ZERO"
+  assert_eq "$(cat "$T/s/history" 2>/dev/null)" "$ZERO" "history"
+  assert_exists "$T/s/keep-$ZERO"
+  assert_eq "$(head -c 64 "$T/s/digest-$ZERO" 2>/dev/null | grep -cE '^[0-9a-f]{64}$')" 1 "a recorded digest"
+  assert_eq "$(find "$T/r/releases/$ZERO" -perm /222 | wc -l | tr -d ' ')" 0 "writable entries"
+  assert_eq "$(outbox_count)" 0 "alerts"
+}
+
+# carry-forward hard-links the pre-puller build's files into the next release, which is then made read-only: that must
+# not change what was digested, or rollback to the pre-puller build would be refused from the first deploy on
+test_adopted_build_can_be_rolled_back_to_after_a_carry_forward() {
+  place_zero --chunk-prefix old; puller adopt; assert_rc 0 "adopt"
+  release "$TB"; puller; assert_rc 0 "first pulled release"; assert_current "$TB"
+  assert_exists "$T/r/releases/$TB/static/js/old1.chunk.js"
+  puller rollback; assert_rc 0 "rollback without any flag"; assert_current "$ZERO"
+}
+
+test_adopt_refuses_when_something_is_already_live() {
+  prime || return
+  mkdir -p "$T/r/releases/$ZERO"; chown fpuller "$T/r/releases/$ZERO"
+  puller adopt; assert_rc 2; assert_current "$TA"; assert_contains "already a live release"
+  assert_absent "$T/s/keep-$ZERO"
+}
+
+test_adopt_refuses_a_history_with_pulled_releases() {
+  prime || return
+  rm "$T/r/current"
+  mkdir -p "$T/r/releases/$ZERO"; chown fpuller "$T/r/releases/$ZERO"
+  puller adopt; assert_rc 2; assert_contains "history"
+  assert_eq "$(cat "$T/s/history")" "$TA" "history untouched"; assert_eq "$(current_tag)" none "current"
+}
+
+test_adopt_refuses_a_missing_or_linked_directory() {
+  puller adopt; assert_rc 2 "no directory"; assert_eq "$(current_tag)" none "current"
+  place_zero; mv "$T/r/releases/$ZERO" "$T/elsewhere"; ln -s "$T/elsewhere" "$T/r/releases/$ZERO"
+  puller adopt; assert_rc 2 "a link"; assert_eq "$(current_tag)" none "current"; assert_contains "not a directory"
+  assert_eq "$(stat -c %a "$T/elsewhere/index.html")" 644 "the linked tree is untouched"
+}
+
+test_adopt_refuses_a_build_that_rollback_would_refuse() {
+  place_zero --no-title; puller adopt
+  assert_rc 2; assert_contains "wrong title"; assert_eq "$(current_tag)" none "current"
+  # once the build is put right, the same command succeeds (nothing half-done is in the way)
+  chmod -R u+w "$T/r/releases/$ZERO"; find "$T/r/releases/$ZERO" -delete
+  place_zero; puller adopt; assert_rc 0 "second attempt"; assert_current "$ZERO"
+}
+
+test_adopt_needs_the_api_host() {
+  place_zero; PEXTRA=(FRONTEND_API_HOST=); puller adopt
+  assert_rc 1; assert_contains "FRONTEND_API_HOST"; assert_eq "$(current_tag)" none "current"
 }
 
 # ---- runner -----------------------------------------------------------------------------------------------

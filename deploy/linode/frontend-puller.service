@@ -1,0 +1,47 @@
+# Installed by deploy/linode/frontend-puller-install.sh into /etc/systemd/system/. Run by frontend-puller.timer.
+[Unit]
+Description=Pull, verify and switch the Shoonya frontend release (signed GitHub Release)
+Documentation=file:///opt/shoonya/backend/docs/DEPLOY_LINODE.md
+After=network-online.target
+Wants=network-online.target
+OnFailure=frontend-puller-failed.service
+
+[Service]
+Type=oneshot
+User=shoonya-frontend
+Group=shoonya-frontend
+EnvironmentFile=/etc/shoonya/frontend-puller.conf
+Environment=FRONTEND_ALLOWED_SIGNERS=/etc/shoonya/frontend-release.allowed_signers
+ExecStart=/usr/local/lib/shoonya/frontend-puller.sh pull
+# Alerts: the helper runs as root ("+") only to reach the backup-alert mail path; it reads the outbox as shoonya-frontend.
+ExecStartPost=+/usr/local/lib/shoonya/frontend-puller-alert.sh
+# Every documented exit code is handled (and alerted) by the puller itself; anything else is a crash (OnFailure=).
+SuccessExitStatus=10 11 12 13 14 15 16 17
+TimeoutStartSec=15min
+Nice=10
+IOSchedulingClass=idle
+# The sandbox: the puller's user may write its two directories and nothing else on the host.
+UMask=0022
+MemoryMax=512M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/shoonya/frontend-releases /opt/shoonya/frontend-state
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+CapabilityBoundingSet=

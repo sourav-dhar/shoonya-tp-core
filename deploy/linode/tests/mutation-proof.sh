@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Mutation proof for frontend-puller.sh and frontend-puller-alert.sh: every check is switched off, one at a time, in a
+# Mutation proof for frontend-puller.sh, frontend-puller-alert.sh and frontend-puller-install.sh: every check is switched off, one at a time, in a
 # copy of the script, and the named test cases must then FAIL. A check whose removal leaves the tests green is not tested.
 #   deploy/linode/tests/run-in-ubuntu.sh deploy/linode/tests/mutation-proof.sh
 # Each check line ends in a marker comment `# mut:<name>`. Prints KILLED or SURVIVED per mutation and exits non-zero if
@@ -11,6 +11,7 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SRC=""; TESTSH=""; SCRIPTVAR=""
 use_puller() { SRC=$HERE/../frontend-puller.sh; TESTSH=$HERE/frontend-puller.test.sh; SCRIPTVAR=PULLER_SCRIPT; }
 use_alert() { SRC=$HERE/../frontend-puller-alert.sh; TESTSH=$HERE/frontend-puller-alert.test.sh; SCRIPTVAR=ALERT_SCRIPT; }
+use_install() { SRC=$HERE/../frontend-puller-install.sh; TESTSH=$HERE/install.test.sh; SCRIPTVAR=INSTALL_SCRIPT; }
 use_puller
 M=$(mktemp -d); chmod 755 "$M"
 trap 'rm -rf "$M"' EXIT
@@ -152,6 +153,13 @@ mut_sh tmp-clean         leftover_outbox_temp_files_are_cleaned
 run_mut alert-claim      alert_never_overwrites_an_existing_file 's/if ln -- "\$tmp" "\$name" 2>\/dev\/null; then break; fi/if mv -T "$tmp" "$name" 2>\/dev\/null; then break; fi/'
 run_mut digest-dirs      rollback_refuses_when_the_modes_or_the_directories_of_a_release_changed '/# mut:digest-modes$/s/find \. -type d -printf .d %m %p\\n.; //'
 run_mut digest-file-modes rollback_refuses_when_the_modes_or_the_directories_of_a_release_changed '/# mut:digest-modes$/s/find \. -type f -printf .f %m %p\\n.; //'
+mut_sh adopt-no-current  adopt_refuses_when_something_is_already_live
+mut_sh adopt-history     adopt_refuses_a_history_with_pulled_releases
+mut_sh adopt-dir         adopt_refuses_a_missing_or_linked_directory
+mut_sh adopt-readonly    adopted_build_can_be_rolled_back_to_after_a_carry_forward
+mut_sh adopt-keep        adopt_makes_the_prepuller_build_the_first_release
+mut_sh adopt-verify      adopt_refuses_a_build_that_rollback_would_refuse
+run_mut adopt-host       adopt_needs_the_api_host 's/ || \[ "\$cmd" = adopt \]; }/; }/'
 run_mut prepuller-flag   the_pre_puller_exemption_needs_an_explicit_flag_and_a_recorded_digest_removes_it '/# mut:prepuller-flag$/s/ || \[ "\$ALLOW_PREPULLER" != 1 \]//'
 run_mut have-target      empty_tag_arguments_are_usage_errors '/# mut:target-tag$/s/\[ "\$HAVE_TARGET" = 1 \]/[ -n "$TARGET" ]/'
 
@@ -234,6 +242,41 @@ OFF_NAME_BASH=(-e '/# mut:al-name-bash$/s/.*/  [[ $name =~ ^.*-(.*)\\.msg$ ]] ||
 run_mut al-name-all-layers-off unknown_names_are_ignored "${OFF_NAME_PY[@]}" "${OFF_NAME_BASH[@]}"
 run_ctl al-name-only-bash      unknown_names_are_ignored "${OFF_NAME_PY[@]}"
 run_ctl al-name-only-python    unknown_names_are_ignored "${OFF_NAME_BASH[@]}"
+
+# ---- the install script ------------------------------------------------------------------------------------
+use_install
+# a check written as `test \` + `|| die` on the next line: the marked line becomes `|| true`
+mut_or() { run_mut "$1" "$2" "/# mut:$1\$/s/.*/|| true/"; }
+run_mut in-test-mode     path_overrides_are_ignored_outside_test_mode '/# mut:in-test-mode$/s/.*/if true; then/'
+mut_sh in-root           refuses_another_operating_system_and_a_plain_user
+mut_sh in-os             refuses_another_operating_system_and_a_plain_user
+mut_sh in-source         refuses_an_incomplete_staging_directory
+mut_or in-alert-path     refuses_missing_backup_alert
+run_mut in-enable-guard  enable_waits_for_the_web_server_to_serve_current '/frontend-releases\/current. "\$SHOONYA\/backend/s/grep -q .*yml" 2>\/dev\/null/true/'
+mut_or in-enable-caddyfile enable_looks_at_the_running_web_server
+mut_sh in-enable-running  enable_looks_at_the_running_web_server
+mut_or in-enable-mount    enable_looks_at_the_running_web_server
+mut_sh in-env-file        refuses_a_missing_env_file
+mut_sh in-frontend-dir    refuses_to_guess_the_live_build_when_frontend_dir_is_set
+mut_sh in-dry-releases    refuses_a_releases_directory_owned_by_someone_else,dry_run_reports_what_the_install_would_refuse
+mut_sh in-dry-state       dry_run_reports_what_the_install_would_refuse
+mut_sh in-dry-live        dry_run_reports_what_the_install_would_refuse
+mut_or in-signer-line    refuses_placeholder_signers
+mut_or in-signer-real    refuses_placeholder_signers
+mut_sh in-signer-none    refuses_placeholder_signers
+mut_sh in-app-host       refuses_bad_host_value
+mut_sh in-api-host       refuses_bad_host_value
+mut_sh in-groups         refuses_an_existing_user_with_groups
+run_mut in-shell         refuses_an_existing_user_with_groups '/# mut:in-shell$/s/die 4 "[^"]*"/:/'
+mut_sh in-traverse       refuses_a_server_directory_the_puller_user_cannot_enter
+mut_sh in-owner          refuses_a_releases_directory_owned_by_someone_else
+mut_sh in-sublink        refuses_to_follow_what_the_puller_user_planted
+mut_sh in-history        current_missing_after_releases_were_deployed_is_not_migrated_again
+mut_or in-live-files     refuses_an_unusable_live_build
+mut_or in-live-links     refuses_an_unusable_live_build
+mut_sh in-partial        refuses_a_live_build_that_rollback_would_refuse
+mut_sh in-modes          fresh_install_creates_user_dirs_copies_and_migrates
+mut_sh in-enable         second_run_is_idempotent
 
 echo "mutation proof: $killed/$total killed; layer controls: $ctl_held/$ctl_total held"
 [ "$bad" -eq 0 ]
