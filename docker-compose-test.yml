@@ -28,6 +28,40 @@ services:
   redis:
     image: redis:7-alpine
 
+  # hub-io with its tests (the image's `test` target), hardened as on the live server. No token, and nothing here
+  # reaches Hugging Face.
+  #   docker compose -f docker-compose-test.yml run --rm hubio python -m pytest -q
+  # As a worker, for the ping round trip with the Django side:
+  #   docker compose -f docker-compose-test.yml up -d --build --wait hubio
+  #   docker compose -f docker-compose-test.yml run --rm web python manage.py hub_ping
+  hubio:
+    build:
+      context: .
+      dockerfile: hubio/Dockerfile
+      target: test
+    image: shoonya-hubio-compose-test:latest
+    user: "10001:10001"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 512m
+    pids_limit: 128
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    environment:
+      CELERY_BROKER_URL: redis://redis:6379
+    command: celery -A hubio.app worker --queues=hubio --concurrency=1 -n hubio@%h --loglevel=info
+    depends_on:
+      redis:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A hubio.app inspect ping -d hubio@$$HOSTNAME --timeout 15 >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 20s
+      retries: 6
+
   web:
     build:
       context: ./backend

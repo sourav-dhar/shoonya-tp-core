@@ -4,6 +4,7 @@
 # Layout on the server (everything under /opt/shoonya):
 #   /opt/shoonya/.env.prod      secrets and the two hostnames (mode 600, never in git; template: .env.prod.example)
 #   /opt/shoonya/smtp.env       SMTP settings (mode 600; template: smtp.env.example), optional
+#   /opt/shoonya/hub.env        Hugging Face settings of hub-io only (mode 600), optional
 #   /opt/shoonya/frontend-releases/  pulled frontend releases; Caddy serves the one `current` points at
 #   /opt/shoonya/frontend-state/     the frontend puller's state (history, markers, alert outbox)
 #   /opt/shoonya/backend/       this repository's working tree
@@ -13,6 +14,9 @@
 #
 # Only Caddy publishes ports (80 and 443). Postgres, Redis and gunicorn are reachable on the
 # internal compose network only.
+#
+# hubio (Hugging Face connection) is off unless the `hub` profile is chosen: COMPOSE_PROFILES=hub in .env.prod
+# (docs/DEPLOY_LINODE.md "hub-io").
 
 name: shoonya
 
@@ -94,6 +98,10 @@ services:
     command: ["redis-server", "--appendonly", "yes", "--save", "", "--maxmemory", "200mb", "--maxmemory-policy", "noeviction"]
     volumes:
       - redisdata:/data
+    # also on the `hub` network: Redis is the only service hub-io can reach
+    networks:
+      - default
+      - hub
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -158,6 +166,9 @@ services:
     mem_limit: 1g
     pids_limit: 128
     command: celery -A shoonya_backend.celery worker -Q default -n default@%h --concurrency=2 --loglevel=info
+    # the job folders hub-io writes and this worker reads and removes
+    volumes:
+      - hubjobs:/var/lib/shoonya-hub
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -200,6 +211,47 @@ services:
       timeout: 10s
       retries: 3
       start_period: 30s
+
+  # All Hugging Face traffic (hubio/README.md): its own image, no database credentials and no network path to the
+  # database, only Redis. Off by default: COMPOSE_PROFILES=hub in .env.prod switches it on.
+  hubio:
+    profiles: ["hub"]
+    build:
+      context: .
+      dockerfile: hubio/Dockerfile
+    image: shoonya-hubio:linode
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 512m
+    pids_limit: 128
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    # Hub settings only; never .env.prod or smtp.env here.
+    env_file:
+      - path: ../hub.env
+        required: false
+    environment:
+      CELERY_BROKER_URL: redis://redis:6379
+    command: celery -A hubio.app worker --queues=hubio --concurrency=1 -n hubio@%h --loglevel=info
+    volumes:
+      - hubjobs:/var/lib/shoonya-hub
+    networks:
+      - hub
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A hubio.app inspect ping -d hubio@$$HOSTNAME --timeout 15 >/dev/null 2>&1"]
+      interval: 60s
+      timeout: 30s
+      retries: 3
+      start_period: 60s
+    logging: *logging
 
   caddy:
     image: caddy:2-alpine
@@ -244,3 +296,8 @@ volumes:
   djangostatic:
   caddy_data:
   caddy_config:
+  hubjobs:
+
+networks:
+  default:
+  hub:

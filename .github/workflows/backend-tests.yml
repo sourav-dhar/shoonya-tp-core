@@ -118,6 +118,14 @@ jobs:
           docker compose -f docker-compose-test.yml run --rm web python manage.py test users workspaces organizations tasks dataset projects functions loging notifications --noinput 2>&1 | tee app-tests.log || true
           python3 scripts/ci/check_known_failures.py app-tests.log scripts/ci/known-failures.txt
 
+      # The real round trip: Django (Celery 5.2) queues hubio.ping, a hub-io worker writes the heartbeat. No token, and
+      # nothing reaches the Hub.
+      - name: Django reaches a hub-io worker (hub_ping)
+        timeout-minutes: 10
+        run: |
+          docker compose -f docker-compose-test.yml up -d --build --wait hubio
+          docker compose -f docker-compose-test.yml run --rm web python manage.py hub_ping
+
       - name: Tear down the test stack
         if: ${{ always() }}
         run: docker compose -f docker-compose-test.yml down -v

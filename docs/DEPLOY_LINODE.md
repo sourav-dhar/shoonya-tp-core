@@ -17,6 +17,7 @@ Internet --80/443--> Caddy (TLS, compression, security headers)
                      celery-low       worker, queue "functions" (low priority)
                      celery-beat      scheduler (DatabaseScheduler, schedule lives in Postgres)
                      migrate          one-shot: migrate + collectstatic on every `up`
+                     hubio            Hugging Face connection, OFF by default (see "hub-io"); reaches redis only
 
 GitHub Release (signed) <-- frontend-puller.timer (systemd on the host, every 5 minutes) --> frontend-releases/
 ```
@@ -124,6 +125,7 @@ Server layout:
 | `/usr/local/lib/shoonya/` | root-owned copies of the puller, the archive inspector and the alert helper (the helper is mode 700) |
 | `/opt/shoonya/.env.prod` | hostnames and secrets, mode 600 |
 | `/opt/shoonya/smtp.env` | SMTP settings, mode 600 (optional, template-first) |
+| `/opt/shoonya/hub.env` | Hugging Face settings and tokens, read by hub-io only, mode 600, owned by the deploy user (optional, see "hub-io") |
 | `/opt/shoonya/admin-credentials.txt` | first admin login, mode 600 |
 | `/var/backups/shoonya` | nightly database dumps (plaintext, 14 days) |
 | `/etc/shoonya/backup.conf`, `/etc/shoonya/backup-recipient.txt`, `/opt/shoonya/gcs-backup-key.json` | off-box backup settings, age public key, upload key (mode 600), see "Off-box backups (Google Cloud Storage)" |
@@ -457,6 +459,59 @@ script is run again; the order of the steps on the release side is in the fronte
 
 Then revert the change in the repository, or keep the two excludes on every `rsync`.
 
+## hub-io (Hugging Face connection)
+
+`hubio` is the only container that talks to Hugging Face (`hubio/README.md`): a small Celery worker on the queue
+`hubio`, one job at a time, in its own image (`hubio/Dockerfile`). So far its only task is `ping`; imports and exports
+come later, and nothing in the app uses it yet.
+
+- **Off by default.** It is in the compose profile `hub`: without it, `up` neither builds nor starts it and needs no
+  `hub.env`.
+- **Limits:** 512 MB memory (about 65 MB idle, measured on a test machine), 128 processes, read-only image,
+  64 MB `/tmp`, uid 10001, all capabilities dropped, `no-new-privileges`, no published port.
+- **What it can reach:** the internet and Redis. It has no database credentials, gets nothing from `.env.prod` or
+  `smtp.env`, and is on a network of its own (`hub`) with Redis only, so it cannot connect to Postgres or `web`. Redis
+  has no password and is the task broker, so this separation does not stop a taken-over hub-io from queueing tasks.
+- **Files:** job folders are on the volume `hubjobs` (`/var/lib/shoonya-hub`), shared with the `celery` worker. They are
+  working files and are not backed up.
+- The first `up` with this compose file recreates `redis` once (it joins the `hub` network), also while hub-io is off.
+  Its data is on the `redisdata` volume and stays.
+
+### Switch it on
+
+1. In `/opt/shoonya/.env.prod` add the line `COMPOSE_PROFILES=hub`.
+2. `cd /opt/shoonya/backend && deploy/linode/compose.sh up -d --build`
+3. `deploy/linode/compose.sh ps` lists `hubio` as healthy (after about a minute), and
+   `deploy/linode/compose.sh exec web python manage.py hub_ping` prints `hub-io answered in N ms`.
+
+While hub-io runs a job, `hub_ping` can report no answer: the ping waits behind the job. A `COMPOSE_PROFILES` variable in
+your shell overrides the one in `.env.prod`.
+
+### Switch it off
+
+`deploy/linode/compose.sh --profile hub rm -sf hubio`, then delete the `COMPOSE_PROFILES=hub` line. Deleting the line
+alone leaves the running container as it is.
+
+### Tokens
+
+There are none yet. They will live in `/opt/shoonya/hub.env` and nowhere else (not in `.env.prod`, the database, git or
+a chat); the variable names come with the change that first reads them. Compose reads the file as the user who runs
+`compose.sh`, so it must be **owned by the deploy user, mode 600**: with a root-only file `up` fails with
+"permission denied" while hub-io is on.
+
+```
+install -m 600 /dev/null /opt/shoonya/hub.env   # once, as the deploy user; then edit it
+```
+
+To rotate a token: create the new one on Hugging Face, put it in `hub.env`, run
+`deploy/linode/compose.sh up -d --force-recreate --no-deps hubio`, check `hub_ping`, then revoke the old one on Hugging
+Face. If a token may have leaked, revoke it first.
+
+### Logs
+
+`deploy/linode/compose.sh logs --tail 100 hubio`. Query strings and tokens are removed from its log records
+(`hubio/hubio/redact.py`).
+
 ## Loading data
 
 How to load a dataset file into a dataset instance (organisation owner or superuser, `POST /data/instances/<id>/upload/`,
@@ -506,6 +561,7 @@ file key `dataset`).
 deploy/linode/compose.sh logs --tail 100 web          # gunicorn access and error log
 deploy/linode/compose.sh logs --tail 100 celery celery-low celery-beat
 deploy/linode/compose.sh logs --tail 100 caddy        # TLS issuance, proxy errors
+deploy/linode/compose.sh logs --tail 100 hubio        # Hugging Face connection, when switched on
 journalctl -u shoonya-backup.service                  # nightly backup runs
 journalctl -u frontend-puller.service                 # frontend releases (see "Frontend releases (pulled)")
 sudo journalctl -u ssh -u fail2ban                    # SSH and bans
@@ -791,6 +847,7 @@ server: they would hit the live Postgres and Redis.
 
 ```
 docker compose -f docker-compose-test.yml run --rm web python manage.py test shoonya_backend --noinput
+docker compose -f docker-compose-test.yml run --rm hubio python -m pytest -q    # hub-io's own tests
 docker compose -f docker-compose-test.yml down
 ```
 
@@ -799,7 +856,8 @@ this stack on every pull request and on pushes to `master`, in parallel jobs, ea
 four `backend-tests-shard (N)` jobs build the image and each run a quarter of `manage.py test shoonya_backend --noinput
 --verbosity 2` (whole test modules, balanced by `scripts/ci/shard-weights.txt`, through the test runner
 `scripts/ci/ci_runner.py`); one `backend-tests-checks` job runs `makemigrations --check --dry-run` (a model change without
-its migration fails the build) and the inherited app tests (below); the job named **`backend-tests`**, the required check,
+its migration fails the build), the inherited app tests (below) and one `hub_ping` round trip from Django to a hub-io
+worker; one `backend-tests-hubio` job runs the tests of `hubio/` without a network; the job named **`backend-tests`**, the required check,
 runs last, always, and is green only when every one of those jobs succeeded and `scripts/ci/check_shards.py` finds in the
 shard reports that every discovered test ran exactly once in exactly one shard and none failed (a shard that was skipped,
 cancelled or never reported turns it red). The build and test steps have a time limit (25 minutes for a shard), the structure of the workflow (the gate's name, `needs`, `always()`, the matrix, no `continue-on-error` or `|| true` on a gating step, pinned actions, no path filters) is checked by `scripts/ci/check_workflow.py` in `test_ci_workflow`, a change to `.github/` or `scripts/ci/` needs its owner's review (`.github/CODEOWNERS`; it is enforced once branch protection requires code-owner review, planned 3.0-9; a pull request runs the workflow of its own commit, so the review is the control), and `--verbosity 2` prints each test name, so a hang
