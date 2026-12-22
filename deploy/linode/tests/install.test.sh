@@ -42,7 +42,7 @@ new_case() {
   mkdir -p "$ROOT/backend/deploy/linode" "$SRC/deploy/linode" "$T/rel" "$T/units"
   printf '#!/bin/sh\ncat >/dev/null\n' > "$ROOT/backend/deploy/linode/backup-alert.sh"; chmod 755 "$ROOT/backend/deploy/linode/backup-alert.sh"
   : > "$ROOT/backend/deploy/linode/backup_alert.py"
-  cp "$HERE/../Caddyfile" "$ROOT/backend/deploy/linode/Caddyfile"
+  cp "$HERE/../../../docker-compose-linode.yml" "$ROOT/backend/"
   env_file "APP_HOST=$APP" "API_HOST=$API"
   local f
   for f in frontend-puller.sh frontend-puller-alert.sh frontend-archive.py frontend-puller.service \
@@ -277,8 +277,8 @@ test_current_missing_after_releases_were_deployed_is_not_migrated_again() {
 }
 
 test_enable_waits_for_the_web_server_to_serve_current() {
-  sed -i 's|/srv/frontend-releases/current|/srv/frontend|' "$ROOT/backend/deploy/linode/Caddyfile"
-  install_ --source "$SRC" --enable; assert_rc 3; assert_contains "Caddyfile"; nothing_was_created
+  sed -i 's|/srv/frontend-releases/current|/srv/frontend|' "$ROOT/backend/docker-compose-linode.yml"
+  install_ --source "$SRC" --enable; assert_rc 3; assert_contains "docker-compose-linode.yml"; nothing_was_created
   install_ --source "$SRC"; assert_rc 0 "installing without enabling is allowed (the order of the runbook)"
 }
 

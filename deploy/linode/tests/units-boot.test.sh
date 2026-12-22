@@ -51,7 +51,7 @@ cat > $ROOT/backend/deploy/linode/backup-alert.sh <<SH
 SH
 chmod 755 $ROOT/backend/deploy/linode/backup-alert.sh
 : > $ROOT/backend/deploy/linode/backup_alert.py
-cp "$HERE/../Caddyfile" $ROOT/backend/deploy/linode/Caddyfile
+cp "$HERE/../../../docker-compose-linode.yml" $ROOT/backend/
 printf 'APP_HOST=app.example.invalid\nAPI_HOST=api.example.invalid\n' > $ROOT/.env.prod; chmod 600 $ROOT/.env.prod
 ssh-keygen -q -t ed25519 -N "" -f /root/keys/trusted -C test </dev/null
 ssh-keygen -q -t ed25519 -N "" -f /root/keys/other -C test </dev/null
@@ -172,14 +172,18 @@ a_crash_is_mailed_through_the_failed_service() {
 
 the_enabled_timer_runs_the_service() {
   rm -f /srv/exit/$S
+  # the shipped two triggers, only shorter: once after boot (already past: at once), then again and again
   mkdir -p /etc/systemd/system/frontend-puller.timer.d
-  printf '[Timer]\nOnActiveSec=1s\nRandomizedDelaySec=0\nAccuracySec=1s\n' > /etc/systemd/system/frontend-puller.timer.d/test.conf
+  printf '[Timer]\nOnBootSec=\nOnBootSec=1s\nOnUnitActiveSec=3s\nRandomizedDelaySec=0\nAccuracySec=1s\n' > /etc/systemd/system/frontend-puller.timer.d/test.conf
+  local at; at=$(mark)
   systemctl daemon-reload
   bash "$HERE/../frontend-puller-install.sh" --source /srv/staging --enable >/dev/null 2>&1 || fail "install --enable"
   assert_eq "$(prop frontend-puller.timer ActiveState)" active "timer"
   assert_eq "$(systemctl is-enabled frontend-puller.timer)" enabled "timer enabled"
-  local _; for _ in $(seq 1 30); do [ -e /srv/exit/$S ] && break; sleep 1; done
-  assert_eq "$(ran $S)" "success 0" "the run started by the timer"
+  local _ runs=0
+  for _ in $(seq 1 40); do journalctl --sync; runs=$(since "$at" $S | grep -c '^Finished ' || true); [ "$runs" -ge 2 ] && break; sleep 1; done
+  [ "$runs" -ge 2 ] || fail "the timer started the service $runs times, expected it to repeat"
+  assert_eq "$(ran $S)" "success 0" "a run started by the timer"
 }
 
 run_case install_at_the_real_paths

@@ -174,7 +174,8 @@ account.
 The server pulls signed frontend releases itself: see "Frontend releases (pulled)". Nothing is built on or copied from a
 laptop. Caddy serves `/opt/shoonya/frontend-releases/current`, and compose **refuses to create Caddy until the directory
 `/opt/shoonya/frontend-releases` exists**, so on a new server run the install of that section after step 4's `rsync` and
-before its `up -d`.
+before its `up -d`. After `up -d`, with the certificates issued, start the timer: `sudo systemctl enable --now
+frontend-puller.timer`. The app host answers 404 until the first release has been pulled.
 
 ### 4. Backend: copy and start
 
@@ -241,6 +242,11 @@ ssh <deploy-user>@<server-ip> 'cd /opt/shoonya/backend && deploy/linode/compose.
 configuration changed. A frontend change is not part of this: it arrives as a signed release (see "Frontend releases
 (pulled)"). Never copy a hand-made `build/` into `frontend-releases/`; to go back to an earlier frontend use `rollback`.
 Changes to the puller's own files in `deploy/linode/` take effect only when the install script is run again (below).
+
+**Before the puller is installed** on the server, do not copy the two files that switch Caddy over: add
+`--exclude='docker-compose-linode.yml' --exclude='deploy/linode/Caddyfile'` to the `rsync` (excluded files are left as
+they are). If they are there all the same, `compose.sh up` refuses before touching anything, because compose would
+recreate `web` and the workers, stop at Caddy and leave them stopped. Never run `docker compose` directly here.
 
 **Never deploy a backend tree older than the frontend puller** (one whose `docker-compose-linode.yml` mounts
 `../frontend`): it would point Caddy back at the old hand-built directory and the pulled releases would no longer be
@@ -313,7 +319,7 @@ git archive <reviewed sha> deploy/linode docker-compose-linode.yml |
 # the server
 sudo bash <staging>/deploy/linode/frontend-puller-install.sh --source <staging> --dry-run
 sudo bash <staging>/deploy/linode/frontend-puller-install.sh --source <staging>
-rm -rf <staging>
+rm -rf <staging>                         # on a first installation: keep it until step 3 below is done
 ```
 
 It needs: the backup-alert mail path already deployed, `APP_HOST` and `API_HOST` in `.env.prod`, and the real release
@@ -325,9 +331,7 @@ fingerprint: compare it with the one recorded in the frontend repository's `docs
 ### First installation on a server that serves a hand-built frontend
 
 The order matters: the timer is enabled **after** Caddy serves `current`, otherwise the first pull fails its
-post-swap check and skips a good release. A full backend deploy from a tree that already holds this change, made
-before the install, stops at Caddy with `bind source path does not exist`; the running Caddy keeps serving the old
-build. Run the install first.
+post-swap check and skips a good release.
 
 1. Back up (`sudo /opt/shoonya/backend/deploy/linode/backup.sh`) and save what will change:
    `cp -a /opt/shoonya/backend/docker-compose-linode.yml /opt/shoonya/docker-compose-linode.yml.pre-puller` and
@@ -336,14 +340,19 @@ build. Run the install first.
 2. Stage the files and run the install script (above, without `--enable`). It copies `/opt/shoonya/frontend` to
    `releases/frontend-00000000-0000-0000000` ("release zero"), records its digest and history so that `rollback` can
    return to it, and points `current` at it. It refuses a build that `rollback` would not accept. Check:
-   `sudo -u shoonya-frontend /usr/local/lib/shoonya/frontend-puller.sh status` shows that tag as `current`.
+   `sudo -u shoonya-frontend /usr/local/lib/shoonya/frontend-puller.sh status` shows that tag as `current` (its two
+   `check` lines say off here: the command was not given the conf file, see "Commands").
 3. Switch Caddy. Copy the two changed files from the staging directory:
    `install -m 0644 <staging>/docker-compose-linode.yml /opt/shoonya/backend/docker-compose-linode.yml` and the same for
-   `deploy/linode/Caddyfile` (also copy `deploy/linode/frontend-puller*`, so the tree matches the commit). Then
+   `deploy/linode/Caddyfile` (also copy `deploy/linode/compose.sh` with mode 0755 and `deploy/linode/frontend-puller*`,
+   so the tree matches the commit; then `rm -rf <staging>`). Then
    `cd /opt/shoonya/backend && deploy/linode/compose.sh config --quiet` and
    `deploy/linode/compose.sh up -d --force-recreate --no-deps caddy` (a `reload` would read the old file, see
    "Deploying a changed Caddyfile"). Check: `200`, the same `index.html` hash, the same `Content-Security-Policy`.
-   **Undo:** copy the two `.pre-puller` files back and run the same `up -d --force-recreate --no-deps caddy`.
+   **Undo (also after step 4):** first `sudo systemctl disable --now frontend-puller.timer` (otherwise the next release
+   fails its post-swap check against the old directory and is skipped), then copy the two `.pre-puller` files back and run
+   the same `up -d --force-recreate --no-deps caddy`. After switching forward again, `unskip` any tag `status` lists
+   under `skips:` and enable the timer.
 4. `sudo systemd-run --wait --pipe --collect --uid=shoonya-frontend --gid=shoonya-frontend
    -p EnvironmentFile=/etc/shoonya/frontend-puller.conf /usr/local/lib/shoonya/frontend-puller.sh pull --dry-run`
    says `would deploy <tag>`. Then `sudo systemctl enable --now frontend-puller.timer`. Within about six minutes the
@@ -353,13 +362,15 @@ build. Run the install first.
 ### Commands
 
 ```
-sudo -u shoonya-frontend /usr/local/lib/shoonya/frontend-puller.sh status    # or: list
+sudo systemd-run --wait --pipe --collect --uid=shoonya-frontend --gid=shoonya-frontend \
+  -p EnvironmentFile=/etc/shoonya/frontend-puller.conf /usr/local/lib/shoonya/frontend-puller.sh status    # or: list
 journalctl -u frontend-puller.service -n 50 --no-pager -o cat
 systemctl list-timers frontend-puller.timer
 sudo systemctl start frontend-puller.service                                  # check for a release now
 ```
 
-`rollback [<tag>]`, `unskip <tag>` and `prune` need the settings of the conf file, so run them like this:
+`rollback [<tag>]`, `unskip <tag>` and `prune` run the same way (without the conf file `status` would report both
+checks as off, and `rollback` would refuse):
 
 ```
 sudo systemd-run --wait --pipe --collect --uid=shoonya-frontend --gid=shoonya-frontend \
@@ -463,9 +474,10 @@ Everything derives from two values, so moving to a real domain is one edit plus 
 1. Point two DNS A records (for example `app.example.org` and `api.example.org`) at the server IP and wait for them to resolve.
 2. Edit `APP_HOST` and `API_HOST` in `/opt/shoonya/.env.prod`.
 3. `deploy/linode/compose.sh up -d` (recreates `web`, Celery and Caddy; Caddy fetches new certificates).
-4. Change the `REACT_APP_BASE_URL` secret of the frontend repository's release environment to `https://<api-host>` and
-   publish a new release, then run the puller's install script again (it rewrites `/etc/shoonya/frontend-puller.conf`
-   from `.env.prod`). Until both are done the puller refuses the old release (`smoke-failed`: no bundle names the API).
+4. **First** run the puller's install script again (it rewrites `/etc/shoonya/frontend-puller.conf` from `.env.prod`).
+   **Then** change the `REACT_APP_BASE_URL` secret of the frontend repository to `https://<api-host>` and publish a new
+   release. The other order makes the puller check the new release against the old host names and skip it; if that
+   happened, run `unskip <tag>` (see "Commands").
 5. Check `curl -sI https://<app-host>/` and a login. Existing tokens keep working (same `SECRET_KEY`, same
    passwords).
 

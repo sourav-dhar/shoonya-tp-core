@@ -6,7 +6,8 @@
 # without a restart; /static/* never falls back to index.html; a browser that cached the old index.html gets the new
 # one (releases are reproducible: every file has the same fixed modification time, so size alone would separate two
 # builds); the security headers stay; the mount is read-only; and compose refuses to (re)create Caddy when the releases
-# directory does not exist, leaving the running container alone.
+# directory does not exist, leaving the running container alone; and a container from before the puller, reading the new
+# Caddyfile after a restart, goes on serving the old directory.
 # Uses its own compose project, publishes one random loopback port, and removes only what it created.
 # CADDYFILE=<file> / COMPOSE_SRC=<file> test other copies (the mutation proof). Prints PASS <n>/<total> or FAIL lines.
 set -uo pipefail

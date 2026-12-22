@@ -52,6 +52,9 @@ jobs:
       - name: Install and units end to end under a booted systemd
         run: deploy/linode/tests/run-in-systemd.sh deploy/linode/tests/units-boot.test.sh
 
+      - name: compose.sh refuses up and create while the frontend releases are not there
+        run: deploy/linode/tests/compose-guard.test.sh
+
       - name: Caddy serves the current frontend release (real Caddyfile and compose service)
         run: deploy/linode/tests/caddy-swap.test.sh
 

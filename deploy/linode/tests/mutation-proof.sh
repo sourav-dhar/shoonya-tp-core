@@ -252,7 +252,7 @@ mut_sh in-root           refuses_another_operating_system_and_a_plain_user
 mut_sh in-os             refuses_another_operating_system_and_a_plain_user
 mut_sh in-source         refuses_an_incomplete_staging_directory
 mut_or in-alert-path     refuses_missing_backup_alert
-run_mut in-enable-guard  enable_waits_for_the_web_server_to_serve_current '/frontend-releases\/current. "\$BACKEND\/Caddyfile"/s/grep -q .*Caddyfile" 2>\/dev\/null/true/'
+run_mut in-enable-guard  enable_waits_for_the_web_server_to_serve_current '/frontend-releases\/current. "\$SHOONYA\/backend/s/grep -q .*yml" 2>\/dev\/null/true/'
 mut_or in-signer-line    refuses_placeholder_signers
 mut_or in-signer-real    refuses_placeholder_signers
 mut_sh in-signer-none    refuses_placeholder_signers

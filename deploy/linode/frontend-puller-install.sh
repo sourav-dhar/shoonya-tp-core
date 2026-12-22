@@ -77,8 +77,8 @@ BACKEND=$SHOONYA/backend/deploy/linode
 { [ -x "$BACKEND/backup-alert.sh" ] && [ -f "$BACKEND/backup_alert.py" ]; } \
   || die 3 "the alert mail path is missing: $BACKEND/backup-alert.sh (executable) and backup_alert.py must be deployed"   # mut:in-alert-path
 if [ "$ENABLE" = 1 ]; then   # a pull fails its post-swap check, and skips the good release, while the old directory is served
-  grep -q '^[^#]*frontend-releases/current' "$BACKEND/Caddyfile" 2>/dev/null \
-    || die 3 "--enable: the deployed Caddyfile does not serve frontend-releases/current yet; install without --enable, switch the web server, then enable the timer"   # mut:in-enable-guard
+  grep -q '^[^#]*frontend-releases/current' "$SHOONYA/backend/docker-compose-linode.yml" 2>/dev/null \
+    || die 3 "--enable: the deployed docker-compose-linode.yml does not serve frontend-releases/current yet; install without --enable, switch the web server, then enable the timer"   # mut:in-enable-guard
 fi
 
 # the release public key: only comments and key lines of the release principal, at least one, every one a real key
@@ -176,7 +176,7 @@ sub_dir "$STATE/outbox-failed" 077
 
 if [ -e "$REL/current" ] || [ -L "$REL/current" ]; then
   say "current exists: the live build is not migrated again"
-elif [ -f "$STATE/history" ] && grep -qvxF -- "$ZERO" "$STATE/history"; then
+elif as_puller test -f "$STATE/history" && as_puller grep -qvxF -- "$ZERO" "$STATE/history"; then
   die 5 "current is missing but releases were deployed before: not migrating; see the runbook"   # mut:in-history
 elif [ "$LIVE_GIVEN" = 0 ] && [ ! -e "$LIVE" ]; then
   say "there is no live build at $LIVE: nothing to migrate (the first pull brings the frontend)"
