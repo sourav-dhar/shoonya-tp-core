@@ -311,7 +311,7 @@ _CONTROLS = {
 }
 
 
-def _has_nothing_to_show(question):
+def has_nothing_to_show(question):
     """A list question whose options are all deprecated has no control (the old answers stay in the data)."""
     if question.type in CHOICE_TYPES:
         return not _current(question.options)
@@ -351,7 +351,7 @@ def generate_label_config(schema):
     for field in schema.fields:
         _field(fields, field)
     for question in schema.questions:
-        if question.retired or _has_nothing_to_show(question):
+        if question.retired or has_nothing_to_show(question):
             continue
         _question(root, question)
     xml = etree.tostring(root, encoding="unicode", pretty_print=True)
