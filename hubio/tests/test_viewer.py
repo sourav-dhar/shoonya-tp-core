@@ -14,7 +14,7 @@ from hubio import tasks, viewer
 from hubio.app import app
 from hubio.egress import HubHttp
 
-from conftest import FakeHub, Resolver, recorded
+from conftest import FakeHub, FakeRedis, Resolver, recorded
 
 JOB_KEY = "0123456789ab4cde8f0123456789abcd"
 REPO = "HuggingFaceFW/fineweb-2"
@@ -61,6 +61,14 @@ class Hub:
 
     def http(self):
         return HubHttp(transport=self.fake.transport, resolve=Resolver(), sleep=self.slept.append)
+
+
+@pytest.fixture(autouse=True)
+def flags(monkeypatch):
+    """hub-io's Redis, where the cancel flag of a job lies."""
+    redis_fake = FakeRedis()
+    monkeypatch.setattr(tasks, "redis_client", lambda: redis_fake)
+    return redis_fake
 
 
 @pytest.fixture
@@ -505,3 +513,33 @@ def test_a_long_job_keeps_sending_heartbeats(monkeypatch):
     count = len(sent)
     time.sleep(0.1)
     assert len(sent) == count
+
+
+# ---- the cancel flag (card P4-2b; K-p4-3a-2) ----
+
+
+CANCEL = f"hubjob:{JOB_KEY}:cancel"
+
+
+@pytest.mark.parametrize("name, make", [("hubio.inspect", inspect_spec), ("hubio.preview", preview_spec)])
+def test_a_check_or_preview_cancelled_while_it_waited_reads_nothing(run, flags, name, make):
+    flags.set(CANCEL, "1")
+    hub = fineweb()
+    task, args = run(name, make(), hub)
+    assert (task, args) == ("hub.tasks.job_failed", ["cancelled", viewer.MESSAGES["cancelled"]])
+    assert hub.paths == []
+
+
+def test_an_inspect_stops_between_its_calls(run, flags):
+    def cancel_then(response):
+        def give():
+            flags.set(CANCEL, "1")
+            return response
+
+        return give
+
+    hub = fineweb()
+    hub.answers["info"] = cancel_then(hub.answers["info"])
+    task, args = run("hubio.inspect", inspect_spec(), hub)
+    assert task == "hub.tasks.job_failed" and args[0] == "cancelled"
+    assert len(hub.paths) == 1

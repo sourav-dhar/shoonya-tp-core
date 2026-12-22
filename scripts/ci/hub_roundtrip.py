@@ -1,0 +1,167 @@
+"""The Django half of `hub_roundtrip.sh`: run in the `web` container of the test stack, against its Postgres.
+
+    python /usr/src/scripts/ci/hub_roundtrip.py <step>
+
+Never run it against a real database: it makes an organisation, an owner and datasets.
+"""
+
+import os
+import sys
+import time
+
+sys.path.insert(0, os.getcwd())
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "shoonya_backend.settings")
+
+import django  # noqa: E402
+
+django.setup()
+
+from django.utils import timezone  # noqa: E402
+from rest_framework.test import APIClient  # noqa: E402
+
+from dataset.models import DatasetInstance, DocumentRecord  # noqa: E402
+from hub import import_tasks  # noqa: E402
+from hub.models import HubImportJob  # noqa: E402
+from organizations.models import Organization  # noqa: E402
+from users.authentication import tokens_for  # noqa: E402
+from users.models import User  # noqa: E402
+
+EMAIL = "roundtrip@example.org"
+REPO = "fake/kokborok"
+DATASETS = {"command": "Round trip command", "resume": "Round trip resume", "cancel": "Round trip cancel"}
+
+
+def owner():
+    user = User.objects.filter(email=EMAIL).first()
+    if user:
+        return user
+    org = Organization.objects.create(title="Round trip")
+    return User.objects.create_user(
+        email=EMAIL, password="Correct-Horse-Battery-9", username="roundtrip", role=User.ORGANIZATION_OWNER,
+        organization=org, is_approved=True, has_accepted_invite=True, invited_by=None,
+    )
+
+
+def dataset(step):
+    found = DatasetInstance.objects.filter(instance_name=DATASETS[step]).first()
+    return found or DatasetInstance.objects.create(
+        instance_name=DATASETS[step], organisation_id=owner().organization, dataset_type="DocumentRecord"
+    )
+
+
+def client():
+    api = APIClient()
+    api.credentials(HTTP_AUTHORIZATION="JWT " + str(tokens_for(owner()).access_token))
+    return api
+
+
+def post(url, body=None, expect=201):
+    response = client().post(url, body or {}, format="json", secure=True)
+    assert response.status_code == expect, (url, response.status_code, response.content)
+    return response.data
+
+
+def get(job_id):
+    response = client().get("/hub/imports/%d/" % job_id, secure=True)
+    assert response.status_code == 200, response.content
+    return response.data
+
+
+def wait(job_id, until, what, seconds=90):
+    end = time.monotonic() + seconds
+    while True:
+        job = get(job_id)
+        if until(job):
+            return job
+        assert time.monotonic() < end, "no %s after %ds: %s %s" % (what, seconds, job["state"], job["progress"])
+        time.sleep(0.3)
+
+
+def ended(job_id, state):
+    job = wait(job_id, lambda job: job["state"] in ("done", "failed", "cancelled"), state)
+    assert job["state"] == state, (job["state"], job["error_message"], job["progress"])
+    return job
+
+
+def body(step, kind, **extra):
+    return dict({"dataset_instance_id": dataset(step).pk, "kind": kind, "repo_id": REPO}, **extra)
+
+
+def import_body(step):
+    return body(
+        step, "import", config="trp_Latn", split="train",
+        mapping={
+            "columns": {"translation_trp": "text", "translation_en": "english", "kind": "kind"},
+            "text_column": "translation_trp", "external_id_column": "id", "language": "Kokborok",
+        },
+        options={"row_cap": 1200, "mode": "head", "seed": 7, "license_acknowledged": True},
+    )
+
+
+def check(step):
+    """Inspect and preview through the routes."""
+    job = ended(post("/hub/imports/", body(step, "inspect"))["id"], "done")
+    assert job["inspect"]["splits"] == [{"config": "trp_Latn", "split": "train", "num_rows": 1300}], job["inspect"]
+    preview = ended(post("/hub/imports/", body(step, "preview", config="trp_Latn", split="train"))["id"], "done")
+    names = [column["name"] for column in preview["preview"]["columns"]]
+    assert names == ["id", "translation_en", "translation_trp", "kind", "language_score"], names
+    assert preview["preview"]["rows"][0]["kind"] == "bad"
+
+
+def records(step):
+    return DocumentRecord.objects.filter(instance_id=dataset(step)).order_by("pk")
+
+
+def prepare_command():
+    print("%d %d" % (owner().pk, dataset("command").pk))
+
+
+def command_done():
+    saved = records("command")
+    assert saved.count() == 50, saved.count()
+    assert saved[0].source_json["repo_id"] == REPO and saved[0].source_json["license"] == "odc-by"
+    print("ok: hub_import saved 50 records")
+
+
+def start_resume():
+    check("resume")
+    job = post("/hub/imports/", import_body("resume"))
+    # the first chunk is saved, then the made-up viewer hangs at row 700
+    wait(job["id"], lambda job: job["progress"].get("chunks_done") == 1, "first chunk")
+    print("ok: chunk 0 of job %d saved" % job["id"])
+
+
+def finish_resume():
+    job = HubImportJob.objects.get(dataset_instance=dataset("resume"), kind="import")
+    # as after ten minutes without a sign of life: the reaper sends the job again
+    HubImportJob.objects.filter(pk=job.pk).update(heartbeat_at=timezone.now() - timezone.timedelta(minutes=11))
+    import_tasks.reap_stale_jobs()
+    done = ended(job.pk, "done")
+    progress = done["progress"]
+    assert progress["requeued"] == 1 and progress["chunk_numbers"] == [0, 1, 2], progress
+    assert (progress["accepted"], progress["found"], progress["requested"]) == (1200, 1200, 1200), progress
+    assert progress["already_imported"] == 0 and progress["errors"] == 0, progress
+    saved = list(records("resume"))
+    assert [record.source_json["row_index"] for record in saved] == list(range(1200))
+    assert len({record.source_key for record in saved}) == 1200
+    assert saved[0].language == "Kokborok" and saved[0].external_id == "doc-0"
+    assert saved[0].fields_json["kind"] == "bad" and saved[0].fields_json["english"] == "english 0"
+    assert saved[1].fields_json["text"].startswith("<script>alert(1)</script> a\ufffdb\ufffdc ")
+    assert progress["replaced_characters"] == 2, progress
+    print("ok: resumed after the worker was killed: 1200 records, none twice")
+
+
+def cancel():
+    check("cancel")
+    job = post("/hub/imports/", import_body("cancel"))
+    wait(job["id"], lambda job: job["progress"].get("chunks_done") == 1, "first chunk")
+    post("/hub/imports/%d/cancel/" % job["id"], expect=200)
+    done = ended(job["id"], "cancelled")
+    assert records("cancel").count() == 500 == done["progress"]["accepted"], done["progress"]
+    print("ok: cancelled after 500 records")
+
+
+if __name__ == "__main__":
+    {step.__name__: step for step in (prepare_command, command_done, start_resume, finish_resume, cancel)}[
+        sys.argv[1]
+    ]()

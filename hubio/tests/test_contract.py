@@ -150,11 +150,23 @@ def test_odd_revisions_are_refused(revision):
 
 def test_the_contract_parses_and_has_a_version():
     data = contract.load()
-    assert data["version"] == contract.VERSION == 2
+    assert data["version"] == contract.VERSION == 3
     assert data["queues"] == {"to_hubio": "hubio", "to_django": "default"}
     assert data["redis_keys"] == {"heartbeat": "hubio:heartbeat", "cancel": "hubjob:{job_key}:cancel"}
     assert data["job_files"]["chunk"] == "chunk-{number}.jsonl"
     assert data["job_files"]["max_rows_per_chunk"] == 500
+
+
+@pytest.mark.parametrize(
+    "name, args",
+    [
+        ("hub.tasks.ingest_chunk", [1, 0, {"rows": 1, "fetched": 2, "filtered_out": 0, "errors": 1,
+                                           "replaced_characters": 3}]),
+        ("hub.tasks.fetch_finished", [1, {"requested": 5, "found": 5, "chunks": 1, "partial": True}]),
+    ],
+)
+def test_the_counts_added_by_version_3(name, args):
+    contract.validate(name, args)
 
 
 def test_task_names_in_both_directions():
