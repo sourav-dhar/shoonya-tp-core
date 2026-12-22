@@ -10,7 +10,9 @@ object of ours.
   POST /projects/schema/preview/     the same; a named dataset must be in ``visible_datasets``; 30/min per user
   GET  /projects/<id>/schema/        ``can_view_project``; history, author and ``has_annotations`` only for
                                      ``can_edit_project``
-  POST /projects/<id>/schema/        ``can_edit_project``, not archived; 10/min per user
+  POST /projects/<id>/schema/        ``can_edit_project``, not archived; 10/min per user. A version that reads a
+                                     record column the active one does not also needs access to every dataset of
+                                     the project (404)
 
 (``GET /data/instances/<id>/columns/`` is with the other dataset routes, ``dataset/views.py``.)
 
@@ -242,9 +244,19 @@ class SchemaRoutesMixin:
             return _refuse(
                 "expected_version must be the number of the version you are changing."
             )
+
+        def require_new_columns():
+            # a new column of the records appears in the tasks: the publisher must be allowed to read it (404)
+            for dataset_id in project.dataset_id.values_list("pk", flat=True):
+                require_dataset_access(request.user, dataset_id)
+
         try:
             version = publish_next_schema_version(
-                project, data.get("schema"), request.user, expected
+                project,
+                data.get("schema"),
+                request.user,
+                expected,
+                require_new_columns,
             )
         except SchemaError as error:
             return _problems(error)

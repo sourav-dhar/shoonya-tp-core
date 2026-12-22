@@ -31,7 +31,7 @@ from django.core.paginator import Paginator
 from drf_yasg.utils import swagger_auto_schema
 from shoonya_backend.pagination import CustomPagination, clamp_page, clamp_records
 from projects.decorators import is_org_owner
-from projects.label_config_source import is_custom_project_type
+from projects.label_config_source import is_custom_project_type, schema_write_lock
 from shoonya_backend.scope import (
     ScopedViewSetMixin,
     bounded_id_filter,
@@ -1171,7 +1171,9 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
                 request.data.get("task_status") != SKIPPED
             ):
                 raise PermissionDenied("You may only skip a task.")
-        task_response = super().partial_update(request)
+        # the whole row is saved, data included: read it again and save it while no publish can rebuild it
+        with schema_write_lock(task.project_id):
+            task_response = super().partial_update(request)
         task_id = task_response.data["id"]
         task = Task.objects.get(pk=task_id)
         return task_response

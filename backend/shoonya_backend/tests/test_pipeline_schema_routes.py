@@ -1752,7 +1752,7 @@ class PatchDuringPublishTests(SchemaRoutesCase):
 
     def patch_task(self):
         return self.client_for(self.manager).patch(
-            "/task/%d/" % self.task.pk, {"task_status": "skipped"}, format="json"
+            "/task/%d/" % self.task.pk, {"task_status": "annotated"}, format="json"
         )
 
     def publish_extra(self):
@@ -1768,13 +1768,13 @@ class PatchDuringPublishTests(SchemaRoutesCase):
         for task in Task.objects.filter(project_id=self.project):
             self.assertIn("f_extra", task.data)
         self.task.refresh_from_db()
-        self.assertEqual(self.task.task_status, "skipped")
+        self.assertEqual(self.task.task_status, "annotated")
 
     def test_a_publish_waits_for_a_patch_in_progress(self):
         paused, published = threading.Event(), threading.Event()
 
         def pause(sender, instance, **kwargs):
-            if instance.task_status == "skipped" and not paused.is_set():
+            if instance.task_status == "annotated" and not paused.is_set():
                 paused.set()  # the task has been read and is not yet written
                 published.wait(3)  # times out when the publish is (rightly) waiting
 

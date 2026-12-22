@@ -182,10 +182,26 @@ def _readable_records(project, record_ids):
     }
 
 
-def _rebuild_task_data(project, schema):
+def _sources(schema_json):
+    """``{field name: the record column it reads}`` of a stored schema."""
+    return {field["name"]: field["source"] for field in schema_json["fields"]}
+
+
+def _kept_data(data, schema, unchanged):
+    """The data of a task that cannot be built from its record again: of the old values only those of the fields
+    that still read the same column (``unchanged``), and an empty text for every other field."""
+    data = data if isinstance(data, dict) else {}
+    keys = {"record_id", "language"} | {"f_" + name for name in unchanged}
+    kept = {key: value for key, value in data.items() if key in keys}
+    for field in schema.fields:
+        kept.setdefault("f_" + field.name, "")
+    return kept
+
+
+def _rebuild_task_data(project, schema, unchanged):
     """Write the data of every task of ``project`` again from its record (a new version changed the fields).
 
-    A task whose record may not or cannot be read keeps its data, with an empty text for every field it lacks."""
+    A task whose record may not or cannot be read is not built again: see ``_kept_data``."""
     from tasks.models import Task
 
     pairs = list(
@@ -220,10 +236,7 @@ def _rebuild_task_data(project, schema):
             for task_id, data in Task.objects.filter(pk__in=kept).values_list(
                 "pk", "data"
             ):
-                data = dict(data) if isinstance(data, dict) else {}
-                for field in schema.fields:
-                    data.setdefault("f_" + field.name, "")
-                built.append((task_id, data))
+                built.append((task_id, _kept_data(data, schema, unchanged)))
         for task_id, data in built:
             changed.append(Task(pk=task_id, data=data))
             pending += sum(len(v) for v in data.values() if isinstance(v, str))
@@ -234,13 +247,18 @@ def _rebuild_task_data(project, schema):
 
 
 @transaction.atomic
-def publish_next_schema_version(project, schema, user, expected_version):
+def publish_next_schema_version(
+    project, schema, user, expected_version, require_new_columns
+):
     """Publish ``schema`` as the version after ``expected_version`` of a custom project (design spec B.5).
 
     Raises ``SchemaError`` for a schema the validator refuses (the server's own marks are refused too) and
     ``PublishConflict`` when ``expected_version`` is not the active version, or when the project has an annotation
     (which changes are allowed after that is card P1-5's job). Before the first annotation every change is allowed,
-    and the data of the existing tasks is written again when the fields changed."""
+    and the data of the existing tasks is written again when the fields changed.
+
+    ``require_new_columns()`` is called when the new version reads a record column the active one does not; it
+    raises if the publisher may not read the records, and nothing is stored."""
     from tasks.models import Annotation, Task
 
     from .models import Project, ProjectSchemaVersion
@@ -258,6 +276,12 @@ def publish_next_schema_version(project, schema, user, expected_version):
             "The questions were changed in the meantime. Load them again, then publish.",
             current,
         )
+    proposed = canonical_dict(parsed)
+    old_sources = {} if previous is None else _sources(previous.schema_json)
+    new_sources = _sources(proposed)
+    # asked under the project lock, so ``previous`` is the version that is really being replaced
+    if set(new_sources.values()) - set(old_sources.values()):
+        require_new_columns()
     annotated = Annotation.objects.filter(task__project_id=locked)
     refusal = PublishConflict(
         "This project already has annotations (a task someone has taken counts). "
@@ -275,7 +299,6 @@ def publish_next_schema_version(project, schema, user, expected_version):
     )
     if annotated.exists():
         raise refusal
-    proposed = canonical_dict(parsed)
     changes = None
     if previous is not None:
         changes = changes_between(previous.schema_json, proposed)
@@ -283,7 +306,12 @@ def publish_next_schema_version(project, schema, user, expected_version):
         locked, current + 1, parsed, xml, user, changes_json=changes
     )
     if previous is None or _task_shape(previous.schema_json) != _task_shape(proposed):
-        _rebuild_task_data(locked, parsed)
+        unchanged = [
+            name
+            for name, source in new_sources.items()
+            if old_sources.get(name) == source
+        ]
+        _rebuild_task_data(locked, parsed, unchanged)
     project.label_config = xml
     return version
 

@@ -64,6 +64,7 @@ from tasks.views import tasks_with_annotations_in
 from .models import *
 from .label_config_source import (
     CUSTOM_PROJECT_TYPE,
+    is_custom_project_type,
     publish_schema_version,
     schema_write_lock,
 )
@@ -4972,6 +4973,12 @@ class ProjectViewSet(SchemaRoutesMixin, ScopedViewSetMixin, viewsets.ModelViewSe
     )
     def change_task_language_field_to_project_target_language(self, request, pk):
         project = Project.objects.get(pk=pk)
+        if is_custom_project_type(project.project_type):
+            # the data of its tasks holds the fields of its questions and nothing else
+            return Response(
+                {"message": "A project with custom questions has no language field to change."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         tasks = Task.objects.filter(project_id=project)
         tasks_list = []
         for task in tasks:
