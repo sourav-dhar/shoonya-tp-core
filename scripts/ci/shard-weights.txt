@@ -13,11 +13,13 @@ shoonya_backend.tests.test_language_projects_script 10.7
 shoonya_backend.tests.test_login_and_throttling 9.3
 shoonya_backend.tests.test_next_task_plan 19.0
 shoonya_backend.tests.test_password_reset 6.8
+shoonya_backend.tests.test_pipeline_custom_export 0.1
 shoonya_backend.tests.test_pipeline_demo_rows 0.1
 shoonya_backend.tests.test_pipeline_generator 7.8
 shoonya_backend.tests.test_pipeline_joins 0.4
 shoonya_backend.tests.test_pipeline_migrations 34.0
 shoonya_backend.tests.test_pipeline_models 90.7
+shoonya_backend.tests.test_pipeline_normalise 0.3
 shoonya_backend.tests.test_pipeline_presets 0.1
 shoonya_backend.tests.test_pipeline_records 0.3
 shoonya_backend.tests.test_pipeline_results 0.2
