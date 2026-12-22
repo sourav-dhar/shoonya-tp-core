@@ -80,7 +80,12 @@ def test_a_struct_is_flattened_one_level_and_deeper_values_stay_json_text():
         ("meta_extra", "struct"),
         ("meta_spans", "list"),
     ]
-    assert row == {"meta_source": "web", "meta_kind": "speech", "meta_extra": '{"a":1,"b":"x"}', "meta_spans": '[{"at":3}]'}
+    assert row == {
+        "meta_source": "web",
+        "meta_kind": "speech",
+        "meta_extra": '{"a":1,"b":"x"}',
+        "meta_spans": '[{"at":3}]',
+    }
 
 
 def test_the_older_sequence_of_a_struct_is_a_struct_of_lists():
@@ -119,7 +124,12 @@ def test_a_name_clash_gets_a_suffix_and_the_columns_of_the_dataset_keep_their_na
     row = {"translation": {"en": "nested", "bn": "b"}, "translation_en": "own", "translation_en_2": "own 2"}
     listed, flat = run(described, row)
     assert [name for name, _ in listed] == ["translation_en_3", "translation_bn", "translation_en", "translation_en_2"]
-    assert flat == {"translation_en_3": "nested", "translation_bn": "b", "translation_en": "own", "translation_en_2": "own 2"}
+    assert flat == {
+        "translation_en_3": "nested",
+        "translation_bn": "b",
+        "translation_en": "own",
+        "translation_en_2": "own 2",
+    }
 
 
 def test_two_flattened_names_that_clash():
@@ -131,7 +141,9 @@ def test_two_flattened_names_that_clash():
 
 def test_names_fit_the_contract():
     long = "n" * 300
-    described = features(("bad\x00\nname", value()), (long, value()), (long + "x", value()), ("\ud800", value()), ("", value()))
+    described = features(
+        ("bad\x00\nname", value()), (long, value()), (long + "x", value()), ("\ud800", value()), ("", value())
+    )
     names = [column.name for column in columns.plan(described)]
     assert names == ["bad__name", "n" * 200, "n" * 198 + "_2", "�", "column"]
 
@@ -150,7 +162,9 @@ def test_at_most_200_columns():
 def test_the_result_does_not_depend_on_what_the_rows_hold():
     described = features(("translation", {"languages": ["en"], "_type": "Translation"}))
     planned = columns.plan(described)
-    assert columns.flatten(planned, {"translation": {"en": "a", "xx": "not described"}, "extra": 1}) == {"translation_en": "a"}
+    assert columns.flatten(planned, {"translation": {"en": "a", "xx": "not described"}, "extra": 1}) == {
+        "translation_en": "a"
+    }
 
 
 def test_nested_json_keeps_non_latin_text_readable():

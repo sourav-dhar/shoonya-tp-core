@@ -86,7 +86,14 @@ def inspect_spec(**changes):
 
 
 def preview_spec(**changes):
-    spec = {"job_id": 8, "job_key": JOB_KEY, "repo_id": REPO, "revision_sha": SHA, "config": "trp_Latn", "split": "train"}
+    spec = {
+        "job_id": 8,
+        "job_key": JOB_KEY,
+        "repo_id": REPO,
+        "revision_sha": SHA,
+        "config": "trp_Latn",
+        "split": "train",
+    }
     return dict(spec, **changes)
 
 
@@ -105,7 +112,9 @@ def info(**changes):
 
 
 def splits(*pairs):
-    return answer({"splits": [{"dataset": REPO, "config": c, "split": s} for c, s in pairs], "pending": [], "failed": []})
+    return answer(
+        {"splits": [{"dataset": REPO, "config": c, "split": s} for c, s in pairs], "pending": [], "failed": []}
+    )
 
 
 def size(*rows):
@@ -141,7 +150,9 @@ def test_inspect_fineweb2(run):
 
 
 def test_inspect_takes_the_row_counts_from_size(run):
-    hub = Hub(info=info(), splits=splits(("trp_Latn", "train"), ("trp_Latn", "test")), size=size(("trp_Latn", "train", 222)))
+    hub = Hub(
+        info=info(), splits=splits(("trp_Latn", "train"), ("trp_Latn", "test")), size=size(("trp_Latn", "train", 222))
+    )
     _, (inspect,) = run("hubio.inspect", inspect_spec(), hub)
     assert inspect["splits"] == [
         {"config": "trp_Latn", "split": "train", "num_rows": 222},
@@ -152,7 +163,9 @@ def test_inspect_takes_the_row_counts_from_size(run):
 def test_inspect_of_a_revision_asks_for_it(run):
     hub = Hub(info=info(), splits=splits(("d", "train")), size=size(("d", "train", 1)))
     run("hubio.inspect", inspect_spec(revision="refs/pr/1"), hub)
-    assert hub.fake.requests[0].url.raw_path.startswith(b"/api/datasets/HuggingFaceFW/fineweb-2/revision/refs%2Fpr%2F1?")
+    assert hub.fake.requests[0].url.raw_path.startswith(
+        b"/api/datasets/HuggingFaceFW/fineweb-2/revision/refs%2Fpr%2F1?"
+    )
 
 
 def test_a_revision_the_viewer_does_not_serve_has_no_viewer(run):
@@ -263,7 +276,13 @@ def test_preview_of_the_recording(run):
     assert preview["rows"][0]["language"] == "trp"
     [request] = hub.fake.requests
     assert (request.url.host, request.url.path) == ("datasets-server.huggingface.co", "/rows")
-    assert dict(request.url.params) == {"dataset": REPO, "config": "trp_Latn", "split": "train", "offset": "0", "length": "20"}
+    assert dict(request.url.params) == {
+        "dataset": REPO,
+        "config": "trp_Latn",
+        "split": "train",
+        "offset": "0",
+        "length": "20",
+    }
 
 
 def test_preview_names_labels_and_flattens_translations(run):
@@ -284,7 +303,11 @@ def test_preview_names_labels_and_flattens_translations(run):
 
 
 def test_preview_cuts_cells_and_limits_rows(run):
-    features = [("text", STRING), ("list", {"feature": STRING, "_type": "List"}), ("t" * 5, {"dtype": "int64", "_type": "Value"})]
+    features = [
+        ("text", STRING),
+        ("list", {"feature": STRING, "_type": "List"}),
+        ("t" * 5, {"dtype": "int64", "_type": "Value"}),
+    ]
     many = [{"text": "আ" * 200000, "list": ["b" * 5000], "ttttt": i} for i in range(25)]
     _, (preview,) = run("hubio.preview", preview_spec(), Hub(rows=rows(features, *many)))
     assert len(preview["rows"]) == 20
@@ -293,7 +316,12 @@ def test_preview_cuts_cells_and_limits_rows(run):
 
 
 def test_hostile_cells_survive_as_text(run):
-    features = [("a", STRING), ("b", STRING), ("big", {"dtype": "int64", "_type": "Value"}), ("x", {"dtype": "float64", "_type": "Value"})]
+    features = [
+        ("a", STRING),
+        ("b", STRING),
+        ("big", {"dtype": "int64", "_type": "Value"}),
+        ("x", {"dtype": "float64", "_type": "Value"}),
+    ]
     row = {"a": "<script>alert(1)</script>", "b": "n\x00ul\ud800", "big": 2**63, "x": float("nan")}
     _, (preview,) = run("hubio.preview", preview_spec(), Hub(rows=rows(features, row)))
     assert preview["rows"] == [{"a": "<script>alert(1)</script>", "b": "n�ul�", "big": str(2**63), "x": None}]
@@ -360,7 +388,9 @@ def test_the_time_limit_is_reported(run, monkeypatch):
     assert (task, code) == ("hub.tasks.job_failed", "timeout")
 
 
-@pytest.mark.parametrize("name, spec", [("hubio.inspect", inspect_spec(token="x")), ("hubio.preview", preview_spec(revision_sha="main"))])
+@pytest.mark.parametrize(
+    "name, spec", [("hubio.inspect", inspect_spec(token="x")), ("hubio.preview", preview_spec(revision_sha="main"))]
+)
 def test_a_message_the_contract_refuses_does_nothing(monkeypatch, name, spec):
     from hubio import contract
 

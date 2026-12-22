@@ -74,7 +74,9 @@ class ResultTests(HubCase):
             job = self.make_job(kind="inspect", state=state)
             before = HubImportJob.objects.filter(pk=job.pk).values().get()
             run("hub.tasks.inspect_ready", job.pk, INSPECT)
-            self.assertEqual(HubImportJob.objects.filter(pk=job.pk).values().get(), before)
+            self.assertEqual(
+                HubImportJob.objects.filter(pk=job.pk).values().get(), before
+            )
 
     def test_a_result_of_another_kind_is_ignored(self):
         for kind, name, result in (
