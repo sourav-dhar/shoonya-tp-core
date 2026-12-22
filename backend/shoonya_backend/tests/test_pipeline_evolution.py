@@ -18,7 +18,7 @@ from projects.annotation_schema.evolution import (
 )
 from projects.annotation_schema.generator import generate_label_config
 from projects.annotation_schema.normalise import normalise_result
-from projects.annotation_schema.results import check_result
+from projects.annotation_schema.results import ResultRefused, check_result
 from projects.annotation_schema.spec import canonical_dict, parse_schema
 
 from .test_pipeline_results import (
@@ -119,9 +119,10 @@ class Base(SimpleTestCase):
             diff(previous, proposed, True, labels_in_use=in_use),
         )
 
-    def evolve(self, proposed, previous=None, in_use=UNUSED):
-        """The schema to store after annotations, checked: it can be stored, it has a form and it keeps every
-        answer of the version before."""
+    def evolve(self, proposed, previous=None, in_use=UNUSED, saves=True):
+        """The schema to store after annotations, checked: it can be stored, it has a form, it keeps every answer
+        of the version before and, unless a limit was made stricter (``saves``), those can still be saved.
+        """
         previous = previous or base()
         stored = apply(previous, proposed, True, labels_in_use=in_use)
         self.assertEqual(
@@ -133,6 +134,8 @@ class Base(SimpleTestCase):
             after = normalise(stored, result)
             for name, answer in before.items():
                 self.assert_same_answer(after[name], answer, name)
+            if saves:
+                check_result(stored, result, texts(form=base()), False)
         return stored
 
     def assert_same_answer(self, after, before, name):
@@ -618,19 +621,23 @@ class LimitTests(Base):
         )
 
     def test_narrower_limits_that_lose_nothing_warn(self):
-        for name, new in (
-            ("reasons", {"min_selected": 3}),
-            ("reasons", {"max_selected": 2}),
-            ("marks", {"max_spans": 1}),
-            ("note", {"max_chars": 5}),
-            ("quality", {"required": True}),
-            ("note", {"publishable": True}),
+        for name, new, saves in (
+            ("reasons", {"min_selected": 3}, True),
+            ("reasons", {"max_selected": 2}, True),
+            ("marks", {"max_spans": 1}, False),
+            ("note", {"max_chars": 5}, False),
+            ("quality", {"required": True}, True),
+            ("note", {"publishable": True}, True),
         ):
             with self.subTest(name=name, new=new):
                 proposed = edit(lambda f, q, data: q[name].update(new))
                 (changed,) = self.allowed_both(proposed)
                 self.assertTrue(changed.warning)
-                self.evolve(proposed)
+                stored = self.evolve(proposed, saves=saves)
+                if not saves:
+                    # what the warning is about
+                    with self.assertRaises(ResultRefused):
+                        check_result(stored, DROPPED, texts(), False)
         for name, new in (
             ("reasons", {"min_selected": 0}),
             ("reasons", {"max_selected": None}),
@@ -644,18 +651,76 @@ class LimitTests(Base):
                 )
                 self.assertEqual(changed.warning, "")
 
-    def test_wording_and_widget_changes_warn(self):
+    def test_wording_changes_warn(self):
         for name, new in (
             ("decision", {"title": "Use it?"}),
             ("decision", {"description": "For training."}),
             ("quality", {"scale_labels": {"1": "bad"}}),
-            ("fluency", {"widget": "scale"}),
         ):
             with self.subTest(name=name, new=new):
                 (changed,) = self.allowed_both(
                     edit(lambda f, q, data: q[name].update(new))
                 )
                 self.assertTrue(changed.warning)
+
+    def test_a_rating_cannot_change_between_scale_and_stars(self):
+        # the two send another result type, so the save check would refuse every stored answer and draft
+        for name, widget in (("quality", "stars"), ("fluency", "scale")):
+            with self.subTest(name=name, widget=widget):
+                proposed = edit(lambda f, q, data: q[name].update(widget=widget))
+                with self.assertRaises(ResultRefused) as caught:
+                    check_result(proposed, DROPPED, texts(), False)
+                self.assertEqual(caught.exception.code, "wrong_type")
+                (refused,) = self.refused_after(proposed, f"questions.{name}.widget")
+                self.assertIn("stars", refused.reason)
+
+        # nor by retiring the question and putting it back
+        retired = self.evolve(edit(lambda f, q, data: drop(data, "fluency")))
+        question = dict(FORM["questions"][3], widget="scale")
+        self.refused_after(
+            edit(lambda f, q, data: data["questions"].append(question), retired),
+            "questions.fluency.widget",
+            previous=retired,
+        )
+
+    def test_the_layouts_of_a_choice_keep_the_stored_answers_saveable(self):
+        for layout in ("inline", "dropdown"):
+            with self.subTest(layout=layout):
+                self.evolve(
+                    edit(lambda f, q, data: q["decision"].update(layout=layout))
+                )
+
+    def test_a_required_question_that_newly_applies_warns(self):
+        wider = {"question": "decision", "any_of": ["drop", "keep"]}
+        for name, value in (("reasons", None), ("reasons", wider), ("errors", None)):
+            with self.subTest(name=name, value=value):
+                proposed = edit(lambda f, q, data: q[name].update(visible_when=value))
+                (changed,) = self.allowed_both(proposed)
+                self.assertIn("required", changed.warning)
+
+        # not required: nothing to warn about
+        optional = edit(lambda f, q, data: q["reasons"].update(required=False))
+        (changed,) = self.allowed_both(
+            edit(lambda f, q, data: q["reasons"].pop("visible_when"), optional),
+            previous=optional,
+        )
+        self.assertEqual(changed.warning, "")
+
+        # a required question that comes back from retirement
+        for required, check in ((True, self.assertIn), (False, self.assertNotIn)):
+            with self.subTest(restored_required=required):
+                retired = self.evolve(edit(lambda f, q, data: drop(data, "reasons")))
+                question = dict(FORM["questions"][1], required=required)
+                proposed = edit(
+                    lambda f, q, data: data["questions"].append(question), retired
+                )
+                changes = diff(retired, proposed, True)
+                (restored,) = [c for c in changes if c.kind == "question_restored"]
+                check("required", restored.warning)
+                self.assertEqual(
+                    [c.warning for c in diff(retired, proposed, False) if c.warning],
+                    [],
+                )
 
     def test_one_label_per_mark_cannot_be_taken_back(self):
         def one(fields, questions, data):
@@ -904,6 +969,8 @@ class RandomEvolutionTests(Base):
             ),
             lambda: question.update(max=rng.randint(2, 10)),
             lambda: question.update(min_selected=rng.randint(0, 2)),
+            lambda: question.update(widget=rng.choice(["scale", "stars"])),
+            lambda: question.update(layout=rng.choice(["inline", "dropdown"])),
         ]
         if key in question:
             steps += [
