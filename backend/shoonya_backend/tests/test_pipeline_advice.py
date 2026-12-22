@@ -229,6 +229,65 @@ class CorrectionTests(Case):
     def test_a_correction_that_was_asked_for_and_not_made(self):
         self.assertEqual(self.translation(BENGALI), ["same_as_source"])
 
+    def test_a_correction_of_only_spaces_or_capitals_is_a_correction(self):
+        schema = preset_schema("translation_correctness")
+        for prefill, corrected, language in (
+            (
+                "agartala is the capital of tripura.",
+                "Agartala is the capital of Tripura.",
+                "English",
+            ),
+            (
+                "They play foot ball near the river.",
+                "They play football near the river.",
+                "English",
+            ),
+            ("শিশুরা নদীরপাশের স্কুলে হেঁটে গিয়েছিল।", BENGALI, "Bengali"),
+        ):
+            items = [
+                chosen("is_correct", "has_errors", "translation"),
+                answer("corrected", corrected, "translation"),
+            ]
+            fields = {
+                "source": "আগরতলা",
+                "translation": prefill,
+                "target_language": language,
+            }
+            self.assertEqual(self.codes(schema, items, fields), [], corrected)
+
+    def test_more_space_around_an_unchanged_text_is_no_correction(self):
+        spaced = "  " + BENGALI.replace(" ", "  ") + "\n"
+        self.assertEqual(self.translation(spaced), ["same_as_source"])
+
+    def test_the_project_language_does_not_judge_the_proof_reading_of_another(self):
+        schema = parse_schema(
+            {
+                "format": 1,
+                "title": "Proof-read",
+                "fields": [
+                    {
+                        "name": "text",
+                        "title": "Sentence",
+                        "type": "text",
+                        "primary": True,
+                    }
+                ],
+                "questions": [
+                    {
+                        "name": "proofread",
+                        "title": "Proof-read it",
+                        "type": "text",
+                        "prefill_field": "text",
+                    }
+                ],
+            }
+        )
+        items = [answer("proofread", ENGLISH.replace("river", "stream"), "text")]
+        fields = {"text": ENGLISH}
+        for record_language in ("English", "Telugu"):
+            found = self.codes(schema, items, fields, record_language, "Bengali")
+            self.assertEqual(found, [], record_language)
+
     def test_the_source_copied_into_a_correction(self):
         self.assertEqual(self.translation(ENGLISH), ["same_as_source"])
 
