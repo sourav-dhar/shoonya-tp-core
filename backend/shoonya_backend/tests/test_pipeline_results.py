@@ -13,6 +13,7 @@ from django.test import SimpleTestCase
 from projects.annotation_schema.presets import preset_ids, preset_schema
 from projects.annotation_schema.results import (
     MAX_ITEMS,
+    PREFILL_MARGIN,
     ResultRefused,
     check_result,
     same_as_prefill,
@@ -342,8 +343,28 @@ class NumberAndRatingTests(Base):
         ):
             self.refused([item("count", "number", {"number": number})], code, "Errors")
         self.refused([item("whole", "number", {"number": 2.5})], "not_integer")
-        # Label Studio sends 0 for a number box the annotator emptied
-        self.refused([item("whole", "number", {"number": 0})], "out_of_range")
+
+    def test_the_zero_of_an_emptied_box_is_no_answer_when_zero_is_outside_the_range(
+        self,
+    ):
+        for zero in (0, 0.0):
+            self.assertEqual(
+                self.check([item("whole", "number", {"number": zero})]), []
+            )
+
+        def needed(questions):
+            questions["whole"]["required"] = True
+
+        self.refused(
+            kept(item("whole", "number", {"number": 0})),
+            "required",
+            "Speakers",
+            submitting=True,
+            form=schema(needed),
+        )
+        # 0 is an answer where the range holds it
+        result = [item("count", "number", {"number": 0})]
+        self.assertEqual(self.check(result), result)
 
     def test_a_whole_number_sent_as_a_float_is_stored_as_an_integer(self):
         (cleaned,) = self.check([item("whole", "number", {"number": 3.0})])
@@ -397,15 +418,30 @@ class PrefilledTextTests(Base):
         result = kept()
         self.assertEqual(self.check(result, submitting=True), result)
 
-    def test_an_untouched_prefill_longer_than_max_chars_is_accepted(self):
+    def test_a_long_prefill_can_still_be_corrected(self):
+        # max_chars is 40; the box starts with 100 characters
         long = "x" * 100
-        result = [choices("decision", "keep"), corrected(long)]
-        cleaned = self.check(result, field_texts=texts(translation=long))
-        self.assertEqual(cleaned, result)
+        shown = texts(translation=long)
+        for answer in (long, long + "!", "y" * (100 + PREFILL_MARGIN)):
+            result = [choices("decision", "keep"), corrected(answer)]
+            self.assertEqual(self.check(result, field_texts=shown), result)
         self.refused(
-            [choices("decision", "keep"), corrected(long + "!")],
+            [choices("decision", "keep"), corrected("y" * (101 + PREFILL_MARGIN))],
             "too_long",
-            field_texts=texts(translation=long),
+            "Corrected text",
+            field_texts=shown,
+        )
+
+    def test_max_chars_still_counts_where_it_is_the_larger_limit(self):
+        def roomy(questions):
+            questions["corrected"]["max_chars"] = 5000
+
+        result = [choices("decision", "keep"), corrected("y" * 5000)]
+        self.assertEqual(self.check(result, form=schema(roomy)), result)
+        self.refused(
+            [choices("decision", "keep"), corrected("y" * 5001)],
+            "too_long",
+            form=schema(roomy),
         )
 
     def test_an_emptied_box_is_absent_and_refused_on_submission(self):
@@ -584,6 +620,92 @@ class SpanTests(Base):
                 value = self.marks(text, start, end, sent)
                 self.assertEqual(value["text"], text[start:end], sent)
 
+    def test_whitespace_the_screen_collapses_does_not_count(self):
+        # what 1.4.0 sends for a new mark, then after a reload
+        for text, start, end, sent in (
+            ("one  two   three", 0, 16, "one two three"),
+            ("one\ttwo three", 0, 7, "one two"),
+            ("one two   \n   three four", 4, 19, "two\\nthree"),
+            ("one two   \n   three four", 4, 19, "two      three"),
+            ("one \n \n two", 0, 11, "one\\n\\ntwo"),
+            ("one \n \n two", 0, 11, "one   two"),
+            ("one  \r\n  two", 0, 12, "one\\n\\ntwo"),
+            ("one  \r\n  two", 0, 12, "one    two"),
+            (TEXT, 0, 5, "Karim "),
+        ):
+            value = self.marks(text, start, end, sent)
+            self.assertEqual(value["text"], text[start:end], repr(sent))
+        self.span_refused("one  two   three", 0, 16, "one two")
+        self.span_refused("one  two   three", 0, 16, "one too three")
+
+    def word_marks(self, text, start, end, sent):
+        data = copy.deepcopy(FORM)
+        data["fields"][0]["span_granularity"] = "word"
+        return self.check(
+            [span("marks", start, end, sent, "person")],
+            form=parse_schema(data),
+            field_texts=texts(text),
+        )
+
+    def test_a_word_field_takes_the_selection_read_before_it_was_widened(self):
+        for text, start, end, sent in (
+            ("alpha beta gamma delta", 6, 16, "eta gam"),
+            ("আমি বাংলায় গান গাই", 4, 11, "লা"),
+            ("alpha beta\ngamma delta", 6, 16, "eta\\ngam"),
+            ("alpha beta\ngamma delta", 6, 16, "betagamma"),
+            ("alpha  beta   gamma", 0, 19, "pha beta gam"),
+            ("one, two. three", 5, 8, "wo"),
+        ):
+            (mark,) = self.word_marks(text, start, end, sent)
+            self.assertEqual(mark["value"]["text"], text[start:end], repr(sent))
+        # a symbol field (the default) does not
+        self.span_refused("alpha beta gamma delta", 6, 16, "eta gam")
+
+    def test_a_word_field_still_refuses_other_words_and_shifted_offsets(self):
+        for text, start, end, sent in (
+            ("alpha beta gamma", 0, 5, "gamma"),
+            ("alpha beta gamma", 0, 5, ""),
+            ("alpha beta gamma", 0, 5, "  "),
+            ("alpha beta gamma", 0, 5, "\\n"),
+            ("😀😀😀 first\nsecond word here", 20, 24, "word"),
+        ):
+            with self.assertRaises(ResultRefused) as caught:
+                self.word_marks(text, start, end, sent)
+            self.assertEqual(caught.exception.code, "span_mismatch", repr(sent))
+
+    def test_a_stored_mark_whose_label_was_removed_does_not_block_the_save(self):
+        # the screen loads it without "labels" and sends it back that way every time
+        stale = item(
+            "errors",
+            "labels",
+            {"start": 0, "end": 5, "text": TRANSLATION[0:5]},
+            target="translation",
+        )
+        self.assertEqual(
+            names(self.check([choices("decision", "keep"), stale])), ["q_decision"]
+        )
+        self.check(kept(stale), submitting=True)
+        self.refused(
+            [choices("decision", "keep"), corrected(), stale],
+            "required",
+            "Errors in the translation",
+            submitting=True,
+        )
+
+    def test_the_item_cap_leaves_room_for_every_mark_a_question_allows(self):
+        def most(questions):
+            questions["marks"]["max_spans"] = 500
+            questions["errors"]["max_spans"] = 500
+
+        form = schema(most)
+        mark = span("marks", 0, 5, "Karim", "person")
+        error = error_span()
+        result = [choices("decision", "keep"), corrected()]
+        result += [mark] * 500 + [error] * 500
+        self.assertEqual(len(self.check(result, submitting=True, form=form)), 1002)
+        self.refused([mark] * 501, "too_many_spans", form=form)
+        self.refused([mark] * 1500, "too_many_items", form=form)
+
     def test_a_literal_backslash_n_in_the_document(self):
         text = "a\\nb and a\nb"
         self.assertEqual(self.marks(text, 0, 4, "a\\nb")["text"], "a\\nb")
@@ -666,7 +788,6 @@ class SpanTests(Base):
     def test_the_text_must_match(self):
         self.span_refused(TEXT, 0, 5, "Dhaka")
         self.span_refused(TEXT, 0, 5, "Kar")
-        self.span_refused(TEXT, 0, 5, "Karim ")
         for text in (None, ["K"], 5):
             self.span_refused(TEXT, 0, 5, text, code="bad_value")
 
