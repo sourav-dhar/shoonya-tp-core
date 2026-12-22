@@ -432,6 +432,9 @@ without the flag.
 A rollback by hand mails `Shoonya frontend rolled back by hand`. The helper sends at most 20 mails a day (5 per
 reason), then one `Shoonya frontend alerts suppressed`. Unsent alerts stay in the outbox for a day, then move to
 `frontend-state/outbox-failed/`; `status` counts them. Check the mail path with `journalctl -t shoonya-backup -p err`.
+The helper looks at 20000 outbox entries a run. If the outbox ever holds more, it removes the entries it looked at that
+are not alerts (directories with content move to `outbox-failed/`), so that a later run reaches the alert, and says so in
+the journal (`journalctl -t frontend-puller-alert`): find out what filled the outbox.
 
 ### Key rotation
 

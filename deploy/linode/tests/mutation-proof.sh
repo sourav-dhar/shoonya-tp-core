@@ -220,6 +220,13 @@ mut_sh al-discard-unreadable planted_entries_cannot_occupy_the_run_window
 run_mut al-numeric-ids   the_user_may_have_a_group_of_another_name '/# mut:al-drop-user$/s/--regid="\$pgid"/--regid="$PUSER"/'
 # plain files are classified before they are opened (the read refuses links and FIFOs too, but a planted entry must not use up the window)
 run_mut al-classify      the_scan_is_bounded_and_a_real_file_behind_many_planted_names_is_found '/# mut:al-classify$/s/stat.S_ISREG(st.st_mode)/True/'
+# an overfull outbox: room is made (and only then: the unknown names above stay), without which an alert listed behind
+# the window is never reached
+run_mut al-clear-never   a_real_alert_listed_beyond_the_scan_window_is_still_found,clearing_an_overfull_outbox_deletes_nothing_outside_it '/# mut:al-clear-overfull$/s/if over:/if False:/'
+run_mut al-clear-always  unknown_names_are_ignored,a_huge_outbox_is_handled '/# mut:al-clear-overfull$/s/if over:/if True:/'
+run_mut al-tmp-fresh     an_overfull_outbox_keeps_the_fresh_temporary_files_of_the_puller '/# mut:al-tmp-fresh$/s/if TMPNAME.*:   #/if False:   #/'
+run_mut al-tmp-stale     old_and_future_dated_temporary_files_do_not_hold_the_scan_window '/# mut:al-tmp-fresh$/s/ and abs(time.time() - st.st_mtime) < TMPFRESH//'
+mut_py al-dir-writable   non_empty_read_only_directories_cannot_hold_the_scan_window,a_read_only_non_empty_directory_with_an_alert_name_is_moved_out
 # root as the "puller's user" is refused twice (the id check, and a root without capabilities cannot read a 0700 directory)
 OFF_ROOT_CHECK=(-e '/# mut:al-user-not-root$/s/.*/:/')
 OFF_CAPS=(-e '/# mut:al-drop-user$/s/ --inh-caps=-all --bounding-set=-all//')
