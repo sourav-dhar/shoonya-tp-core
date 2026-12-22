@@ -57,6 +57,20 @@ workspace and an organisation owner in place:
 made-up records, the project and its tasks, and prints the project page to open (`#/projects/<id>`, then "Start labelling").
 It refuses to run when `PROD_SECURITY` is set.
 
+### Getting the answers out
+Both are for the organisation's owner and Admin, as for every project type.
+- `/projects/<id>/download/?export_type=JSONL` (default; `JSON` means the same) or `CSV`: one normalised row per finished
+  task, with the question codes and user ids, never e-mail addresses. Finished means the status of the project's stage
+  (`annotated`, `reviewed`, `super_checked`) or `exported`; `task_status=` narrows that. Response headers
+  `X-Export-Rows`, `-Without-Final-Answer`, `-Withdrawn`, `-Without-Record` say what was written and left out; with no
+  row at all the answer is 404 with the same counts. CSV is UTF-8 with a byte order mark; a cell that starts like a
+  formula gets a leading apostrophe, so span offsets are to be read from JSONL.
+- "Export" (`/projects/<id>/project_export/`) writes `answers_json["p<id>"]` of each dataset record and marks the tasks
+  `exported`. Running it again changes only what changed; it never removes an entry, so a task sent back after an export
+  keeps its old entry until it is finished and exported again.
+- With two or more annotators per task at the annotation stage the server keeps no final answer: such tasks are
+  counted, not exported.
+
 ## Importing Hugging Face datasets
 `scripts/hf_to_shoonya.py` downloads a file from a Hugging Face dataset (or reads a local file), maps its columns to
 Shoonya's `TranslationPair` / `SentenceText` fields, writes an import CSV, and can upload it (`--upload`, token from

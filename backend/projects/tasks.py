@@ -18,6 +18,7 @@ from tasks.models import *
 from tasks.models import Task
 from utils.monolingual.sentence_splitter import split_sentences
 from dataset.models import DatasetInstance
+from . import custom_export
 from .label_config_source import (
     CUSTOM_PROJECT_TYPE,
     schema_write_lock,
@@ -526,14 +527,23 @@ def export_project_in_place(
         get_request_data (dict): Dictionary of the GET request data
     """
 
+    # the answers of a custom project are not the label-studio-converter columns the code below writes
+    project = Project.objects.get(pk=project_id)
+    if project.project_type == CUSTOM_PROJECT_TYPE:
+        report = custom_export.export_in_place(project)
+        message = "Exported %d items (%d changed). %s" % (
+            report["exported"],
+            report["changed"],
+            custom_export.describe(report),
+        )
+        logger.info("Project %s: %s", project.pk, message)
+        return message.strip()
+
     # Read registry to get output dataset model, and output fields
     registry_helper = ProjectRegistry.get_instance()
     output_dataset_info = registry_helper.get_output_dataset_and_fields(project_type)
 
     dataset_model = getattr(dataset_models, output_dataset_info["dataset_type"])
-
-    # Get project object
-    project = Project.objects.get(pk=project_id)
 
     # Get all the accepted tasks for the project
     if project.project_stage == REVIEW_STAGE:

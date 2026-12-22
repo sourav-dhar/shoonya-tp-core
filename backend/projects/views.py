@@ -33,7 +33,8 @@ from .utils import (
     convert_time_to_seconds,
     parse_json_for_ste,
 )
-from django.http import HttpResponse, JsonResponse
+from django.http import FileResponse, HttpResponse, JsonResponse
+from django.utils import timezone as django_timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
@@ -71,6 +72,7 @@ from .label_config_source import (
 )
 from .schema_views import SchemaRoutesMixin
 from .registry_helper import ProjectRegistry
+from . import custom_export
 from dataset import models as dataset_models
 
 from dataset.models import (
@@ -131,6 +133,7 @@ from users.utils import generate_random_string
 from notifications.views import createNotification
 from notifications.utils import get_userids_from_project_id
 import json
+import tempfile
 
 # Create your views here.
 
@@ -1476,6 +1479,100 @@ def claim_in_order(task_ids, wanted, claim):
         else:
             missed = True
     return missed and not claimed
+
+
+#: ``export_type`` of a custom project's download to its format. ``JSON`` is what the web app's button sends
+_ANSWER_FORMATS = {"JSONL": "JSONL", "JSON": "JSONL", "CSV": "CSV"}
+_ANSWER_CONTENT_TYPES = {
+    "JSONL": "application/x-ndjson",
+    "CSV": "text/csv; charset=utf-8",
+}
+_ANSWER_COUNT_HEADERS = {
+    "rows": "X-Export-Rows",
+    "without_final_answer": "X-Export-Without-Final-Answer",
+    "withdrawn": "X-Export-Withdrawn",
+    "without_record": "X-Export-Without-Record",
+}
+
+
+def _download_custom_answers(project, params):
+    """The download of a custom project: one normalised row per finished task (design spec B.10).
+
+    The file is written to disk first and then streamed, so memory does not grow with the project and a failure on
+    the way is an error, not a shortened file."""
+    export_type = _ANSWER_FORMATS.get(params.get("export_type", "JSONL"))
+    version = ProjectSchemaVersion.latest_for(project)
+    if export_type is None or version is None:
+        message = (
+            "The answers of a project with custom questions can be downloaded as JSONL or CSV."
+            if export_type is None
+            else "This project has no questions yet."
+        )
+        return Response({"message": message}, status=status.HTTP_400_BAD_REQUEST)
+    statuses = None
+    if "task_status" in params:
+        statuses = params["task_status"].split(",")
+
+    report = {}
+    body = tempfile.TemporaryFile()
+    try:
+        custom_export.write_file(
+            custom_export.iter_rows(
+                project, statuses=statuses, report=report, version=version
+            ),
+            body,
+            export_type,
+            version.parsed(),
+        )
+    except BaseException:
+        body.close()
+        raise
+    if not report["rows"]:
+        body.close()
+        message = "No finished task with a final answer to download. "
+        return Response(
+            dict(report, message=(message + custom_export.describe(report)).strip()),
+            status=status.HTTP_404_NOT_FOUND,
+        )
+
+    size = body.tell()
+    body.seek(0)
+    filename = "project-%d-answers-%s.%s" % (
+        project.pk,
+        django_timezone.now().strftime("%Y-%m-%d-%H-%M"),
+        export_type.lower(),
+    )
+    response = FileResponse(body, content_type=_ANSWER_CONTENT_TYPES[export_type])
+    response["Content-Length"] = size
+    response["Content-Disposition"] = 'attachment; filename="%s"' % filename
+    response["filename"] = filename
+    for key, header in _ANSWER_COUNT_HEADERS.items():
+        response[header] = report[key]
+    # a page on another origin reads none of these unless they are named
+    response["Access-Control-Expose-Headers"] = ", ".join(
+        ["Content-Disposition", *_ANSWER_COUNT_HEADERS.values()]
+    )
+    return response
+
+
+def _export_custom_answers(project):
+    """"Export" of a custom project: counted here, so the answer can say what will be left out, then written by the
+    worker."""
+    report = custom_export.tally(project)
+    left_out = custom_export.describe(report)
+    if not report["exported"]:
+        message = "No tasks to export! " + left_out
+    else:
+        export_project_in_place.delay(
+            annotation_fields=[],
+            project_id=project.pk,
+            project_type=project.project_type,
+            get_request_data={},
+        )
+        message = "Project Export Started. " + left_out
+    return Response(
+        dict(report, message=message.strip()), status=status.HTTP_200_OK
+    )
 
 
 class ProjectViewSet(SchemaRoutesMixin, ScopedViewSetMixin, viewsets.ModelViewSet):
@@ -4611,6 +4708,9 @@ class ProjectViewSet(SchemaRoutesMixin, ScopedViewSetMixin, viewsets.ModelViewSe
         try:
             project = Project.objects.get(pk=pk)
             project_type = dict(PROJECT_TYPE_CHOICES)[project.project_type]
+            if project_type == CUSTOM_PROJECT_TYPE:
+                # normalised answers and user ids, never the generic rows with their e-mail addresses
+                return _download_custom_answers(project, request.query_params)
 
             include_input_data_metadata_json = request.query_params.get(
                 "include_input_data_metadata_json", False
@@ -4742,14 +4842,7 @@ class ProjectViewSet(SchemaRoutesMixin, ScopedViewSetMixin, viewsets.ModelViewSe
             project = Project.objects.get(pk=pk)
             project_type = dict(PROJECT_TYPE_CHOICES)[project.project_type]
             if project_type == CUSTOM_PROJECT_TYPE:
-                # the generic export writes label-studio-converter columns into the dataset; the answers of a
-                # custom project have their own export (design spec B.10, a later card)
-                return Response(
-                    {
-                        "message": "The answers of a project with custom questions are not exported to the dataset yet."
-                    },
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
+                return _export_custom_answers(project)
 
             # Read registry to get output dataset model, and output fields
             registry_helper = ProjectRegistry.get_instance()
