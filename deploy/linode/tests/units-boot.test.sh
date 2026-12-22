@@ -52,6 +52,13 @@ SH
 chmod 755 $ROOT/backend/deploy/linode/backup-alert.sh
 : > $ROOT/backend/deploy/linode/backup_alert.py
 cp "$HERE/../../../docker-compose-linode.yml" $ROOT/backend/
+cp "$HERE/../Caddyfile" $ROOT/backend/deploy/linode/Caddyfile
+# a stand-in for docker: the running caddy container, as `install --enable` asks about it
+cat > /usr/local/bin/docker <<SH
+#!/bin/sh
+case "\$1" in ps) echo 0123456789ab ;; inspect) echo "/srv/frontend-releases $REL" ;; *) exit 1 ;; esac
+SH
+chmod 755 /usr/local/bin/docker
 printf 'APP_HOST=app.example.invalid\nAPI_HOST=api.example.invalid\n' > $ROOT/.env.prod; chmod 600 $ROOT/.env.prod
 ssh-keygen -q -t ed25519 -N "" -f /root/keys/trusted -C test </dev/null
 ssh-keygen -q -t ed25519 -N "" -f /root/keys/other -C test </dev/null

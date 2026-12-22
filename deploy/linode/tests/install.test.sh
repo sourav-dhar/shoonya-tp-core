@@ -50,6 +50,18 @@ new_case() {
   cp "$HERE/../../../docker-compose-linode.yml" "$SRC/"
   printf '# throwaway test key\n%s\n' "$KEY_LINE" > "$SRC/deploy/linode/frontend-release.allowed_signers"
   printf '#!/bin/sh\necho "$*" >> "%s/systemctl.log"\n' "$T" > "$T/systemctl"; chmod 755 "$T/systemctl"; : > "$T/systemctl.log"
+  cp "$HERE/../Caddyfile" "$ROOT/backend/deploy/linode/Caddyfile"
+  cat > "$T/docker" <<SH
+#!/bin/sh
+case "\$1" in
+  ps) case "\$*" in *com.docker.compose.project=shoonya*com.docker.compose.service=caddy*) cat "$T/caddy.id" ;; esac ;;
+  inspect) cat "$T/caddy.mounts" ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod 755 "$T/docker"
+  echo 0123456789ab > "$T/caddy.id"
+  printf '/etc/caddy/Caddyfile /x\n/srv/frontend-releases %s\n' "$ROOT/frontend-releases" > "$T/caddy.mounts"
   live_build "$ROOT/frontend"
 }
 env_file() { printf '%s\n' "DB_PASSWORD=not-a-secret" "$@" > "$ROOT/.env.prod"; chmod 600 "$ROOT/.env.prod"; }
@@ -63,7 +75,7 @@ live_build() {   # <dir> [maker options]
 # install [args]: run the script as root with the test paths; sets OUT and RC
 install_() {
   OUT=$(env -i PATH="$PATH" LANG=C FRONTEND_INSTALL_TEST_MODE=1 SHOONYA_ROOT="$ROOT" ETC_DIR="$T/etc/shoonya" \
-      LIB_DIR="$T/lib/shoonya" UNIT_DIR="$T/units" SYSTEMCTL="$T/systemctl" ${OS_RELEASE:+OS_RELEASE="$OS_RELEASE"} \
+      LIB_DIR="$T/lib/shoonya" UNIT_DIR="$T/units" SYSTEMCTL="$T/systemctl" DOCKER="$T/docker" ${OS_RELEASE:+OS_RELEASE="$OS_RELEASE"} \
       bash "$INSTALL_SCRIPT" "$@" 2>&1)
   RC=$?
 }
@@ -172,6 +184,11 @@ test_refuses_bad_host_value() {
   env_file "APP_HOST=other.example.invalid" "APP_HOST=$APP" "API_HOST=$API"
   install_ --source "$SRC"; assert_rc 0 "the last definition wins, as for compose"
   assert_eq "$(grep '^FRONTEND_APP_HOST=' "$T/etc/shoonya/frontend-puller.conf")" "FRONTEND_APP_HOST=$APP" "app host"
+}
+
+test_refuses_a_missing_env_file() {
+  rm "$ROOT/.env.prod"
+  install_ --source "$SRC"; assert_rc 3; assert_contains ".env.prod is missing"; nothing_was_created
 }
 
 test_refuses_an_incomplete_staging_directory() {
@@ -286,6 +303,47 @@ test_refuses_a_server_directory_the_puller_user_cannot_enter() {
   chmod 700 "$ROOT"
   install_ --source "$SRC"; assert_rc 3; assert_contains "cannot enter"
   assert_absent "$ROOT/frontend-releases"; assert_absent "$T/lib"; assert_eq "$(cat "$T/systemctl.log")" "" "systemctl calls"
+}
+
+test_refuses_to_guess_the_live_build_when_frontend_dir_is_set() {
+  mv "$ROOT/frontend" "$T/elsewhere"; live_build "$ROOT/frontend"
+  local line
+  for line in "FRONTEND_DIR=$T/elsewhere" "FRONTEND_DIR=\"$T/elsewhere\"" "export FRONTEND_DIR=$T/elsewhere"; do
+    env_file "APP_HOST=$APP" "API_HOST=$API" "$line"
+    install_ --source "$SRC"; assert_rc 3 "$line"; assert_contains "FRONTEND_DIR"; assert_contains "--live-build"; nothing_was_created
+  done
+  install_ --source "$SRC" --live-build "$T/elsewhere"; assert_rc 0 "with --live-build"
+  install_ --source "$SRC"; assert_rc 0 "an upgrade run migrates nothing and needs no --live-build"
+}
+
+test_an_empty_frontend_dir_is_the_default() {
+  env_file "APP_HOST=$APP" "API_HOST=$API" 'FRONTEND_DIR=' 'FRONTEND_DIR=""'
+  install_ --source "$SRC"; assert_rc 0; assert_eq "$(current)" "releases/$ZERO" "current"
+}
+
+test_enable_looks_at_the_running_web_server() {
+  : > "$T/caddy.id"
+  install_ --source "$SRC" --enable; assert_rc 3 "caddy is not running"; assert_contains "caddy"; nothing_was_created
+  echo 0123456789ab > "$T/caddy.id"; printf '/srv/frontend %s\n' "$ROOT/frontend" > "$T/caddy.mounts"
+  install_ --source "$SRC" --enable; assert_rc 3 "a container from before the switch"; assert_contains "recreate"; nothing_was_created
+  printf '/srv/frontend-releases /somewhere/else\n' > "$T/caddy.mounts"
+  install_ --source "$SRC" --enable; assert_rc 3 "another directory is mounted"; nothing_was_created
+  printf '/srv/frontend-releases %s\n' "$ROOT/frontend-releases" > "$T/caddy.mounts"
+  printf 'x {\n\troot * /srv/frontend\n}\n' > "$ROOT/backend/deploy/linode/Caddyfile"
+  install_ --source "$SRC" --enable; assert_rc 3 "the old Caddyfile"; assert_contains "Caddyfile"; nothing_was_created
+  install_ --source "$SRC"; assert_rc 0 "without --enable none of this matters"
+}
+
+test_dry_run_reports_what_the_install_would_refuse() {
+  rm "$ROOT/frontend/asset-manifest.json"
+  install_ --source "$SRC" --dry-run; assert_rc 5 "no manifest"; assert_contains "asset-manifest.json"; nothing_was_created
+  find "$ROOT/frontend" -delete; live_build "$ROOT/frontend"; ln -s /etc/shadow "$ROOT/frontend/static/js/link"
+  install_ --source "$SRC" --dry-run; assert_rc 5 "a link in the build"; nothing_was_created
+  rm "$ROOT/frontend/static/js/link"
+  mkdir "$ROOT/frontend-state"; : > "$ROOT/frontend-state/x"; chown -R fpuller "$ROOT/frontend-state"
+  install_ --source "$SRC" --dry-run; assert_rc 5 "state owned by someone else"; assert_contains "frontend-state"
+  find "$ROOT/frontend-state" -delete
+  install_ --source "$SRC" --dry-run; assert_rc 0 "all in order"; nothing_was_created
 }
 
 # ---- runner -----------------------------------------------------------------------------------------------
