@@ -17,6 +17,7 @@ from django.urls import get_resolver
 from django.urls.resolvers import URLPattern, URLResolver
 
 from dataset.models import DatasetInstance, SentenceText
+from hub.models import HubImportJob
 from shoonya_backend.scope import PLAIN_ID_REGEX, ScopedViewSetMixin
 from tasks.models import Prediction
 
@@ -138,6 +139,16 @@ class RouteSweepBase(TenantTestCase):
         self.ds_a = DatasetInstance.objects.create(
             instance_name="A data", organisation_id=self.org, dataset_type="SentenceText"
         )
+        self.job_a, self.job_b = (
+            HubImportJob.objects.create(
+                organization=dataset.organisation_id,
+                dataset_instance=dataset,
+                kind="preview",
+                repo_id="a/b",
+                preview_json={"columns": [], "rows": [{"text": marker}]},
+            )
+            for dataset, marker in ((self.ds_a, "org A text"), (self.ds_b, "org B secret"))
+        )
         self.item_a = SentenceText.objects.create(
             instance_id=self.ds_a, language="English", text="org A text"
         )
@@ -157,6 +168,7 @@ class RouteSweepBase(TenantTestCase):
             "DatasetItemsViewSet": {"*": self.item_b.pk, "delete_data_items": self.ds_b.pk},
             "UserViewSet": {"*": self.annotator_b.pk},
             "AnalyticsViewSet": {"*": self.manager_b.pk},
+            "HubImportJobViewSet": {"*": self.job_b.pk},
         }
 
     def in_org_ids(self):
@@ -166,6 +178,7 @@ class RouteSweepBase(TenantTestCase):
             "TaskViewSet": {"*": self.task_a.pk, "delete_project_tasks": self.project_a.pk},
             "AnnotationViewSet": {"*": self.annotation_a.pk},
             "PredictionViewSet": {"*": self.prediction_a.pk},
+            "HubImportJobViewSet": {"*": self.job_a.pk},
         }
 
     def assert_no_foreign_data(self, response, context):
@@ -276,6 +289,7 @@ class AuthenticatedRouteSweep(RouteSweepBase):
             SentenceText.objects.count(),
             list(self.ws_b.managers.values_list("pk", flat=True)),
             list(self.project_b.annotators.values_list("pk", flat=True)),
+            list(HubImportJob.objects.order_by("pk").values_list("pk", "state", "organization", "dataset_instance")),
         )
 
     def test_annotator_of_another_organisation(self):

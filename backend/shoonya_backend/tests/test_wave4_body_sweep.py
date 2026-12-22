@@ -25,6 +25,7 @@ from django.urls import get_resolver
 from django.urls.resolvers import URLPattern, URLResolver
 
 from dataset.models import DatasetInstance, SentenceText
+from hub.models import HubImportJob
 from notifications.models import Notification
 from organizations.models import Organization
 from projects.annotation_schema import presets
@@ -120,6 +121,7 @@ FOREIGN_QUERY = (
     f"&req_user={U_C}&task_name=projects.tasks.export_project_in_place&export_type=CSV"
     f"&annotation_status=['labeled']&review_status=['accepted']&supercheck_status=['validated']"
     f"&task_status=['annotated']&deduplicate_fields_list=text&project_type=MonolingualTranslation"
+    f"&dataset_instance_id={DS_C}"
 )
 
 
@@ -171,6 +173,15 @@ class IndependentBodyIdSweep(TenantTestCase):
         self.project_a.project_type = "MonolingualTranslation"
         self.project_a.save()
         self.prediction_a = Prediction.objects.create(task=self.task_a, result={})
+        # a hub job on each side; the one of organisation A is on its own DocumentRecord dataset
+        docs_a = DatasetInstance.objects.create(instance_name="A docs", organisation_id=self.org, dataset_type="DocumentRecord")
+        self.job_a = HubImportJob.objects.create(
+            organization=self.org, dataset_instance=docs_a, kind="preview", repo_id="a/b"
+        )
+        HubImportJob.objects.create(
+            organization=c, dataset_instance=self.ds_c, kind="import", repo_id="c/d", error_message="org C secret",
+            preview_json={"columns": [], "rows": [{"text": "org C secret"}]},
+        )
 
     # ---- state of org C and of links between org A and org C ----
     def snapshot(self):
@@ -229,6 +240,9 @@ class IndependentBodyIdSweep(TenantTestCase):
             Notification.objects.filter(reciever_user_id__organization=c).exclude(pk=N_C).count(),
             Project.objects.filter(organization_id=c, frozen_users__organization=self.org).count(),
             Project.objects.filter(organization_id=c, review_supercheckers__organization=self.org).count(),
+            list(HubImportJob.objects.filter(dataset_instance__organisation_id=c).order_by("pk").values_list(
+                "pk", "state", "organization", "created_by", "kind", "repo_id")),
+            HubImportJob.objects.filter(organization=c).count(),
         )
 
     def own_path_id(self, actor, cls_name, action):
@@ -243,7 +257,7 @@ class IndependentBodyIdSweep(TenantTestCase):
             "WorkspaceViewSet": self.ws_a.pk, "WorkspaceCustomViewSet": self.ws_a.pk,
             "WorkspaceusersViewSet": self.ws_a.pk, "DatasetInstanceViewSet": self.ds_a.pk,
             "DatasetItemsViewSet": self.item_a.pk, "UserViewSet": actor.pk, "AnalyticsViewSet": actor.pk,
-            "InviteViewSet": "QQQQ", "AuthViewSet": 1,
+            "InviteViewSet": "QQQQ", "AuthViewSet": 1, "HubImportJobViewSet": self.job_a.pk,
         }.get(cls_name, self.project_a.pk)
 
     def build(self, route, actor, cls_name, action):
@@ -287,8 +301,13 @@ class IndependentBodyIdSweep(TenantTestCase):
                 id = "fake"
             return R()
 
+        def fake_send_task(app_self, name, args=None, kwargs=None, *a, **kw):
+            queued.append((name, repr(args), repr(kwargs)))
+
         base = self.snapshot()
-        with mock.patch("celery.app.task.Task.apply_async", fake_apply_async):
+        with mock.patch("celery.app.task.Task.apply_async", fake_apply_async), mock.patch(
+            "celery.app.base.Celery.send_task", fake_send_task
+        ):
             for label, actor in actors:
                 client = self.client_for(actor)
                 for route, cls_name, method, action in self.calls():
