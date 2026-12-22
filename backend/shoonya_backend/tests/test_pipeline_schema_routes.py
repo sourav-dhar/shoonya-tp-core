@@ -32,6 +32,7 @@ from projects.annotation_schema.spec import canonical_dict, parse_schema, schema
 from projects.annotation_schema.task_data import task_data_for
 from projects.label_config_source import publish_schema_version, served_label_config
 from projects.models import Project, ProjectSchemaVersion
+from shoonya_backend import throttling
 from tasks.models import Annotation, Task
 from users.models import User
 
@@ -386,9 +387,10 @@ class ColumnRouteTests(SchemaRoutesCase):
         response = self.columns(ds=ds)
         self.assertEqual(response.status_code, 200, response.content)
         by_key = {column["key"]: column for column in response.json()}
+        # in key order (a JSON column does not keep the order the keys were written in)
         self.assertEqual(
             [column["key"] for column in response.json()],
-            ["text", "score", "flag", "maybe", "extra"],
+            ["extra", "flag", "maybe", "score", "text"],
         )
         self.assertEqual(by_key["text"]["kinds"], ["str"])
         self.assertEqual(by_key["text"]["present_in"], 5)
@@ -677,18 +679,21 @@ class PublishRouteTests(SchemaRoutesCase):
 
     def test_mass_assignment_is_ignored(self):
         second = with_question_title(keep_drop(), "A new title?")
-        response = self.publish(
+        response = self.post_json(
             self.owner,
-            self.project,
-            second,
-            version=99,
-            created_by=self.annotator.pk,
-            label_config=HYPERTEXT,
-            project=self.project_b.pk,
-            project_id=self.project_b.pk,
-            schema_sha256="0" * 64,
-            preset_id="toxicity",
-            changes_json=[{"kind": "x"}],
+            self.url,
+            {
+                "schema": second,
+                "expected_version": 1,
+                "version": 99,
+                "created_by": self.annotator.pk,
+                "label_config": HYPERTEXT,
+                "project": self.project_b.pk,
+                "project_id": self.project_b.pk,
+                "schema_sha256": "0" * 64,
+                "preset_id": "toxicity",
+                "changes_json": [{"kind": "x"}],
+            },
         )
         self.assertEqual(response.status_code, 201, response.content)
         self.assertEqual(response.json(), {"version": 2})
@@ -897,6 +902,7 @@ class BodyLimitTests(SchemaRoutesCase):
 
     def check(self, raw, codes, url=None, user=None, content_type="application/json"):
         for target in [url] if url else self.urls:
+            throttling.store.clear()  # the publish throttle allows ten calls a minute; limits are the point here
             response = self.post_raw(user or self.owner, target, raw, content_type)
             self.assertIn(
                 response.status_code, codes, (target, raw[:60], response.content[:200])
@@ -946,6 +952,17 @@ class BodyLimitTests(SchemaRoutesCase):
         client = APIClient(enforce_csrf_checks=True)
         client.raise_request_exception = False
         client.force_login(self.owner)
+        token = "a" * 64
+        client.cookies[
+            "csrftoken"
+        ] = token  # without the cookie Django refuses before it reads the body
+        response = client.post(
+            PREVIEW_URL,
+            {"schema": keep_drop()},
+            format="json",
+            HTTP_X_CSRFTOKEN=token,
+        )
+        self.assertEqual(response.status_code, 200, response.content[:200])
         for raw, code in ((nested(5000), 400), (b"x" * (MAX_BODY_BYTES + 1), 413)):
             for url in self.urls:
                 response = client.generic(
@@ -1101,8 +1118,6 @@ class ThrottleTests(SchemaRoutesCase):
             self.assertEqual(client.get(url).status_code, 200)
 
     def test_the_rates_come_from_the_environment_with_these_defaults(self):
-        from shoonya_backend import throttling
-
         self.assertEqual(throttling.SchemaPreviewThrottle.rate, "30/min")
         self.assertEqual(throttling.SchemaPublishThrottle.rate, "10/min")
 
@@ -1114,11 +1129,12 @@ class RouteTableTests(SimpleTestCase):
         found = {}
         for route, pattern in all_routes():
             if "schema" in route or "columns" in route:
-                if "(?P<format>" in route:
+                if "(?P<format>" in route or not hasattr(pattern.callback, "actions"):
                     continue
                 found[route] = (
                     view_class(pattern.callback).__name__,
-                    sorted(pattern.callback.actions),
+                    # "head" is added to the mapping by DRF once a GET route has been called
+                    sorted(set(pattern.callback.actions) - {"head"}),
                 )
         self.assertEqual(
             sorted(found.items()),

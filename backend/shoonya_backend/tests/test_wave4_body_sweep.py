@@ -27,6 +27,7 @@ from django.urls.resolvers import URLPattern, URLResolver
 from dataset.models import DatasetInstance, SentenceText
 from notifications.models import Notification
 from organizations.models import Organization
+from projects.annotation_schema import presets
 from projects.models import Project
 from tasks.models import Annotation, Prediction, Task
 from users.models import User
@@ -80,6 +81,8 @@ def foreign_body(actor_id):
         "required_annotators_per_task": 1, "instance_name": "n", "dataset_type": "SentenceText",
         "workspace_name": "w", "find_words": "a", "replace_words": "b", "enable_mail": False,
         "lead_time": 1, "periodical_type": "weekly", "participation_types": [1, 2, 3],
+        # the schema routes (P1-4b): a valid draft, so the preview gets as far as looking at the dataset and record ids
+        "schema": presets.preset_json("web_text_keep_drop"), "record_id": I_C, "expected_version": 1,
     }
 
 

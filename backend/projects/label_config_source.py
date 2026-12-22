@@ -13,12 +13,26 @@ no version yet shows a placeholder.
 
 from django.db import transaction
 
+from .annotation_schema.changes import changes_between
 from .annotation_schema.generator import generate_label_config
-from .annotation_schema.spec import Schema, parse_schema
+from .annotation_schema.spec import Schema, canonical_dict, parse_schema
+from .annotation_schema.task_data import task_data_for
 from .label_config_policy import is_acceptable
 
 #: the one project type whose form is generated from a schema
 CUSTOM_PROJECT_TYPE = "CustomAnnotation"
+
+#: how many tasks are rewritten at a time when a new version changes what a task holds
+REBUILD_BATCH = 500
+
+
+class PublishConflict(Exception):
+    """A new version cannot be published as things are now (the schema itself may be fine)."""
+
+    def __init__(self, message, current_version):
+        super().__init__(message)
+        self.message = message
+        self.current_version = current_version
 
 
 def is_custom_project_type(project_type):
@@ -90,8 +104,8 @@ def publish_schema_version(project, schema, user, preset_id=""):
     version 1 of a custom project, together with the project's copy of the form, in one transaction.
 
     Raises ``SchemaError`` for a schema the validator refuses. Nothing is stored unless every step passes. Only the
-    first version is published here: evolving a schema is a later card (P1-4b, P1-5) with its own rules, so a project
-    that already has a version is refused (``ValueError``)."""
+    first version is published here (``publish_next_schema_version`` publishes later ones), so a project that already
+    has a version is refused (``ValueError``)."""
     from .models import Project, ProjectSchemaVersion
 
     if not is_custom_project_type(project.project_type):
@@ -102,18 +116,120 @@ def publish_schema_version(project, schema, user, preset_id=""):
     locked = Project.objects.select_for_update().get(pk=project.pk)
     if ProjectSchemaVersion.objects.filter(project=locked).exists():
         raise ValueError("This project already has a schema version.")
+    version = _store_version(locked, 1, parsed, xml, user, preset_id=preset_id)
+    project.label_config = xml
+    return version
+
+
+def _store_version(locked, number, parsed, xml, user, preset_id="", changes_json=None):
+    """Store one version and the project's copy of its form (the caller holds the project row's lock)."""
+    from .models import ProjectSchemaVersion
+
     version = ProjectSchemaVersion.from_schema(
         locked,
-        1,
+        number,
         parsed,
         xml,
         created_by=user,
         preset_id=preset_id or "",
+        changes_json=changes_json,
     )
     # save() checks the schema, its canonical form and its hash; bulk_create would skip all three
     version.save()
     locked.label_config = xml
     locked.save(update_fields=["label_config"])
+    return version
+
+
+def _task_shape(schema_json):
+    """What of a stored schema decides the data of a task."""
+    return {
+        field["name"]: (field["source"], field["max_display_chars"])
+        for field in schema_json["fields"]
+    }
+
+
+def _rebuild_task_data(project, schema):
+    """Write the data of every task of ``project`` again from its record (a new version changed the fields). A record
+    that cannot be read keeps the task as it was, as at task creation."""
+    from dataset.models import DocumentRecord
+    from tasks.models import Task
+
+    pairs = list(
+        Task.objects.filter(project_id=project)
+        .order_by("pk")
+        .values_list("pk", "input_data_id")
+    )
+    for start in range(0, len(pairs), REBUILD_BATCH):
+        chunk = pairs[start : start + REBUILD_BATCH]
+        records = {
+            record["id"]: record
+            for record in DocumentRecord.objects.filter(
+                pk__in=[record_id for _, record_id in chunk]
+            ).values("id", "language", "fields_json")
+        }
+        changed = []
+        for task_id, record_id in chunk:
+            record = records.get(record_id)
+            if record is None:
+                continue
+            try:
+                data = task_data_for(
+                    schema, record["fields_json"], record["language"], record_id
+                )
+            except (TypeError, ValueError):
+                continue
+            changed.append(Task(pk=task_id, data=data))
+        Task.objects.bulk_update(changed, ["data"])
+
+
+@transaction.atomic
+def publish_next_schema_version(project, schema, user, expected_version):
+    """Publish ``schema`` as the version after ``expected_version`` of a custom project (design spec B.5).
+
+    Raises ``SchemaError`` for a schema the validator refuses (the server's own marks are refused too) and
+    ``PublishConflict`` when ``expected_version`` is not the active version, or when the project has an annotation
+    (which changes are allowed after that is card P1-5's job). Before the first annotation every change is allowed,
+    and the data of the existing tasks is written again when the fields changed."""
+    from tasks.models import Annotation, Task
+
+    from .models import Project, ProjectSchemaVersion
+
+    if not is_custom_project_type(project.project_type):
+        raise ValueError("Only a custom project has a schema.")
+    parsed = parse_schema(schema)
+    xml = generate_label_config(parsed)
+    # One publish (or task creation) at a time for this project.
+    locked = Project.objects.select_for_update().get(pk=project.pk)
+    previous = ProjectSchemaVersion.latest_for(locked)
+    current = 0 if previous is None else previous.version
+    if expected_version != current:
+        raise PublishConflict(
+            "The questions were changed in the meantime. Load them again, then publish.",
+            current,
+        )
+    # Lock the tasks before looking for annotations: a request that changes a task (assigning it does) now waits
+    # until this version is stored. An insert into the annotation table alone is not held back.
+    list(
+        Task.objects.select_for_update()
+        .filter(project_id=locked)
+        .values_list("pk", flat=True)
+    )
+    if Annotation.objects.filter(task__project_id=locked).exists():
+        raise PublishConflict(
+            "This project already has annotations (a task someone has taken counts). "
+            "Changing the questions after that is not supported yet.",
+            current,
+        )
+    proposed = canonical_dict(parsed)
+    changes = None
+    if previous is not None:
+        changes = changes_between(previous.schema_json, proposed)
+    version = _store_version(
+        locked, current + 1, parsed, xml, user, changes_json=changes
+    )
+    if previous is None or _task_shape(previous.schema_json) != _task_shape(proposed):
+        _rebuild_task_data(locked, parsed)
     project.label_config = xml
     return version
 

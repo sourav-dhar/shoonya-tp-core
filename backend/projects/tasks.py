@@ -8,6 +8,7 @@ from urllib.parse import parse_qsl
 from celery import shared_task
 from celery.utils.log import get_task_logger
 from dataset import models as dataset_models
+from django.db import transaction
 from django.forms.models import model_to_dict
 from filters import filter
 from filters.lookups import LookupRefused, parse_filter_string
@@ -147,6 +148,14 @@ def create_automatic_annotations(tasks, automatic_annotation_creation_mode):
 
 
 def create_custom_tasks(items, project):
+    """Tasks of a custom project for ``items``, made while the project's row is locked: a new schema version
+    published at the same time either waits and rewrites these tasks too, or is the one they are made from."""
+    with transaction.atomic():
+        Project.objects.select_for_update().get(pk=project.pk)
+        return _build_custom_tasks(items, project)
+
+
+def _build_custom_tasks(items, project):
     """Tasks of a custom project (design spec B.6): ``{record_id, language, f_<name>}`` for the fields of the
     project's active schema and nothing else, so no unused column, provenance or fingerprint of the record reaches
     an annotator's browser. ``items`` are what ``filter_data_items`` returns (``id``, ``language``,

@@ -62,6 +62,7 @@ from tasks.models import Task
 from tasks.serializers import TaskSerializer
 from .models import *
 from .label_config_source import CUSTOM_PROJECT_TYPE, publish_schema_version
+from .schema_views import SchemaRoutesMixin
 from .registry_helper import ProjectRegistry
 from dataset import models as dataset_models
 
@@ -1314,7 +1315,7 @@ def custom_sampling_problem(data, dataset_ids):
     return None
 
 
-class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
+class ProjectViewSet(SchemaRoutesMixin, ScopedViewSetMixin, viewsets.ModelViewSet):
     """
     Project ViewSet
     """
