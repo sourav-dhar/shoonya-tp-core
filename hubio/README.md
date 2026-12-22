@@ -1,8 +1,8 @@
 # hub-io
 
 The only part of the platform that talks to Hugging Face: a small Celery worker (queue `hubio`, one job at a time) in
-its own image, with no database credentials. Not yet part of any compose file, and no token exists yet (card P4-0b
-adds the service and the Django side).
+its own image, with no database credentials. The service is off by default on the server (profile `hub`; switching it
+on, limits and tokens: `docs/DEPLOY_LINODE.md`, "hub-io"). No token exists yet, and `ping` is its only task.
 
 | File | What it holds |
 |---|---|
@@ -23,6 +23,12 @@ process runs as uid 10001 and needs a writable `HUB_JOBS_DIR` and `/tmp`.
 - A job gets `SoftTimeLimitExceeded` after 2 hours and is killed 10 minutes later: report `job_failed` on the former.
   `hub_errors()` lets it through.
 
+## The contract
+
+`../hub-contract.json` holds the messages in both directions. The Django image is built from `./backend`, so
+`backend/hub/hub-contract.json` is a copy: after a change, `cp hub-contract.json backend/hub/` (a test compares them).
+The Django side validates with JSON Schema draft 7: a test there refuses newer keywords.
+
 ## Tests
 
 From the repository root; they run without a network (CI does the same):
@@ -31,6 +37,8 @@ From the repository root; they run without a network (CI does the same):
 docker build -f hubio/Dockerfile --target test -t shoonya-hubio-test .
 docker run --rm --network none --read-only --tmpfs /tmp:size=64m shoonya-hubio-test
 ```
+
+Or through the test stack: `docker compose -f docker-compose-test.yml run --rm hubio python -m pytest -q`.
 
 Dependencies are locked with hashes; the commands are at the top of `requirements.in`.
 

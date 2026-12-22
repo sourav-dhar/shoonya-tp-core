@@ -3,7 +3,8 @@ name: deploy-scripts
 # The server-side scripts under deploy/linode/: shellcheck, the frontend puller's, its alert helper's and its install
 # script's tests in Ubuntu 24.04 (the server's OS), the mutation proof of the three, the systemd units (statically, and
 # end to end under a systemd booted in a privileged throwaway container without network), the real Caddyfile and caddy
-# service serving a swapped release, and the allowed-signers file check. No secret is used.
+# service serving a swapped release, the hubio service as compose reads it, and the allowed-signers file check. No
+# secret is used.
 # No `paths:` filter on purpose: this is meant to become a required status check (3.0-9), and a required check that
 # does not run on a pull request is never reported and blocks it forever. The job takes a few minutes.
 on:
@@ -54,6 +55,9 @@ jobs:
 
       - name: compose.sh refuses up and create while the frontend releases are not there
         run: deploy/linode/tests/compose-guard.test.sh
+
+      - name: hubio service is off by default, hardened and isolated, as compose reads it
+        run: deploy/linode/tests/hubio-service.test.sh
 
       - name: Caddy serves the current frontend release (real Caddyfile and compose service)
         run: deploy/linode/tests/caddy-swap.test.sh
