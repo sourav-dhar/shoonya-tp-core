@@ -13,11 +13,15 @@ import csv
 import io
 import json
 import os
+from types import SimpleNamespace
 from unittest import mock
 
 from django.utils import timezone
+from django_celery_results.models import TaskResult
 
 from dataset.models import DatasetInstance, DocumentRecord, TranslationPair
+from functions.tasks import schedule_mail_to_download_all_projects
+from hub import ingest
 from projects import custom_export
 from projects.annotation_schema import presets
 from projects.models import (
@@ -28,10 +32,11 @@ from projects.models import (
 )
 from projects.registry_helper import ProjectRegistry
 from projects.tasks import export_project_in_place
+from projects.views import get_project_export_status
 from tasks.models import Annotation, Task
 
 from .helpers import TenantTestCase
-from .test_pipeline_custom_project import CustomProjectCase
+from .test_pipeline_custom_project import CUSTOM, CustomProjectCase
 
 FILE_NAME = "a.person@somewhere.test-upload.csv"
 AWKWARD = "ক্ষ র‍্যাব বাংলা 🙂 👨‍👩‍👧 \U00011107\U00011127 Kókborok"
@@ -275,7 +280,6 @@ class FormatTests(ExportCase):
             )
             self.assertIn(response["filename"], disposition)
             body = self.body_of(response)
-            self.assertEqual(int(response["Content-Length"]), len(body))
             self.assertTrue(body.endswith(b"\n"))
             self.assertEqual(len(body.split(b"\n")), 2, "one line and the end of it")
 
@@ -287,7 +291,51 @@ class FormatTests(ExportCase):
         body = self.body_of(response)
         self.assertTrue(body.startswith(b"\xef\xbb\xbfrecord_id,"), body[:40])
         self.assertEqual(body.count(b"\xef\xbb\xbf"), 1)
-        self.assertEqual(int(response["Content-Length"]), len(body))
+
+    def test_the_rows_are_read_while_the_file_is_sent(self):
+        """The live server's /tmp is memory (512 MB, shared): the file is not put there first."""
+        for task in self.tasks:
+            self.annotated(task)
+        for query in ("", "?export_type=CSV"):
+            with mock.patch.object(
+                custom_export,
+                "normalise_result",
+                wraps=custom_export.normalise_result,
+            ) as read, mock.patch.object(
+                custom_export, "BATCH", 1
+            ), mock.patch.object(
+                custom_export, "PIECE", 1, create=True
+            ), mock.patch(
+                "tempfile.TemporaryFile", side_effect=AssertionError("no file")
+            ):
+                response = self.download(query=query)
+                self.assertEqual(response.status_code, 200)
+                self.assertTrue(response.streaming)
+                self.assertFalse(response.has_header("Content-Length"))
+                self.assertEqual(response["X-Export-Rows"], "3")
+                self.assertEqual(read.call_count, 0, "nothing is read yet")
+                pieces = iter(response.streaming_content)
+                next(pieces)
+                self.assertLess(read.call_count, 3)
+                self.assertTrue(b"".join(pieces))
+                self.assertEqual(read.call_count, 3)
+
+    def test_a_failure_on_the_way_is_not_a_complete_file(self):
+        for task in self.tasks:
+            self.annotated(task)
+        real = custom_export.normalise_result
+
+        def fail_on_the_last(*args):
+            if fail_on_the_last.calls == 2:
+                raise RuntimeError("lost the database")
+            fail_on_the_last.calls += 1
+            return real(*args)
+
+        fail_on_the_last.calls = 0
+        with mock.patch.object(custom_export, "normalise_result", fail_on_the_last):
+            response = self.download()
+            with self.assertRaises(RuntimeError):
+                b"".join(response.streaming_content)
 
     def test_the_request_the_web_app_sends_today(self):
         self.annotated(self.tasks[0])
@@ -379,18 +427,8 @@ class RowTests(ExportCase):
     def test_the_source_of_each_kind_of_record_keeps_its_known_keys_only(self):
         task = self.tasks[0]
         self.annotated(task)
-        hf = {
-            "kind": "hf",
-            "repo_id": "a/b",
-            "revision": "abc",
-            "config": "ben",
-            "split": "train",
-            "row_index": 7,
-            "license": "odc-by",
-            "cleaned": {"text": ["nul"]},
-        }
         copy = {"kind": "copy", "from_instance": 3, "from_item": 9}
-        for source in (hf, copy, {"kind": "demo", "preset": "toxicity"}):
+        for source in (copy, {"kind": "demo", "preset": "toxicity"}):
             DocumentRecord.objects.filter(pk=task.input_data_id).update(
                 source_json=dict(source, someone="who@where.test")
             )
@@ -399,6 +437,58 @@ class RowTests(ExportCase):
             source_json=["not", "an object"]
         )
         self.assertEqual(self.rows()[0]["source"], {})
+
+    def test_the_source_of_an_imported_record(self):
+        """As the import writes it (``hub.ingest``): the commit it read is ``revision`` outside."""
+        task = self.tasks[0]
+        self.annotated(task)
+        job = SimpleNamespace(
+            pk=41,
+            repo_id="a/b",
+            revision_sha="0123abc",
+            config="ben",
+            split="train",
+            source_license="odc-by",
+            mapping_json={"columns": {"body": "text"}, "language": "Bengali"},
+        )
+        imported, _, _ = ingest._record(
+            job, self.ds, {"row_index": 7, "cells": {"body": "a\x00b"}}
+        )
+        self.assertEqual(imported.source_json["revision_sha"], "0123abc")
+        DocumentRecord.objects.filter(pk=task.input_data_id).update(
+            source_json=imported.source_json
+        )
+        self.assertEqual(
+            self.rows()[0]["source"],
+            {
+                "kind": "hf",
+                "repo_id": "a/b",
+                "revision": "0123abc",
+                "config": "ben",
+                "split": "train",
+                "row_index": 7,
+                "license": "odc-by",
+                "cleaned": {"text": ["nul"]},
+            },
+        )
+
+    def test_cleaned_names_only_the_columns_the_form_reads(self):
+        """``cleaned`` is keyed by the columns of the uploaded file, those the form does not use included."""
+        task = self.tasks[0]
+        self.annotated(task)
+        records = DocumentRecord.objects.filter(pk=task.input_data_id)
+        records.update(
+            source_json={
+                "kind": "upload",
+                "cleaned": {"text": ["nul"], "phone_of_a_person": ["truncated"]},
+            }
+        )
+        self.assertEqual(
+            self.rows()[0]["source"], {"kind": "upload", "cleaned": {"text": ["nul"]}}
+        )
+        for cleaned in ({"phone_of_a_person": ["nul"]}, ["phone_of_a_person"], "x"):
+            records.update(source_json={"kind": "upload", "cleaned": cleaned})
+            self.assertEqual(self.rows()[0]["source"], {"kind": "upload"}, cleaned)
 
     def test_span_offsets_index_the_shown_text_of_the_task(self):
         project = self.made(
@@ -696,7 +786,6 @@ class ExportInPlaceTests(ExportCase):
         response = self.export()
         self.assertEqual(response.status_code, 200, response.content[:300])
         self.assertEqual(response.json()["exported"], 1)
-        self.assertEqual(self.export_delay.call_args[1]["project_id"], self.project.pk)
         stored = self.stored(done)
         self.assertEqual(stored["p999999"], {"kept": True})
         entry = stored[self.key()]
@@ -716,6 +805,28 @@ class ExportInPlaceTests(ExportCase):
         open_.refresh_from_db()
         self.assertEqual(open_.task_status, "incomplete")
         self.assertIsNone(self.stored(open_))
+
+    def test_a_failed_export_shows_as_failed(self):
+        """The project's status is looked up by the text of the queued arguments: the id has to be text."""
+        self.annotated(self.tasks[0])
+        self.assertEqual(self.export(run=False).status_code, 200)
+        queued = self.export_delay.call_args[1]
+        self.assertEqual(
+            queued,
+            {
+                "annotation_fields": [],
+                "project_id": str(self.project.pk),
+                "project_type": CUSTOM,
+                "get_request_data": {},
+            },
+        )
+        TaskResult.objects.create(
+            task_id="export-that-failed",
+            task_name="projects.tasks.export_project_in_place",
+            task_kwargs=repr(queued),
+            status="FAILURE",
+        )
+        self.assertEqual(get_project_export_status(self.project.pk)[0], "FAILURE")
 
     def test_a_second_export_changes_nothing(self):
         for task in self.tasks:
@@ -814,6 +925,36 @@ class ExportInPlaceTests(ExportCase):
         self.assertIn("answers_json", body)
         self.assertIn("visible in the dataset", body)
         self.assertIn(self.key(), body)
+
+
+class DownloadAllProjectsTests(ExportCase):
+    """``functions.tasks`` downloads every project of a workspace through the same view, in the worker."""
+
+    def test_custom_and_refused_downloads_are_handled(self):
+        self.annotated(self.tasks[0])
+        # no finished task: that download answers 404
+        self.made(
+            self.create(self.manager, self.body(title="nothing finished"))
+        )
+        files = {}
+
+        def upload(directory):
+            for name in os.listdir(directory):
+                with open(os.path.join(directory, name), "rb") as one:
+                    files[name] = one.read()
+            return "https://example.test/all.zip"
+
+        with mock.patch(
+            "functions.tasks.upload_all_projects_to_blob_and_get_url", upload
+        ), mock.patch("functions.tasks.Lock"):
+            schedule_mail_to_download_all_projects.run(
+                True, False, self.ws_a.pk, None, self.owner.pk
+            )
+        name = "%d - %s.csv" % (self.project.pk, self.project.title)
+        self.assertEqual(sorted(files), [name])
+        self.assertTrue(files[name].startswith(b"\xef\xbb\xbfrecord_id,"))
+        self.assertIn(b"keep", files[name])
+        self.assertNotIn(b"@", files[name])
 
 
 class FixedTypeUnchangedTests(TenantTestCase):
