@@ -69,11 +69,15 @@ def flag_key(job):
 class HubCase(TenantTestCase):
     def setUp(self):
         super().setUp()
-        self.admin_b = self.make_user("admin@b.test", self.admin_a.role, org=self.other_org)
+        self.admin_b = self.make_user(
+            "admin@b.test", self.admin_a.role, org=self.other_org
+        )
         self.ds = self.make_dataset("Docs A", self.org)
         # a manager who may read the dataset still may not import into it
         self.ds.users.add(self.manager)
-        self.ds_text = self.make_dataset("Sentences A", self.org, dataset_type="SentenceText")
+        self.ds_text = self.make_dataset(
+            "Sentences A", self.org, dataset_type="SentenceText"
+        )
         self.ds_b = self.make_dataset("B data", self.other_org)
 
         sender = mock.patch.object(celery_app, "send_task")
@@ -89,7 +93,10 @@ class HubCase(TenantTestCase):
 
     def make_dataset(self, name, organization, dataset_type="DocumentRecord", **extra):
         return DatasetInstance.objects.create(
-            instance_name=name, organisation_id=organization, dataset_type=dataset_type, **extra
+            instance_name=name,
+            organisation_id=organization,
+            dataset_type=dataset_type,
+            **extra
         )
 
     def make_job(self, kind="import", state="queued", ds=None, age_hours=0, **extra):
@@ -171,7 +178,11 @@ class HubCase(TenantTestCase):
 
 class RoleTests(HubCase):
     def test_owner_admin_and_superuser_may_create_an_import_job(self):
-        for label, actor in (("owner", self.owner), ("admin", self.admin_a), ("superuser", self.superuser)):
+        for label, actor in (
+            ("owner", self.owner),
+            ("admin", self.admin_a),
+            ("superuser", self.superuser),
+        ):
             with self.subTest(label):
                 HubImportJob.objects.all().delete()
                 response = self.post(actor, self.inspect_body())
@@ -190,7 +201,11 @@ class RoleTests(HubCase):
     def test_a_manager_is_refused_before_the_dataset_is_looked_at(self):
         # 403 for every id, so a manager learns nothing about which datasets exist
         for dataset_id in (self.ds.pk, self.ds_b.pk, 999999):
-            self.assert_refused(self.inspect_body(dataset_instance_id=dataset_id), status=403, user=self.manager)
+            self.assert_refused(
+                self.inspect_body(dataset_instance_id=dataset_id),
+                status=403,
+                user=self.manager,
+            )
 
     def test_not_logged_in(self):
         job = self.make_job()
@@ -232,32 +247,65 @@ class RoleTests(HubCase):
                     self.assertNotIn(REPO, response.content.decode())
                 job.refresh_from_db()
                 self.assertEqual(job.state, "queued")
-        for label, actor in (("owner", self.owner), ("admin", self.admin_a), ("superuser", self.superuser)):
+        for label, actor in (
+            ("owner", self.owner),
+            ("admin", self.admin_a),
+            ("superuser", self.superuser),
+        ):
             job = self.make_job(kind="preview")
             with self.subTest(label):
-                self.assertEqual(self.get(actor, URL + "?dataset_instance_id=%d" % self.ds.pk).status_code, 200)
+                self.assertEqual(
+                    self.get(
+                        actor, URL + "?dataset_instance_id=%d" % self.ds.pk
+                    ).status_code,
+                    200,
+                )
                 self.assertEqual(self.get(actor, detail_url(job)).status_code, 200)
-                self.assertEqual(self.post(actor, {}, url=cancel_url(job)).status_code, 200)
+                self.assertEqual(
+                    self.post(actor, {}, url=cancel_url(job)).status_code, 200
+                )
 
     def test_a_job_whose_dataset_moved_to_another_organisation_is_seen_by_neither(self):
         job = self.make_job()
-        DatasetInstance.objects.filter(pk=self.ds.pk).update(organisation_id=self.other_org)
+        DatasetInstance.objects.filter(pk=self.ds.pk).update(
+            organisation_id=self.other_org
+        )
         self.assertEqual(self.get(self.owner, detail_url(job)).status_code, 404)
         self.assertEqual(self.get(self.other_owner, detail_url(job)).status_code, 404)
         self.assertEqual(self.get(self.superuser, detail_url(job)).status_code, 200)
 
-    def test_the_superuser_may_import_for_another_organisation_and_it_counts_there(self):
-        response = self.post(self.superuser, self.inspect_body(dataset_instance_id=self.ds_b.pk))
+    def test_the_superuser_may_import_for_another_organisation_and_it_counts_there(
+        self,
+    ):
+        response = self.post(
+            self.superuser, self.inspect_body(dataset_instance_id=self.ds_b.pk)
+        )
         self.assertEqual(response.status_code, 201, response.content)
-        self.assertEqual(HubImportJob.objects.get(pk=response.data["id"]).organization, self.other_org)
+        self.assertEqual(
+            HubImportJob.objects.get(pk=response.data["id"]).organization,
+            self.other_org,
+        )
 
     def test_a_dataset_of_another_type_or_none(self):
         self.assert_refused(self.inspect_body(dataset_instance_id=self.ds_text.pk))
         self.assert_refused(self.inspect_body(dataset_instance_id=999999), status=404)
-        self.assert_refused(self.inspect_body(dataset_instance_id=self.ds_b.pk), status=404)
-        for bad in (True, 1.5, "%d " % self.ds.pk, "abc", -1, [self.ds.pk], {"id": self.ds.pk}, None):
+        self.assert_refused(
+            self.inspect_body(dataset_instance_id=self.ds_b.pk), status=404
+        )
+        for bad in (
+            True,
+            1.5,
+            "%d " % self.ds.pk,
+            "abc",
+            -1,
+            [self.ds.pk],
+            {"id": self.ds.pk},
+            None,
+        ):
             with self.subTest(bad=bad):
-                self.assert_refused(self.inspect_body(dataset_instance_id=bad), status=404)
+                self.assert_refused(
+                    self.inspect_body(dataset_instance_id=bad), status=404
+                )
 
     def test_no_other_methods(self):
         job = self.make_job()
@@ -272,7 +320,10 @@ class ValidationTests(HubCase):
     def test_repo_ids(self):
         for good in ("a/b", REPO, "A.b_c-d/e.f_g-h", "a" * 96 + "/" + "b" * 96):
             with self.subTest(good=good):
-                self.assertEqual(self.post(self.owner, self.inspect_body(repo_id=good)).status_code, 201)
+                self.assertEqual(
+                    self.post(self.owner, self.inspect_body(repo_id=good)).status_code,
+                    201,
+                )
         self.send.reset_mock()
         for bad in (
             "../x",
@@ -300,7 +351,18 @@ class ValidationTests(HubCase):
                 self.assertEqual(response.status_code, 201, response.content)
                 self.assertEqual(response.data["revision"], good)
         self.send.reset_mock()
-        for bad in ("a/../b", "a..b", "..", "-x", "a b", "main?x=1", "x" * 101, "", None, 3):
+        for bad in (
+            "a/../b",
+            "a..b",
+            "..",
+            "-x",
+            "a b",
+            "main?x=1",
+            "x" * 101,
+            "",
+            None,
+            3,
+        ):
             with self.subTest(bad=bad):
                 self.assert_refused(self.inspect_body(revision=bad))
 
@@ -310,16 +372,27 @@ class ValidationTests(HubCase):
         self.assert_refused(self.inspect_body(url="https://example.test"))
         self.assert_refused(self.import_body(job_key="0" * 32))
         self.assert_refused(self.import_body(mapping=mapping(extra=1)))
-        self.assert_refused(self.import_body(options={"license_acknowledged": True, "extra": 1}))
         self.assert_refused(
-            self.import_body(options={"license_acknowledged": True, "dedupe": {"fuzzy": True}})
+            self.import_body(options={"license_acknowledged": True, "extra": 1})
+        )
+        self.assert_refused(
+            self.import_body(
+                options={"license_acknowledged": True, "dedupe": {"fuzzy": True}}
+            )
         )
         filters = [{"column": "n", "op": "min", "value": 1, "extra": 1}]
-        self.assert_refused(self.import_body(options={"license_acknowledged": True, "filters": filters}))
+        self.assert_refused(
+            self.import_body(options={"license_acknowledged": True, "filters": filters})
+        )
 
     def test_keys_that_belong_to_another_kind_are_refused(self):
         self.done_inspect()
-        for key, value in (("config", "trp_Latn"), ("split", "train"), ("mapping", mapping()), ("options", {})):
+        for key, value in (
+            ("config", "trp_Latn"),
+            ("split", "train"),
+            ("mapping", mapping()),
+            ("options", {}),
+        ):
             with self.subTest(inspect_with=key):
                 self.assert_refused(self.inspect_body(**{key: value}))
         for key, value in (("mapping", mapping()), ("options", {})):
@@ -339,7 +412,9 @@ class ValidationTests(HubCase):
             body = self.inspect_body()
             del body[missing]
             with self.subTest(without=missing):
-                self.assert_refused(body, status=404 if missing == "dataset_instance_id" else 400)
+                self.assert_refused(
+                    body, status=404 if missing == "dataset_instance_id" else 400
+                )
         for kind in ("export", "", None, 1, ["import"]):
             with self.subTest(kind=kind):
                 self.assert_refused(self.inspect_body(kind=kind))
@@ -380,14 +455,24 @@ class ValidationTests(HubCase):
         self.done_inspect()
         self.assert_refused(self.preview_body(config="ben_Beng"))
         self.assert_refused(self.preview_body(split="validation"))
-        for key, bad in (("config", "a/b"), ("config", ".."), ("split", "train-1"), ("config", 1), ("split", None)):
+        for key, bad in (
+            ("config", "a/b"),
+            ("config", ".."),
+            ("split", "train-1"),
+            ("config", 1),
+            ("split", None),
+        ):
             with self.subTest(key=key, bad=bad):
                 self.assert_refused(self.preview_body(**{key: bad}))
 
     def test_import_needs_the_licence_acknowledged(self):
         self.done_inspect()
-        for options in ({}, {"license_acknowledged": False}, {"license_acknowledged": "true"},
-                        {"license_acknowledged": 1}):
+        for options in (
+            {},
+            {"license_acknowledged": False},
+            {"license_acknowledged": "true"},
+            {"license_acknowledged": 1},
+        ):
             with self.subTest(options=options):
                 self.assert_refused(self.import_body(options=options))
 
@@ -397,7 +482,7 @@ class ValidationTests(HubCase):
         self.assertEqual(response.status_code, 201, response.content)
         options = response.data["options"]
         seed = options.pop("seed")
-        self.assertTrue(0 <= seed <= 2 ** 53 - 1)
+        self.assertTrue(0 <= seed <= 2**53 - 1)
         self.assertEqual(
             options,
             {
@@ -412,11 +497,16 @@ class ValidationTests(HubCase):
 
     def test_row_cap(self):
         self.done_inspect()
-        for bad in (20001, 10 ** 12, 0, -1, 1.5, 10.0, True, "100", None):
+        for bad in (20001, 10**12, 0, -1, 1.5, 10.0, True, "100", None):
             with self.subTest(row_cap=bad):
-                self.assert_refused(self.import_body(options={"license_acknowledged": True, "row_cap": bad}))
+                self.assert_refused(
+                    self.import_body(
+                        options={"license_acknowledged": True, "row_cap": bad}
+                    )
+                )
         response = self.post(
-            self.owner, self.import_body(options={"license_acknowledged": True, "row_cap": 20000})
+            self.owner,
+            self.import_body(options={"license_acknowledged": True, "row_cap": 20000}),
         )
         self.assertEqual(response.status_code, 201, response.content)
         self.assertEqual(response.data["options"]["row_cap"], 20000)
@@ -424,15 +514,19 @@ class ValidationTests(HubCase):
     @override_settings(HUB_IMPORT_MAX_ROWS=500)
     def test_a_server_may_lower_the_row_cap(self):
         self.done_inspect()
-        self.assert_refused(self.import_body(options={"license_acknowledged": True, "row_cap": 501}))
+        self.assert_refused(
+            self.import_body(options={"license_acknowledged": True, "row_cap": 501})
+        )
         response = self.post(self.owner, self.import_body())
         self.assertEqual(response.status_code, 201, response.content)
         self.assertEqual(response.data["options"]["row_cap"], 500)
 
-    @override_settings(HUB_IMPORT_MAX_ROWS=10 ** 9)
+    @override_settings(HUB_IMPORT_MAX_ROWS=10**9)
     def test_a_server_may_not_raise_the_row_cap_past_20000(self):
         self.done_inspect()
-        self.assert_refused(self.import_body(options={"license_acknowledged": True, "row_cap": 20001}))
+        self.assert_refused(
+            self.import_body(options={"license_acknowledged": True, "row_cap": 20001})
+        )
 
     def test_other_options(self):
         self.done_inspect()
@@ -441,7 +535,7 @@ class ValidationTests(HubCase):
             {"mode": "all"},
             {"mode": None},
             {"seed": -1},
-            {"seed": 2 ** 53},
+            {"seed": 2**53},
             {"seed": "7"},
             {"seed": 1.0},
             {"block_size": 0},
@@ -458,7 +552,7 @@ class ValidationTests(HubCase):
             {"filters": [{"column": "n", "op": "regex", "value": "x"}]},
             {"filters": [{"column": "n", "op": "min", "value": "1"}]},
             {"filters": [{"column": "n", "op": "max", "value": True}]},
-            {"filters": [{"column": "n", "op": "max", "value": 10 ** 30}]},
+            {"filters": [{"column": "n", "op": "max", "value": 10**30}]},
             {"filters": [{"column": "n", "op": "len_min", "value": -1}]},
             {"filters": [{"column": "n", "op": "len_max", "value": 1.5}]},
             {"filters": [{"column": "n", "op": "equals", "value": None}]},
@@ -487,7 +581,10 @@ class ValidationTests(HubCase):
         response = self.post(self.owner, self.import_body(options=dict(base, **good)))
         self.assertEqual(response.status_code, 201, response.content)
         self.assertEqual(response.data["options"]["filters"], good["filters"])
-        self.assertEqual(response.data["options"]["dedupe"], {"exact": True, "near": True, "near_distance": 6})
+        self.assertEqual(
+            response.data["options"]["dedupe"],
+            {"exact": True, "near": True, "near_distance": 6},
+        )
 
     def test_mapping(self):
         self.done_inspect()
@@ -522,7 +619,9 @@ class ValidationTests(HubCase):
                 self.assert_refused(self.import_body(mapping=value))
         response = self.post(
             self.owner,
-            self.import_body(mapping={"columns": many, "text_column": "c0", "language": "Bengali"}),
+            self.import_body(
+                mapping={"columns": many, "text_column": "c0", "language": "Bengali"}
+            ),
         )
         self.assertEqual(response.status_code, 201, response.content)
 
@@ -533,8 +632,10 @@ class ValidationTests(HubCase):
                 self.import_body(mapping=mapping(columns={"text": "text", bad: "a"})),
                 self.import_body(mapping=mapping(external_id_column=bad)),
                 self.import_body(
-                    options={"license_acknowledged": True,
-                             "filters": [{"column": "n", "op": "equals", "value": bad}]}
+                    options={
+                        "license_acknowledged": True,
+                        "filters": [{"column": "n", "op": "equals", "value": bad}],
+                    }
                 ),
                 self.inspect_body(repo_id=bad),
             )
@@ -582,7 +683,11 @@ class LimitTests(HubCase):
                 job = self.make_job(state=state)
                 self.assert_refused(self.import_body(), status=409)
                 # also into another dataset of the same organisation, and for every importer
-                self.assert_refused(self.import_body(dataset_instance_id=second.pk), status=409, user=self.admin_a)
+                self.assert_refused(
+                    self.import_body(dataset_instance_id=second.pk),
+                    status=409,
+                    user=self.admin_a,
+                )
                 self.assert_refused(self.import_body(), status=409, user=self.superuser)
                 job.delete()
         for state in ("done", "failed", "cancelled"):
@@ -603,7 +708,9 @@ class LimitTests(HubCase):
     def test_another_organisation_is_not_blocked(self):
         self.make_job(state="running")
         self.done_inspect(ds=self.ds_b)
-        response = self.post(self.other_owner, self.import_body(dataset_instance_id=self.ds_b.pk))
+        response = self.post(
+            self.other_owner, self.import_body(dataset_instance_id=self.ds_b.pk)
+        )
         self.assertEqual(response.status_code, 201, response.content)
 
     def test_the_database_itself_holds_one_active_import(self):
@@ -632,7 +739,9 @@ class LimitTests(HubCase):
 
         response = self.assert_refused(self.capped(1001), status=429)
         expected = oldest.created_at + datetime.timedelta(hours=24)
-        self.assertEqual(response.data["retry_at"], expected.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        self.assertEqual(
+            response.data["retry_at"], expected.strftime("%Y-%m-%dT%H:%M:%SZ")
+        )
         self.assertAlmostEqual(int(response["Retry-After"]), 4 * 3600, delta=60)
         self.assertEqual(response.data["rows_left"], 1000)
 
@@ -644,7 +753,9 @@ class LimitTests(HubCase):
         second = self.make_job(state="done", rows_accepted=99000, age_hours=10)
         response = self.assert_refused(self.capped(20000), status=429)
         expected = second.created_at + datetime.timedelta(hours=24)
-        self.assertEqual(response.data["retry_at"], expected.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        self.assertEqual(
+            response.data["retry_at"], expected.strftime("%Y-%m-%dT%H:%M:%SZ")
+        )
 
     def test_the_daily_limit_holds_for_the_superuser_too(self):
         self.make_job(state="done", rows_accepted=100000)
@@ -654,11 +765,20 @@ class LimitTests(HubCase):
     def test_creating_jobs_is_throttled_per_user(self):
         throttling.store.clear()
         with mock.patch.object(throttling.HubJobThrottle, "rate", "3/min"):
-            codes = [self.post(self.owner, self.inspect_body()).status_code for _ in range(4)]
+            codes = [
+                self.post(self.owner, self.inspect_body()).status_code for _ in range(4)
+            ]
             self.assertEqual(codes, [201, 201, 201, 429])
-            self.assertEqual(self.post(self.admin_a, self.inspect_body()).status_code, 201)
+            self.assertEqual(
+                self.post(self.admin_a, self.inspect_body()).status_code, 201
+            )
             # reading is not counted
-            self.assertEqual(self.get(self.owner, URL + "?dataset_instance_id=%d" % self.ds.pk).status_code, 200)
+            self.assertEqual(
+                self.get(
+                    self.owner, URL + "?dataset_instance_id=%d" % self.ds.pk
+                ).status_code,
+                200,
+            )
 
 
 class MessageTests(HubCase):
@@ -666,6 +786,11 @@ class MessageTests(HubCase):
         self.send.assert_called_once()
         args, kwargs = self.send.call_args
         self.assertEqual(kwargs["queue"], "hubio")
+        # a silent broker must not hold the web worker
+        timeouts = kwargs["connection"].transport_options
+        self.assertEqual(
+            (timeouts["socket_connect_timeout"], timeouts["socket_timeout"]), (2, 5)
+        )
         name = args[0]
         arguments = kwargs["args"]
         contract.validate(name, arguments)
@@ -676,7 +801,11 @@ class MessageTests(HubCase):
         job = HubImportJob.objects.get(pk=response.data["id"])
         self.assertRegex(job.job_key, r"^[0-9a-f]{32}$")
         self.assertEqual(
-            self.sent(), ("hubio.inspect", {"job_id": job.pk, "job_key": job.job_key, "repo_id": REPO})
+            self.sent(),
+            (
+                "hubio.inspect",
+                {"job_id": job.pk, "job_key": job.job_key, "repo_id": REPO},
+            ),
         )
 
     def test_inspect_of_a_revision(self):
@@ -704,7 +833,12 @@ class MessageTests(HubCase):
 
     def test_import_has_only_the_spec(self):
         self.done_inspect()
-        options = {"license_acknowledged": True, "seed": 7, "mode": "head", "dedupe": {"near": True}}
+        options = {
+            "license_acknowledged": True,
+            "seed": 7,
+            "mode": "head",
+            "dedupe": {"near": True},
+        }
         response = self.post(self.owner, self.import_body(options=options))
         job = HubImportJob.objects.get(pk=response.data["id"])
         self.assertEqual(
@@ -719,11 +853,21 @@ class MessageTests(HubCase):
                     "config": "trp_Latn",
                     "split": "train",
                     "mapping": {
-                        "columns": {"text": "text", "url": "source_url", "id": "doc_id"},
+                        "columns": {
+                            "text": "text",
+                            "url": "source_url",
+                            "id": "doc_id",
+                        },
                         "text_column": "text",
                         "external_id_column": "id",
                     },
-                    "options": {"row_cap": 1000, "mode": "head", "seed": 7, "block_size": 100, "filters": []},
+                    "options": {
+                        "row_cap": 1000,
+                        "mode": "head",
+                        "seed": 7,
+                        "block_size": 100,
+                        "filters": [],
+                    },
                 },
             ),
         )
@@ -762,20 +906,27 @@ class CancelTests(HubCase):
                 self.assertTrue(self.redis.exists(flag_key(job)))
                 self.assertGreater(self.redis.ttl(flag_key(job)), 3 * 3600)
                 # a second press is not an error
-                self.assertEqual(self.post(self.owner, {}, url=cancel_url(job)).status_code, 200)
+                self.assertEqual(
+                    self.post(self.owner, {}, url=cancel_url(job)).status_code, 200
+                )
 
     def test_a_finished_job_cannot_be_cancelled(self):
         for state in ("done", "failed", "cancelled"):
             job = self.make_job(state=state)
             with self.subTest(state=state):
-                self.assertEqual(self.post(self.owner, {}, url=cancel_url(job)).status_code, 409)
+                self.assertEqual(
+                    self.post(self.owner, {}, url=cancel_url(job)).status_code, 409
+                )
                 job.refresh_from_db()
                 self.assertEqual(job.state, state)
                 self.assertFalse(self.redis.exists(flag_key(job)))
 
     def test_without_redis_nothing_changes(self):
         job = self.make_job(state="running")
-        with mock.patch("hub.messages.redis_client", side_effect=redis.ConnectionError("secret-host")):
+        with mock.patch(
+            "hub.messages.redis_client",
+            side_effect=redis.ConnectionError("secret-host"),
+        ):
             response = self.post(self.owner, {}, url=cancel_url(job))
         self.assertEqual(response.status_code, 503, response.content)
         self.assertNotIn("secret-host", response.content.decode())
@@ -785,9 +936,17 @@ class CancelTests(HubCase):
 
 class ReadTests(HubCase):
     def test_detail(self):
-        preview = {"columns": [{"name": "text", "type": "string"}], "rows": [{"text": "<script>x</script>"}]}
+        preview = {
+            "columns": [{"name": "text", "type": "string"}],
+            "rows": [{"text": "<script>x</script>"}],
+        }
         job = self.make_job(
-            kind="preview", state="done", preview_json=preview, revision_sha=SHA, config="trp_Latn", split="train"
+            kind="preview",
+            state="done",
+            preview_json=preview,
+            revision_sha=SHA,
+            config="trp_Latn",
+            split="train",
         )
         response = self.get(self.owner, detail_url(job))
         self.assertEqual(response.status_code, 200)
@@ -796,9 +955,26 @@ class ReadTests(HubCase):
             sorted(data),
             sorted(
                 [
-                    "id", "kind", "state", "dataset_instance_id", "repo_id", "revision", "revision_sha", "config",
-                    "split", "mapping", "options", "progress", "inspect", "preview", "source_license", "gated",
-                    "error_message", "created_by", "created_at", "finished_at",
+                    "id",
+                    "kind",
+                    "state",
+                    "dataset_instance_id",
+                    "repo_id",
+                    "revision",
+                    "revision_sha",
+                    "config",
+                    "split",
+                    "mapping",
+                    "options",
+                    "progress",
+                    "inspect",
+                    "preview",
+                    "source_license",
+                    "gated",
+                    "error_message",
+                    "created_by",
+                    "created_at",
+                    "finished_at",
                 ]
             ),
         )
@@ -810,7 +986,9 @@ class ReadTests(HubCase):
 
     def test_list_is_of_one_dataset_newest_first_and_paginated(self):
         old = self.make_job(state="done", age_hours=3)
-        new = self.make_job(kind="inspect", state="done", inspect_json={"splits": SPLITS})
+        new = self.make_job(
+            kind="inspect", state="done", inspect_json={"splits": SPLITS}
+        )
         middle = self.make_job(state="failed", age_hours=1)
         self.make_job(state="done", ds=self.make_dataset("Docs A 2", self.org))
         self.make_job(state="done", ds=self.ds_b)
@@ -818,11 +996,15 @@ class ReadTests(HubCase):
         self.assertEqual(response.status_code, 200, response.content)
         data = response.json()
         self.assertEqual(data["count"], 3)
-        self.assertEqual([row["id"] for row in data["results"]], [new.pk, middle.pk, old.pk])
+        self.assertEqual(
+            [row["id"] for row in data["results"]], [new.pk, middle.pk, old.pk]
+        )
         # the long results are on the job's own page only
         self.assertNotIn("inspect", data["results"][0])
         self.assertNotIn("preview", data["results"][0])
-        page = self.get(self.owner, URL + "?dataset_instance_id=%d&records=2&page=2" % self.ds.pk).json()
+        page = self.get(
+            self.owner, URL + "?dataset_instance_id=%d&records=2&page=2" % self.ds.pk
+        ).json()
         self.assertEqual([row["id"] for row in page["results"]], [old.pk])
 
     def test_list_needs_the_dataset(self):
@@ -850,5 +1032,10 @@ class MigrationTests(TenantTestCase):
         self.assertTrue(listing)
         for statement in listing:
             with self.subTest(statement=statement[:90]):
-                self.assertEqual(target_table(statement), "hub_hubimportjob", statement[:200])
-                self.assertRegex(statement, r"^(CREATE TABLE|CREATE (UNIQUE )?INDEX|ALTER TABLE \"hub_hubimportjob\" ADD CONSTRAINT)")
+                self.assertEqual(
+                    target_table(statement), "hub_hubimportjob", statement[:200]
+                )
+                self.assertRegex(
+                    statement,
+                    r"^(CREATE TABLE|CREATE (UNIQUE )?INDEX|ALTER TABLE \"hub_hubimportjob\" ADD CONSTRAINT)",
+                )

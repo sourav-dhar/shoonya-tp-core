@@ -379,6 +379,11 @@ LOGGING = {
 }
 CELERY_IMPORTS = ("users.tasks", "shoonya_backend.tasks")
 
+# Imports from Hugging Face (owner decision D6). One import holds at most HUB_IMPORT_MAX_ROWS rows (never more than
+# 20,000, see hub/limits.py); an organisation imports at most HUB_IMPORT_DAILY_ROWS rows in 24 hours.
+HUB_IMPORT_MAX_ROWS = int(os.getenv("HUB_IMPORT_MAX_ROWS") or 20000)
+HUB_IMPORT_DAILY_ROWS = int(os.getenv("HUB_IMPORT_DAILY_ROWS") or 100000)
+
 # Celery settings
 CELERY_TIMEZONE = "Asia/Kolkata"
 CELERY_BROKER_URL = os.getenv("CELERY_BROKER_URL")

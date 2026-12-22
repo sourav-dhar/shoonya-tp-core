@@ -193,6 +193,13 @@ class SchemaPublishThrottle(_UserRateThrottle):
         return super().get_cache_key(request, view)
 
 
+class HubJobThrottle(_UserRateThrottle):
+    """Each new hub job makes hub-io call Hugging Face, whose limits the whole server shares."""
+
+    scope = "hub_job"
+    rate = os.getenv("HUB_JOB_THROTTLE", "30/min")
+
+
 class GlobalUserThrottle(_UserRateThrottle):
     """Default for every API route (``DEFAULT_THROTTLE_CLASSES``): one logged-in account may not use up the three
     gunicorn workers on its own (review 5, I7). The limit is per account, high enough for the annotation screens

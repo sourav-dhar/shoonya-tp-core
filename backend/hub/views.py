@@ -1,0 +1,261 @@
+"""The import routes (card P4-1a; owner decision D6: only the organisation's owner and Admins import).
+
+  route                                     who
+  ----------------------------------------  ---------------------------------------------------------------------------
+  POST /hub/imports/                        organisation owner and Admin of the dataset's organisation, superuser.
+  GET  /hub/imports/?dataset_instance_id=   Everybody else of an organisation: 403 (before any id is looked at).
+  GET  /hub/imports/<id>/                   An owner or Admin of another organisation: 404. Not logged in: 401
+  POST /hub/imports/<id>/cancel/
+
+``POST /hub/imports/`` takes ``{dataset_instance_id, kind, repo_id, revision?}`` (``kind`` inspect), plus
+``config`` and ``split`` (preview), plus ``mapping`` and ``options`` (import); see ``hub.payload``. A preview or an
+import needs a finished inspect of the same repository (and revision) for the same dataset: it gives the commit the
+job is pinned to, the licence and the configs and splits that exist.
+
+201 the job; 400 the body; 404 the dataset or job; 409 another import is running, or the job is already finished;
+413 body over 64 KB; 415 not JSON; 429 the daily limit (``retry_at``, ``Retry-After``) or too many requests;
+503 the job could not be handed to hub-io.
+"""
+
+import logging
+import math
+
+from django.db import IntegrityError, transaction
+from django.db.models import Q
+from django.utils import timezone
+from redis import RedisError
+from rest_framework import status, viewsets
+from rest_framework.decorators import action
+from rest_framework.permissions import BasePermission, IsAuthenticated
+from rest_framework.response import Response
+
+from dataset.models import DatasetInstance
+from projects.schema_views import LimitedJSONParser
+from shoonya_backend.scope import (
+    ScopedViewSetMixin,
+    is_org_wide,
+    require_dataset_access,
+    visible_datasets,
+)
+from shoonya_backend.throttling import GlobalUserThrottle, HubJobThrottle
+
+from . import limits, messages, payload
+from .models import HubImportJob
+
+logger = logging.getLogger(__name__)
+
+NOT_CHECKED = (
+    "Check the repository first (kind inspect), for this dataset and revision."
+)
+NOT_FOUND_THERE = "The checked repository has no such config and split."
+ALREADY_RUNNING = "Another import of your organisation is still running."
+FINISHED = "This job has already finished."
+NOT_HANDED_OVER = "The job could not be started. Try again later."
+NOT_CANCELLED = "The job could not be cancelled. Try again later."
+
+
+class IsImporter(BasePermission):
+    message = {
+        "message": "Only an organisation owner or Admin can import from Hugging Face."
+    }
+
+    def has_permission(self, request, view):
+        return is_org_wide(request.user)
+
+
+def _refuse(message, code=status.HTTP_400_BAD_REQUEST, **extra):
+    return Response(dict(message=message, **extra), status=code)
+
+
+def job_data(job, results=True):
+    """A job as the caller sees it. Never the job key; ``results`` adds what hub-io found (the long parts)."""
+    data = {
+        "id": job.pk,
+        "kind": job.kind,
+        "state": job.state,
+        "dataset_instance_id": job.dataset_instance_id,
+        "repo_id": job.repo_id,
+        "revision": job.revision_requested,
+        "revision_sha": job.revision_sha,
+        "config": job.config,
+        "split": job.split,
+        "mapping": job.mapping_json,
+        "options": job.options_json,
+        "progress": job.progress_json,
+        "source_license": job.source_license,
+        "gated": job.gated,
+        "error_message": job.error_message,
+        "created_by": job.created_by_id,
+        "created_at": job.created_at,
+        "finished_at": job.finished_at,
+    }
+    if results:
+        data["inspect"] = job.inspect_json
+        data["preview"] = job.preview_json
+    return data
+
+
+def _checked_repository(dataset, cleaned):
+    """The latest finished inspect job that this preview or import may build on, or None."""
+    checks = HubImportJob.objects.filter(
+        dataset_instance=dataset,
+        organization_id=dataset.organisation_id_id,
+        kind=HubImportJob.INSPECT,
+        state=HubImportJob.DONE,
+        repo_id=cleaned["repo_id"],
+    )
+    revision = cleaned["revision"]
+    if revision:
+        checks = checks.filter(
+            Q(revision_requested=revision) | Q(revision_sha=revision)
+        )
+    else:
+        checks = checks.filter(revision_requested="")
+    return checks.exclude(revision_sha="").order_by("-created_at", "-pk").first()
+
+
+def _has_split(check, config, split):
+    return any(
+        entry.get("config") == config and entry.get("split") == split
+        for entry in (check.inspect_json or {}).get("splits", [])
+    )
+
+
+class HubImportJobViewSet(ScopedViewSetMixin, viewsets.GenericViewSet):
+    permission_classes = [IsAuthenticated, IsImporter]
+    parser_classes = [LimitedJSONParser]
+
+    def scoped_objects(self):
+        user = self.request.user
+        jobs = HubImportJob.objects.filter(dataset_instance__in=visible_datasets(user))
+        if user.is_superuser:
+            return jobs
+        return jobs.filter(organization_id=user.organization_id)
+
+    def get_throttles(self):
+        if self.action == "create":
+            return [GlobalUserThrottle(), HubJobThrottle()]
+        return super().get_throttles()
+
+    def create(self, request):
+        # 404 for a dataset the caller may not use, before anything about it is said
+        dataset_id = require_dataset_access(
+            request.user, request.data.get("dataset_instance_id")
+        )
+        dataset = DatasetInstance.objects.get(pk=dataset_id)
+        if dataset.dataset_type != "DocumentRecord":
+            return _refuse("Choose a dataset of the DocumentRecord type.")
+        try:
+            cleaned = payload.clean(request.data)
+        except payload.Refused as error:
+            return _refuse(str(error))
+
+        job = HubImportJob(
+            organization_id=dataset.organisation_id_id,
+            dataset_instance=dataset,
+            created_by=request.user,
+            kind=cleaned["kind"],
+            repo_id=cleaned["repo_id"],
+            revision_requested=cleaned["revision"],
+            config=cleaned["config"],
+            split=cleaned["split"],
+            mapping_json=cleaned["mapping"],
+            options_json=cleaned["options"],
+        )
+        if job.kind != HubImportJob.INSPECT:
+            check = _checked_repository(dataset, cleaned)
+            if check is None:
+                return _refuse(NOT_CHECKED)
+            if not _has_split(check, job.config, job.split):
+                return _refuse(NOT_FOUND_THERE)
+            job.revision_sha = check.revision_sha
+            job.source_license = check.source_license
+            job.gated = check.gated
+        if job.kind == HubImportJob.IMPORT:
+            refusal = self._over_limit(job)
+            if refusal is not None:
+                return refusal
+        try:
+            with transaction.atomic():
+                job.save()
+        except IntegrityError as error:
+            if "hub_one_active_import" not in str(error):
+                raise
+            return _refuse(ALREADY_RUNNING, status.HTTP_409_CONFLICT)
+
+        # the row is committed before the message leaves, so hub-io's answer always finds it
+        try:
+            messages.send(job)
+        except Exception as error:
+            # not the text of the error: it can name the broker's address
+            logger.error("hub job %s not sent: %s", job.pk, type(error).__name__)
+            HubImportJob.objects.filter(pk=job.pk).update(
+                state=HubImportJob.FAILED,
+                error_message=NOT_HANDED_OVER,
+                finished_at=timezone.now(),
+            )
+            return _refuse(NOT_HANDED_OVER, status.HTTP_503_SERVICE_UNAVAILABLE)
+        return Response(job_data(job), status=status.HTTP_201_CREATED)
+
+    def _over_limit(self, job):
+        """The answer that refuses this import, or None."""
+        if limits.has_active_import(job.organization_id):
+            return _refuse(ALREADY_RUNNING, status.HTTP_409_CONFLICT)
+        now = timezone.now()
+        over = limits.over_daily_limit(
+            job.organization_id, job.options_json["row_cap"], now
+        )
+        if over is None:
+            return None
+        rows_left, retry_at = over
+        response = _refuse(
+            "The daily limit of imported rows of your organisation is reached (%d rows left)."
+            % rows_left,
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            rows_left=rows_left,
+            retry_at=None
+            if retry_at is None
+            else retry_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        )
+        if retry_at is not None:
+            response["Retry-After"] = str(math.ceil((retry_at - now).total_seconds()))
+        return response
+
+    def list(self, request):
+        """The jobs of one dataset, newest first."""
+        dataset_id = require_dataset_access(
+            request.user, request.query_params.get("dataset_instance_id")
+        )
+        jobs = (
+            self.get_queryset()
+            .filter(dataset_instance_id=dataset_id)
+            .defer("inspect_json", "preview_json")
+            .order_by("-created_at", "-pk")
+        )
+        page = self.paginate_queryset(jobs)
+        return self.get_paginated_response(
+            [job_data(job, results=False) for job in page]
+        )
+
+    def retrieve(self, request, pk=None):
+        return Response(job_data(self.get_object()))
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        job = self.get_object()
+        stoppable = HubImportJob.CANCELLABLE_STATES + (HubImportJob.CANCEL_REQUESTED,)
+        if job.state not in stoppable:
+            return _refuse(FINISHED, status.HTTP_409_CONFLICT)
+        # the flag first: a job marked as cancelling that hub-io never hears about would block the next import
+        try:
+            messages.set_cancel_flag(job)
+        except RedisError as error:
+            logger.error("hub job %s not cancelled: %s", job.pk, type(error).__name__)
+            return _refuse(NOT_CANCELLED, status.HTTP_503_SERVICE_UNAVAILABLE)
+        HubImportJob.objects.filter(
+            pk=job.pk, state__in=HubImportJob.CANCELLABLE_STATES
+        ).update(state=HubImportJob.CANCEL_REQUESTED)
+        job.refresh_from_db()
+        if job.state not in (HubImportJob.CANCEL_REQUESTED, HubImportJob.CANCELLED):
+            return _refuse(FINISHED, status.HTTP_409_CONFLICT)
+        return Response(job_data(job))
