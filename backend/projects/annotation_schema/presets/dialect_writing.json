@@ -1,0 +1,83 @@
+{
+  "format": 1,
+  "title": "Dialect writing",
+  "instructions": "Read the source sentence and write it in the dialect named below it, the way its speakers would say it. If it cannot be translated, choose that instead. Say which script you used. Kokborok is written in Roman script.",
+  "fields": [
+    {
+      "name": "source",
+      "title": "Source sentence",
+      "type": "text",
+      "source": "source",
+      "primary": true
+    },
+    {
+      "name": "target_dialect",
+      "title": "Dialect to write",
+      "type": "metadata",
+      "source": "target_dialect"
+    }
+  ],
+  "questions": [
+    {
+      "name": "can_write",
+      "title": "Can this sentence be written in the dialect?",
+      "type": "single_choice",
+      "required": true,
+      "layout": "inline",
+      "options": [
+        {
+          "code": "written",
+          "label": "I can write it",
+          "hotkey": "w"
+        },
+        {
+          "code": "cannot_translate",
+          "label": "Cannot be translated",
+          "hotkey": "c"
+        }
+      ]
+    },
+    {
+      "name": "dialect_text",
+      "title": "Write the sentence in the dialect",
+      "description": "Your text may be published: leave out names, phone numbers and other personal details.",
+      "type": "text",
+      "rows": 3,
+      "required": true,
+      "publishable": true,
+      "visible_when": {
+        "question": "can_write",
+        "any_of": [
+          "written"
+        ]
+      }
+    },
+    {
+      "name": "script",
+      "title": "Which script did you use?",
+      "type": "single_choice",
+      "required": true,
+      "layout": "inline",
+      "visible_when": {
+        "question": "can_write",
+        "any_of": [
+          "written"
+        ]
+      },
+      "options": [
+        {
+          "code": "bengali_script",
+          "label": "Bengali script"
+        },
+        {
+          "code": "romanised",
+          "label": "Roman script (Latin letters)"
+        },
+        {
+          "code": "mixed",
+          "label": "Mixed"
+        }
+      ]
+    }
+  ]
+}

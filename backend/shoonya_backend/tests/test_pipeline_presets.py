@@ -1,4 +1,4 @@
-"""P1-2: the five presets of design spec B.12, their generated configs and the palette.
+"""P1-2 and P2-6: the presets (the five of design spec B.12 and the two of card P2-6), their generated configs and the palette.
 
 The golden files in ``tests/golden/pipeline/<preset>.xml`` are the generator's output for each preset, reviewed by eye
 in the pull request. To rewrite them after a deliberate change to the generator or a preset::
@@ -41,6 +41,8 @@ SPEC_PRESET_IDS = [
     "dialect_validation",
     "toxicity",
     "entity_spans",
+    "compare_two_texts",
+    "dialect_writing",
 ]
 PRESETS_DIR = Path(presets.__file__).resolve().parent / "presets"
 
@@ -291,6 +293,71 @@ class PresetContentTests(SimpleTestCase):
             [o.code for o in by["entities"].labels],
             ["person", "place", "organisation", "date", "other"],
         )
+
+    def test_compare_two_texts(self):
+        schema = presets.preset_schema("compare_two_texts")
+        self.assertEqual([f.name for f in schema.fields], ["text_a", "text_b"])
+        self.assertEqual([f.type for f in schema.fields], ["text", "text"])
+        self.assertEqual([f.primary for f in schema.fields], [True, False])
+        order, by = self.names("compare_two_texts")
+        self.assertEqual(order, ["better", "why"])
+        self.assertEqual(by["better"].type, "single_choice")
+        self.assertTrue(by["better"].required)
+        self.assertEqual(
+            [(o.code, o.label, o.hotkey) for o in by["better"].options],
+            [
+                ("a_better", "A is better", "a"),
+                ("b_better", "B is better", "b"),
+                ("same", "Same", "s"),
+            ],
+        )
+        # the reason is asked for every answer, "same" too, and is free text: not published by default
+        self.assertEqual(by["why"].type, "text")
+        self.assertIsNone(by["why"].visible_when)
+        self.assertIsNone(by["why"].prefill_field)
+        self.assertFalse(by["why"].required)
+        self.assertFalse(by["why"].publishable)
+
+    def test_dialect_writing(self):
+        schema = presets.preset_schema("dialect_writing")
+        self.assertEqual([f.name for f in schema.fields], ["source", "target_dialect"])
+        self.assertEqual([f.type for f in schema.fields], ["text", "metadata"])
+        self.assertTrue(schema.fields[0].primary)
+        order, by = self.names("dialect_writing")
+        self.assertEqual(order, ["can_write", "dialect_text", "script"])
+
+        self.assertEqual(by["can_write"].type, "single_choice")
+        self.assertTrue(by["can_write"].required)
+        self.assertEqual(
+            [(o.code, o.label) for o in by["can_write"].options],
+            [
+                ("written", "I can write it"),
+                ("cannot_translate", "Cannot be translated"),
+            ],
+        )
+
+        # asked, and required, only when the sentence can be written: "cannot be translated" needs no text
+        written = by["dialect_text"]
+        self.assertEqual(written.type, "text")
+        self.assertTrue(written.required)
+        self.assertTrue(written.publishable)
+        self.assertIsNone(written.prefill_field)
+        self.assertEqual(
+            (written.visible_when.question, written.visible_when.any_of),
+            ("can_write", ("written",)),
+        )
+
+        self.assertTrue(by["script"].required)
+        self.assertEqual(by["script"].visible_when.any_of, ("written",))
+        # the same codes as the dialect validation preset, so exports of the two can be joined
+        validation = {
+            q.name: q for q in presets.preset_schema("dialect_validation").questions
+        }
+        self.assertEqual(
+            [o.code for o in by["script"].options],
+            [o.code for o in validation["script"].options],
+        )
+        self.assertIn("Roman", [o.label for o in by["script"].options][1])
 
 
 class PresetGenerationTests(SimpleTestCase):

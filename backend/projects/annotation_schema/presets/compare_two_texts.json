@@ -1,0 +1,54 @@
+{
+  "format": 1,
+  "title": "Compare two texts",
+  "instructions": "Read text A and text B, for example two translations of the same sentence. Say which one is better, or that they are equally good, and say why.",
+  "fields": [
+    {
+      "name": "text_a",
+      "title": "Text A",
+      "type": "text",
+      "source": "text_a",
+      "primary": true
+    },
+    {
+      "name": "text_b",
+      "title": "Text B",
+      "type": "text",
+      "source": "text_b"
+    }
+  ],
+  "questions": [
+    {
+      "name": "better",
+      "title": "Which text is better?",
+      "type": "single_choice",
+      "required": true,
+      "layout": "inline",
+      "options": [
+        {
+          "code": "a_better",
+          "label": "A is better",
+          "hotkey": "a"
+        },
+        {
+          "code": "b_better",
+          "label": "B is better",
+          "hotkey": "b"
+        },
+        {
+          "code": "same",
+          "label": "Same",
+          "description": "Neither is better than the other",
+          "hotkey": "s"
+        }
+      ]
+    },
+    {
+      "name": "why",
+      "title": "Why? (optional)",
+      "type": "text",
+      "rows": 3,
+      "max_chars": 1000
+    }
+  ]
+}

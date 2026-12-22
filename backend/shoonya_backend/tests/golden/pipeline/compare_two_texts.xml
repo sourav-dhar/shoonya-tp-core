@@ -1,0 +1,22 @@
+<View>
+  <Style>.ant-input { font-size: large; }</Style>
+  <View>
+    <Header value="Text A" size="4"/>
+    <Text name="f_text_a" value="$f_text_a"/>
+    <Header value="Text B" size="4"/>
+    <Text name="f_text_b" value="$f_text_b"/>
+  </View>
+  <View>
+    <Header value="Which text is better?" size="4"/>
+    <Choices name="q_better" toName="f_text_a" choice="single-radio" showInline="true" required="true" requiredMessage="Please answer: Which text is better?">
+      <Choice value="A is better" alias="a_better" hotkey="a"/>
+      <Choice value="B is better" alias="b_better" hotkey="b"/>
+      <Choice value="Same" alias="same" hotkey="s"/>
+    </Choices>
+    <Header value="Same - Neither is better than the other" size="6"/>
+  </View>
+  <View>
+    <Header value="Why? (optional)" size="4"/>
+    <TextArea name="q_why" toName="f_text_a" rows="3" maxSubmissions="1" editable="true" transcription="true"/>
+  </View>
+</View>

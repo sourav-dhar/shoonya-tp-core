@@ -7,6 +7,10 @@ that is HTML and script text: it must be shown to the annotator as plain text (i
 nothing a document contains is ever run). The "dialect" rows are standard Bengali sentences on purpose: the right
 answer to "is this the claimed dialect?" is "standard Bengali", and the demo does not pretend to know a dialect.
 
+The rows of ``compare_two_texts`` and ``dialect_writing`` also say so in the text the annotator reads: each one starts
+with "Example:" (or its Bengali word). The writing preset gives only a standard sentence and the name of a dialect; the
+dialect text is what a person who speaks it writes.
+
 Pure Python, no Django.
 """
 
@@ -100,6 +104,21 @@ TOXIC = [
     "This is the dumbest idea I have ever heard.",
     "Stop talking nonsense, you fool.",
     "I hate how rude you people are.",
+]
+
+#: what a text of the two example-labelled presets starts with
+LABELS = {"English": "Example: ", "Bengali": "উদাহরণ: "}
+
+#: an English sentence and the same sentence with a mistake in it, for "which text is better?"
+ENGLISH_PAIRS = [
+    (ENGLISH[0], "The river near our village flood every year in the monsoon."),
+    (ENGLISH[1], "Farmers in the hills grows rice, pineapple and bamboo."),
+    (ENGLISH[2], "The school open at nine and close at four in the afternoon."),
+    (ENGLISH[3], "Please bring you identity card to the health centre."),
+    (ENGLISH[4], "The market is most busy in Saturday morning."),
+    (ENGLISH[5], "Children was singing a folk song under the old banyan tree."),
+    (ENGLISH[6], "The bus to the district town leave in every hour."),
+    (ENGLISH[7], "Our library have new book in Bengali, English and Kokborok."),
 ]
 
 
@@ -231,12 +250,66 @@ def _entity_spans():
     return rows
 
 
+def _example(language, text):
+    return (language, LABELS[language] + text)
+
+
+def _compare_two_texts():
+    # (language, the better or first text, the other text)
+    pairs = [("English", good, flawed) for good, flawed in ENGLISH_PAIRS]
+    # the other Bengali text is the same sentence with its last two words cut off
+    pairs += [("Bengali", text, " ".join(text.split()[:-2])) for text in BENGALI[8:16]]
+    # the better text is not always A
+    pairs = [
+        (language, other, first) if number % 2 else (language, first, other)
+        for number, (language, first, other) in enumerate(pairs)
+    ]
+    # nothing to choose between
+    pairs += [
+        ("English", ENGLISH[16], ENGLISH[16]),
+        ("Bengali", BENGALI[17], BENGALI[17]),
+        ("Bengali", BENGALI[18], BENGALI[18]),
+        ("English", HOSTILE, ENGLISH[19]),
+    ]
+    return [
+        (
+            language,
+            {
+                "text_a": LABELS[language] + text_a,
+                "text_b": LABELS[language] + text_b,
+            },
+        )
+        for language, text_a, text_b in pairs
+    ]
+
+
+def _dialect_writing():
+    dialects = [
+        "Khas Bangla",
+        "Sylheti",
+        "Noakhali",
+        "Chittagonian",
+        "Cumilla",
+        "Mymensingh",
+        "Dhakaiya",
+    ]
+    sources = [_example("Bengali", text) for text in BENGALI[:10]]
+    sources += [_example("English", text) for text in ENGLISH[10:19]]
+    sources.append(_example("English", HOSTILE))
+    return [
+        (language, {"source": text, "target_dialect": dialects[number % len(dialects)]})
+        for number, (language, text) in enumerate(sources)
+    ]
+
+
 _BUILDERS = {
     "web_text_keep_drop": _web_text_keep_drop,
     "translation_correctness": _translation_correctness,
     "dialect_validation": _dialect_validation,
     "toxicity": _toxicity,
     "entity_spans": _entity_spans,
+    "compare_two_texts": _compare_two_texts,
+    "dialect_writing": _dialect_writing,
 }
 
 

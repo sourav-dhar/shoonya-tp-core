@@ -51,7 +51,9 @@ PREVIEW_URL = "/projects/schema/preview/"
 COLUMNS_URL = "/data/instances/%d/columns/"
 SCHEMA_URL = "/projects/%d/schema/"
 PRESET_IDS = [
+    "compare_two_texts",
     "dialect_validation",
+    "dialect_writing",
     "entity_spans",
     "toxicity",
     "translation_correctness",
@@ -126,7 +128,7 @@ class SchemaRoutesCase(CustomProjectCase):
 
 
 class PresetRouteTests(SchemaRoutesCase):
-    def test_lists_the_five_presets_with_their_schemas(self):
+    def test_lists_the_presets_with_their_schemas(self):
         response = self.client_for(self.owner).get(PRESETS_URL)
         self.assertEqual(response.status_code, 200, response.content)
         rows = response.json()
