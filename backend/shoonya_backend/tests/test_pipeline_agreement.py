@@ -14,6 +14,8 @@ checked against the plain definition over all pairs of values, written here a se
 import json
 import random
 import time
+import tracemalloc
+import unicodedata
 from itertools import permutations
 
 from django.test import SimpleTestCase
@@ -175,6 +177,18 @@ class DefinitionTests(SimpleTestCase):
         self.assertIsNone(percent_agreement(lone))
         self.assertEqual(coincidence_matrix(lone), {})
 
+    def test_tiny_differences_are_still_differences(self):
+        # their squares underflow to zero; alpha does not depend on the unit (section D, page 6)
+        for level in ("ordinal", "interval"):
+            with self.subTest(level=level):
+                self.assertEqual(
+                    krippendorff_alpha([[0, 0], [1e-200, 1e-200]], level), 1.0
+                )
+                self.assertAlmostEqual(
+                    krippendorff_alpha([[0, 1e-200], [0, 1e-200]], level),
+                    krippendorff_alpha([[0, 1], [0, 1]], level),
+                )
+
     def test_an_unknown_level_and_text_as_a_number_are_refused(self):
         with self.assertRaises(ValueError):
             krippendorff_alpha(FOUR_OBSERVERS, "ratio")
@@ -187,7 +201,7 @@ class DefinitionTests(SimpleTestCase):
         self.assertEqual(jaccard(["a"], ["a"]), 1.0)
         self.assertEqual(jaccard(["a"], ["b"]), 0.0)
         self.assertEqual(jaccard(["a"], []), 0.0)
-        self.assertIsNone(jaccard([], []))
+        self.assertEqual(jaccard([], []), 1.0)  # the same selection
 
 
 def levenshtein_by_table(a, b):
@@ -372,11 +386,37 @@ class QuestionStatsTests(SimpleTestCase):
                 per_option[code], {"value": None, "reason": "no variation"}
             )
 
-    def test_multi_choice_without_an_answer_is_missing_not_no(self):
+    def test_nothing_selected_in_a_shown_optional_question_is_an_answer(self):
         one, none = answers(reasons=["spam"]), answers()
-        reasons = stats(by_task((30, [one, one, none]), (5, [one, none])))["reasons"]
-        self.assertEqual((reasons["tasks"], reasons["pairs"]), (30, 30))
-        self.assertEqual(value(reasons["agreement"]["jaccard"]), 1.0)
+        reasons = stats(by_task((15, [one, none]), (15, [none, none])))["reasons"]
+        self.assertEqual(
+            (reasons["answers"], reasons["tasks"], reasons["pairs"]), (60, 30, 30)
+        )
+        self.assertEqual(reasons["counts"]["spam"], 15)
+        # two empty selections are the same selection
+        self.assertAlmostEqual(value(reasons["agreement"]["jaccard"]), 0.5)
+        # 60 values, 15 yes, 15 disagreeing tasks: 1 - (30 / 60) / (2 * 15 * 45 / (60 * 59))
+        self.assertAlmostEqual(
+            value(reasons["agreement"]["alpha_by_option"]["spam"]), -14 / 45
+        )
+        rates = reviewer_change_rates(schema(), [(none, none), (none, one)])["reasons"]
+        self.assertEqual((rates["compared"], rates["changed"]), (2, 1))
+
+    def test_nothing_selected_is_missing_when_required_hidden_or_retired(self):
+        for change in (
+            {"required": True},
+            {"visible_when": {"question": "decision", "any_of": ["drop"]}},
+            {"retired": True},
+        ):
+            with self.subTest(change=change):
+                form = dict(FORM, questions=[dict(q) for q in FORM["questions"]])
+                form["questions"][1].update(change)
+                data = parse_schema(form, server_managed=True)
+                none = answers(decision="keep")
+                found = question_stats(data, by_task((30, [none, none])))["reasons"]
+                self.assertEqual((found["answers"], found["tasks"]), (0, 0))
+                rates = reviewer_change_rates(data, [(none, none)])["reasons"]
+                self.assertEqual(rates["compared"], 0)
 
     def test_rating(self):
         def q(level):
@@ -505,7 +545,6 @@ class QuestionStatsTests(SimpleTestCase):
                 decision=rng.choice(("keep", "drop")),
                 reasons=rng.sample(("spam", "adult", "garbled"), 2),
                 quality=rng.randint(1, 5),
-                corrected="a sentence of an ordinary length, number %d" % rng.random(),
             )
 
         tasks = {task: [one() for _ in range(2)] for task in range(5000)}
@@ -513,6 +552,83 @@ class QuestionStatsTests(SimpleTestCase):
         started = time.perf_counter()
         question_stats(data, tasks)
         self.assertLess(time.perf_counter() - started, 5)
+
+
+def corrections(tasks, length):
+    """``tasks`` tasks, two annotators who each changed something near both ends of the same text of ``length``."""
+    rng = random.Random(2)
+    body = "".join(rng.choice("abcdefgh ") for _ in range(2 * length))
+    made = {}
+    for task in range(tasks):
+        start = rng.randrange(length)
+        middle = body[start + 4 : start + length - 4]
+        made[task] = [
+            answers(
+                decision="keep",
+                corrected="%s%05d %s %05d%s" % (end, task, middle, task, end),
+            )
+            for end in "XY"
+        ]
+    return made
+
+
+def distance_of(tasks):
+    return question_stats(schema(), tasks)["corrected"]["agreement"][
+        "mean_edit_distance"
+    ]
+
+
+class EditDistanceLimitTests(SimpleTestCase):
+    """One ``question_stats`` call has a fixed allowance for comparing texts."""
+
+    def test_a_large_project_of_sentences_is_compared(self):
+        tasks = corrections(5000, 120)
+        started = time.perf_counter()
+        found = distance_of(tasks)
+        self.assertLess(time.perf_counter() - started, 10)
+        self.assertGreater(value(found), 0)
+
+    def test_a_large_project_of_long_texts_is_skipped_with_a_reason(self):
+        tasks = corrections(5000, 2000)
+        self.assertEqual(
+            len({a["corrected"] for t in tasks.values() for a in t}), 10000
+        )
+        started = time.perf_counter()
+        found = question_stats(schema(), tasks)
+        self.assertLess(time.perf_counter() - started, 10)
+        self.assertEqual(
+            found["corrected"]["agreement"]["mean_edit_distance"],
+            {"value": None, "reason": "too much text to compare"},
+        )
+        self.assertEqual(found["corrected"]["tasks"], 5000)
+        self.assertEqual(
+            value(found["decision"]["agreement"]["percent_agreement"]), 1.0
+        )
+
+    def test_very_long_texts_are_skipped_with_a_reason(self):
+        found = distance_of(corrections(30, 10100))
+        self.assertEqual(found, {"value": None, "reason": "texts too long to compare"})
+
+    def test_a_small_change_to_a_very_long_text_is_compared(self):
+        text = "abcdefghij" * 5000
+        one, other = (
+            answers(corrected=text),
+            answers(corrected=text[:700] + "Z" + text[701:]),
+        )
+        found = distance_of(by_task((30, [one, other])))
+        self.assertAlmostEqual(value(found), 1 / 50000)
+
+    def test_memory_stays_small(self):
+        # every character different: the worst case for the table of positions
+        a = "".join(map(chr, range(0x4E00, 0x4E00 + 9990)))
+        tasks = by_task((30, [answers(corrected=a), answers(corrected=a[::-1])]))
+        tracemalloc.start()
+        try:
+            value(distance_of(tasks))
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 30 * 1024 * 1024)
 
 
 class ReviewerChangeTests(SimpleTestCase):
@@ -535,7 +651,7 @@ class ReviewerChangeTests(SimpleTestCase):
             (found["quality"]["compared"], found["quality"]["changed"]), (4, 2)
         )
         self.assertEqual(
-            (found["reasons"]["compared"], found["reasons"]["changed"]), (3, 1)
+            (found["reasons"]["compared"], found["reasons"]["changed"]), (4, 1)
         )
         self.assertEqual(
             (found["marks"]["compared"], found["marks"]["changed"]), (3, 1)
@@ -547,11 +663,43 @@ class ReviewerChangeTests(SimpleTestCase):
         json.dumps(found)
 
     def test_an_untouched_prefill_counts_when_the_box_was_shown(self):
+        texts = task_data_for(schema(), {"text": "T", "draft": "abcd"}, "Bengali", 1)
         keep = answers(decision="keep")
         fixed = answers(decision="keep", corrected="new\r\ntext")
         same = answers(decision="keep", corrected="new\ntext")
         drop = answers(decision="drop")
+        pairs = [(keep, keep), (keep, fixed), (fixed, same), (drop, drop)]
+        found = reviewer_change_rates(schema(), [pair + (texts,) for pair in pairs])
+        self.assertEqual(
+            (found["corrected"]["compared"], found["corrected"]["changed"]), (3, 1)
+        )
+
+    def test_an_untouched_box_equals_the_same_text_in_another_encoding(self):
+        composed = "\u0995\u09cb"
+        parts = unicodedata.normalize("NFD", composed)
+        self.assertNotEqual(composed, parts)
+        data = schema()
+        texts = task_data_for(data, {"text": "T", "draft": composed}, "Bengali", 1)
+        untouched = answers(decision="keep")
+        retyped = answers(decision="keep", corrected=parts)
         found = reviewer_change_rates(
-            schema(), [(keep, keep), (keep, fixed), (fixed, same), (drop, drop)]
+            data, [(untouched, retyped, texts), (retyped, untouched, texts)]
         )["corrected"]
-        self.assertEqual((found["compared"], found["changed"]), (3, 1))
+        self.assertEqual((found["compared"], found["changed"]), (2, 0))
+        stats_found = question_stats(
+            data,
+            by_task((30, [untouched, retyped])),
+            {task: texts for task in range(1, 31)},
+        )["corrected"]
+        self.assertEqual(value(stats_found["agreement"]["mean_edit_distance"]), 0.0)
+
+    def test_an_empty_prefill_left_empty_is_no_answer_in_both_functions(self):
+        data = schema()
+        for draft in ("", "  \n"):
+            with self.subTest(draft=draft):
+                texts = task_data_for(data, {"text": "T", "draft": draft}, "Bengali", 1)
+                keep = answers(decision="keep")
+                counted = question_stats(data, {1: [keep, keep]}, {1: texts})
+                self.assertEqual(counted["corrected"]["answers"], 0)
+                rates = reviewer_change_rates(data, [(keep, keep, texts)])
+                self.assertEqual(rates["corrected"]["compared"], 0)
