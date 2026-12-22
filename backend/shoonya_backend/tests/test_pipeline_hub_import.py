@@ -9,8 +9,8 @@ Who reaches what:
   GET  /hub/imports/<id>/                   another organisation: 404. Not logged in: 401
   POST /hub/imports/<id>/cancel/
 
-``hub-io`` is never called: ``send_task`` is patched, and no token exists anywhere. The cancel flag goes to the test
-stack's own Redis.
+``hub-io`` is never called: ``hub.broker.send`` is patched, and no token exists anywhere. The cancel flag goes to the
+test stack's hub Redis (``HUB_BROKER_URL``), which hub-io shares with Django and nothing else.
 """
 
 import datetime
@@ -26,10 +26,9 @@ from django.test import Client, override_settings
 from django.utils import timezone
 
 from dataset.models import DatasetInstance
-from hub import contract, limits
+from hub import broker, contract, limits
 from hub.models import HubImportJob
 from shoonya_backend import throttling
-from shoonya_backend.celery import celery_app
 
 from .helpers import TenantTestCase
 from .test_pipeline_migrations import sql_of, statements, target_table
@@ -80,11 +79,13 @@ class HubCase(TenantTestCase):
         )
         self.ds_b = self.make_dataset("B data", self.other_org)
 
-        sender = mock.patch.object(celery_app, "send_task")
+        self.real_send = broker.send
+        sender = mock.patch.object(broker, "send")
         self.send = sender.start()
         self.addCleanup(sender.stop)
 
-        self.redis = redis.Redis.from_url(settings.CELERY_BROKER_URL)
+        self.redis = redis.Redis.from_url(settings.HUB_BROKER_URL)
+        self.platform_redis = redis.Redis.from_url(settings.CELERY_BROKER_URL)
         self.addCleanup(self.drop_flags)
 
     def drop_flags(self):
@@ -812,15 +813,7 @@ class LimitTests(HubCase):
 class MessageTests(HubCase):
     def sent(self):
         self.send.assert_called_once()
-        args, kwargs = self.send.call_args
-        self.assertEqual(kwargs["queue"], "hubio")
-        # a silent broker must not hold the web worker
-        timeouts = kwargs["connection"].transport_options
-        self.assertEqual(
-            (timeouts["socket_connect_timeout"], timeouts["socket_timeout"]), (2, 5)
-        )
-        name = args[0]
-        arguments = kwargs["args"]
+        name, arguments = self.send.call_args[0]
         contract.validate(name, arguments)
         return name, arguments[0]
 
@@ -903,9 +896,35 @@ class MessageTests(HubCase):
         self.assertEqual(job.mapping_json["language"], "Kokborok")
         self.assertTrue(job.options_json["dedupe"]["near"])
         # no user, address or token travels
-        wire = json.dumps(self.send.call_args[1]["args"])
+        wire = json.dumps(self.send.call_args[0][1])
         for secret in (self.owner.email, "token", "hf_", "Kokborok", "dataset"):
             self.assertNotIn(secret, wire)
+
+    def test_the_message_and_the_flag_go_to_hub_ios_redis(self):
+        """Not to the platform's broker, which hub-io cannot reach."""
+        self.send.side_effect = self.real_send
+        queue = contract.QUEUES["to_hubio"]
+        for client in (self.redis, self.platform_redis):
+            client.delete(queue)
+            self.addCleanup(client.delete, queue)
+        response = self.post(self.owner, self.inspect_body())
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertEqual(self.redis.llen(queue), 1)
+        message = json.loads(self.redis.lindex(queue, 0))
+        self.assertEqual(message["headers"]["task"], "hubio.inspect")
+        self.assertEqual(self.platform_redis.llen(queue), 0)
+
+        job = HubImportJob.objects.get(pk=response.data["id"])
+        self.assertEqual(self.post(self.owner, {}, url=cancel_url(job)).status_code, 200)
+        self.assertTrue(self.redis.exists(flag_key(job)))
+        self.assertFalse(self.platform_redis.exists(flag_key(job)))
+
+    @override_settings(HUB_BROKER_URL="")
+    def test_with_hub_io_switched_off_a_new_job_fails_at_once(self):
+        self.send.side_effect = self.real_send
+        response = self.post(self.owner, self.inspect_body())
+        self.assertEqual(response.status_code, 503, response.content)
+        self.assertEqual(HubImportJob.objects.get().state, "failed")
 
     def test_a_broker_failure_fails_the_job_and_does_not_block(self):
         self.done_inspect()
@@ -949,10 +968,18 @@ class CancelTests(HubCase):
                 self.assertEqual(job.state, state)
                 self.assertFalse(self.redis.exists(flag_key(job)))
 
+    def test_with_hub_io_switched_off_cancel_answers_503(self):
+        job = self.make_job(state="running")
+        with self.settings(HUB_BROKER_URL=""):
+            response = self.post(self.owner, {}, url=cancel_url(job))
+        self.assertEqual(response.status_code, 503, response.content)
+        job.refresh_from_db()
+        self.assertEqual(job.state, "running")
+
     def test_without_redis_nothing_changes(self):
         job = self.make_job(state="running")
         with mock.patch(
-            "hub.messages.redis_client",
+            "hub.broker.redis_client",
             side_effect=redis.ConnectionError("secret-host"),
         ):
             response = self.post(self.owner, {}, url=cancel_url(job))
