@@ -229,7 +229,7 @@ class PreviewRouteTests(SchemaRoutesCase):
         )
 
     def test_sample_fields_must_be_an_object_and_not_both_sources(self):
-        for bad in (["a"], "text", 3, True):
+        for bad in (["a"], "text", 3, True, [], "", 0, False):
             response = self.preview(sample_fields=bad)
             self.assertEqual(response.status_code, 400, bad)
         response = self.preview(
@@ -1057,6 +1057,23 @@ class BodyUnitTests(SimpleTestCase):
             b'{"a\\\\":' + b"[" * 20 + b"]" * 20 + b"}",
         ):
             self.assertEqual(self.refused(_Stream(data), len(data)), 400)
+
+    def test_an_escaped_quote_does_not_end_a_string(self):
+        data = json.dumps({"a": '"' + "[{" * 30, "b": "\\", "c": [1]}).encode()
+        self.assertEqual(self.load(data), json.loads(data))
+
+    def test_what_python_would_accept_silently_is_refused(self):
+        for data in (
+            b'{"a": 1, "a": 1}',
+            b'{"a": {"b": 1, "b": 2}}',
+            b'{"a": NaN}',
+            b'{"a": Infinity}',
+            b'{"a": -Infinity}',
+            b'{"a": 1e999}',
+            b'{"a": -1e999}',
+        ):
+            self.assertEqual(self.refused(_Stream(data), len(data)), 400, data)
+        self.assertEqual(self.load(b'{"a": 1.5e3}'), {"a": 1500.0})
 
     def test_siblings_do_not_add_depth(self):
         data = json.dumps({"a": [[1]] * 200, "b": [{}] * 200}).encode()
