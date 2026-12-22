@@ -1338,8 +1338,10 @@ def annotations_of_task_ids(task_ids):
 logger = logging.getLogger(__name__)
 
 # A pull reads the eligible tasks under a lock of the project that expires after PROJECT_LOCK_TTL, so a slow pull runs
-# beside the next one and its list may be out of date. Each task is therefore taken in a transaction of its own, which
-# checks the task again under its row lock and makes the claim and its annotation together or not at all.
+# beside the next one and its list may be out of date. Each task is therefore checked again as it is taken, in an atomic
+# block of its own that makes the claim and its annotation together or not at all. The block is a transaction, except in
+# the annotation pull of a custom project: that whole pull is one transaction under the lock of the project row
+# (schema_write_lock), each block is a savepoint of it, and no task row is locked.
 
 
 def claim_for_annotation(project, task_id, user):
@@ -1347,11 +1349,14 @@ def claim_for_annotation(project, task_id, user):
     had: somebody else took it, or ``user`` has a review or super check annotation on it."""
     try:
         with transaction.atomic():
-            task = (
-                Task.objects.select_for_update()
-                .filter(pk=task_id, task_status__in=[INCOMPLETE, UNLABELED])
-                .first()
-            )
+            rows = Task.objects.all()
+            # custom project: the project row lock already keeps its pulls apart, and locks on task rows would add up
+            # until the pull commits, in the way of (and deadlocking with) a bulk update of the tasks
+            if not is_custom_project_type(project.project_type):
+                rows = rows.select_for_update()
+            task = rows.filter(
+                pk=task_id, task_status__in=[INCOMPLETE, UNLABELED]
+            ).first()
             if task is None:
                 return False
             holders = set(task.annotation_users.values_list("pk", flat=True))
@@ -3139,6 +3144,10 @@ class ProjectViewSet(SchemaRoutesMixin, ScopedViewSetMixin, viewsets.ModelViewSe
                 {"message": "You are not assigned to review this project"},
                 status=status.HTTP_403_FORBIDDEN,
             )
+        # before the lock: a refused value must not leave it held
+        task_pull_count = project.tasks_pull_count_per_batch
+        if "num_tasks" in dict(request.data):
+            task_pull_count = parse_num_tasks(request.data["num_tasks"])
         lock_set = False
         while lock_set == False:
             if project.is_locked(REVIEW_LOCK):
@@ -3164,9 +3173,6 @@ class ProjectViewSet(SchemaRoutesMixin, ScopedViewSetMixin, viewsets.ModelViewSe
                 {"message": "No tasks available for review in this project"},
                 status=status.HTTP_404_NOT_FOUND,
             )
-        task_pull_count = project.tasks_pull_count_per_batch
-        if "num_tasks" in dict(request.data):
-            task_pull_count = parse_num_tasks(request.data["num_tasks"])
         # Sort by most recently updated annotation; temporary change
         # The ids are given as values, not as the ``tasks`` subquery: a DISTINCT inside IN was run again for every row
         # when the statistics of Postgres did not match the tables. Equal times are ordered by task id.
@@ -3339,6 +3345,10 @@ class ProjectViewSet(SchemaRoutesMixin, ScopedViewSetMixin, viewsets.ModelViewSe
                 {"message": "You are not assigned to supercheck this project"},
                 status=status.HTTP_403_FORBIDDEN,
             )
+        # before the lock: a refused value must not leave it held
+        task_pull_count = project.tasks_pull_count_per_batch
+        if "num_tasks" in dict(request.data):
+            task_pull_count = parse_num_tasks(request.data["num_tasks"])
         lock_set = False
         while lock_set == False:
             if project.is_locked(SUPERCHECK_LOCK):
@@ -3365,9 +3375,6 @@ class ProjectViewSet(SchemaRoutesMixin, ScopedViewSetMixin, viewsets.ModelViewSe
                 {"message": "No tasks available for supercheck in this project"},
                 status=status.HTTP_404_NOT_FOUND,
             )
-        task_pull_count = project.tasks_pull_count_per_batch
-        if "num_tasks" in dict(request.data):
-            task_pull_count = parse_num_tasks(request.data["num_tasks"])
 
         sup_exp_rev_tasks_count = (
             Task.objects.filter(project_id=pk)
@@ -3386,6 +3393,7 @@ class ProjectViewSet(SchemaRoutesMixin, ScopedViewSetMixin, viewsets.ModelViewSe
             (project.k_value) * sup_exp_rev_tasks_count / 100
         )
         if sup_exp_tasks_count >= max_super_check_tasks_count:
+            project.release_lock(SUPERCHECK_LOCK, cur_user)
             return Response(
                 {"message": "Maximum supercheck tasks limit reached!"},
                 status=status.HTTP_403_FORBIDDEN,
