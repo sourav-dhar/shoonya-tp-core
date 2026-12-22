@@ -86,6 +86,18 @@ minimal Celery app for the contract's messages. The Django app `backend/hub` has
 Django image is built from `./backend`, so `backend/hub/hub-contract.json` is a copy of the root file (a test keeps them
 identical). See `hubio/README.md`.
 
+## Known issues
+### "Mail all projects" (`POST /functions/download_all_projects`) does not work, and must not be fixed alone
+- **Crash:** the worker task `schedule_mail_to_download_all_projects` (`functions/tasks.py`) calls `get_proj_objs`
+  without its `language` argument and fails with `TypeError`. The request still answers that an email will follow, and
+  the task's lock stays until it times out.
+- **Reactivation risk:** adding that one argument turns on a bulk export of every project of a workspace or dataset, of
+  all project types, uploaded to Azure storage and mailed as a link. Nobody has reviewed who may get which projects, or
+  what the files hold (the generic download includes annotators' e-mail addresses). Review both first. A test
+  (`test_the_task_stays_dormant`) fails when the task starts to run.
+- **Error text mailed as a link:** `upload_all_projects_to_blob_and_get_url` returns its error messages as text (no
+  connection string, failed connection, failed zip or URL), and the task mails any non-empty text as "the link".
+
 ## Scripts
 - `deploy/linode/frontend-puller.sh` pulls signed frontend releases (verify, atomic switch, post-swap check, rollback, retention);
   `deploy/linode/frontend-puller-alert.sh` is the root helper that mails the puller's alert files. Runbook:

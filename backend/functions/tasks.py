@@ -1626,7 +1626,6 @@ def schedule_mail_to_download_all_projects(
         wid,
         0,
         did,
-        None,
     )
     if len(proj_objs) == 0 and workspace_level_projects:
         print(f"No projects found for workspace id- {wid}")
