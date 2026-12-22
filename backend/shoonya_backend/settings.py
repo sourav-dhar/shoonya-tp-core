@@ -89,6 +89,7 @@ INSTALLED_APPS = [
     "functions",
     "loging",
     "notifications",
+    "hub",
     "corsheaders",
     "import_export",
     "django_celery_results",

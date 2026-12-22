@@ -18,6 +18,10 @@ COPY ./entrypoint.sh /usr/src/backend/entrypoint.sh
 
 COPY . /usr/src/backend/
 
+# The mount point of the job volume shared with hub-io (docker-compose-linode.yml): Docker gives an empty named volume
+# the owner of the mount point of whichever container mounts it first, so both images create it for uid 10001.
+RUN install -d -o 10001 -g 10001 -m 750 /var/lib/shoonya-hub
+
 RUN ["chmod", "+x", "/usr/src/backend/entrypoint.sh"]
 
 ENTRYPOINT ["sh", "/usr/src/backend/entrypoint.sh"]
