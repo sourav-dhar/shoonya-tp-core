@@ -13,7 +13,8 @@ import needs a finished inspect of the same repository (and revision) for the sa
 job is pinned to, the licence and the configs and splits that exist.
 
 201 the job; 400 the body; 404 the dataset or job; 409 another import is running, or the job is already finished;
-413 body over 64 KB; 415 not JSON; 429 the daily limit (``retry_at``, ``Retry-After``), too many checks and previews of
+413 body over 64 KB;
+(400 also: near-de-duplication for a dataset of more than ``limits.NEAR_DEDUP_MAX_ROWS`` records); 415 not JSON; 429 the daily limit of rows or of imports (``retry_at``, ``Retry-After``), too many checks and previews of
 the organisation, or too many requests;
 503 the job could not be handed to hub-io, or the job could not be cancelled (also when hub-io is switched off).
 """
@@ -30,7 +31,7 @@ from rest_framework.decorators import action
 from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.response import Response
 
-from dataset.models import DatasetInstance
+from dataset.models import DatasetInstance, DocumentRecord
 from projects.schema_views import LimitedJSONParser
 from shoonya_backend.scope import (
     ScopedViewSetMixin,
@@ -50,10 +51,16 @@ NOT_CHECKED = (
     "Check the repository first (kind inspect), for this dataset and revision."
 )
 NOT_FOUND_THERE = "The checked repository has no such config and split."
+TOO_MANY_IMPORTS = (
+    "Your organisation has asked for %d imports in the last 24 hours, the most there can be."
+)
 ALREADY_RUNNING = "Another import of your organisation is still running."
 FINISHED = "This job has already finished."
 NOT_HANDED_OVER = "The job could not be started. Try again later."
 NOT_CANCELLED = "The job could not be cancelled. Try again later."
+TOO_MANY_FOR_NEAR = (
+    "This dataset has too many records for near-duplicate removal (at most %d). Switch it off to import."
+)
 
 
 class IsImporter(BasePermission):
@@ -67,6 +74,21 @@ class IsImporter(BasePermission):
 
 def _refuse(message, code=status.HTTP_400_BAD_REQUEST, **extra):
     return Response(dict(message=message, **extra), status=code)
+
+
+def _retry_later(message, retry_at, now, **extra):
+    """A 429 that says when to ask again; ``retry_at`` None when it never helps."""
+    response = _refuse(
+        message,
+        status.HTTP_429_TOO_MANY_REQUESTS,
+        retry_at=None
+        if retry_at is None
+        else retry_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        **extra
+    )
+    if retry_at is not None:
+        response["Retry-After"] = str(math.ceil((retry_at - now).total_seconds()))
+    return response
 
 
 def job_data(job, results=True):
@@ -182,15 +204,26 @@ class HubImportJobViewSet(ScopedViewSetMixin, viewsets.GenericViewSet):
             job.source_license = check.source_license
             job.gated = check.gated
         if job.kind == HubImportJob.IMPORT:
+            if job.options_json["dedupe"]["near"]:
+                records = DocumentRecord.objects.filter(instance_id=dataset).count()
+                if records > limits.NEAR_DEDUP_MAX_ROWS:
+                    return _refuse(TOO_MANY_FOR_NEAR % limits.NEAR_DEDUP_MAX_ROWS)
             refusal = self._over_limit(job)
             if refusal is not None:
                 return refusal
         try:
             with transaction.atomic():
+                now = timezone.now()
                 if job.kind != HubImportJob.IMPORT:
-                    refusal = limits.over_check_limit(job.organization_id, timezone.now())
+                    refusal = limits.over_check_limit(job.organization_id, now)
                     if refusal is not None:
                         return _refuse(refusal, status.HTTP_429_TOO_MANY_REQUESTS)
+                else:
+                    retry_at = limits.over_import_count(job.organization_id, now)
+                    if retry_at is not None:
+                        return _retry_later(
+                            TOO_MANY_IMPORTS % limits.DAILY_IMPORTS, retry_at, now
+                        )
                 job.save()
         except IntegrityError as error:
             if "hub_one_active_import" not in str(error):
@@ -222,18 +255,13 @@ class HubImportJobViewSet(ScopedViewSetMixin, viewsets.GenericViewSet):
         if over is None:
             return None
         rows_left, retry_at = over
-        response = _refuse(
+        return _retry_later(
             "The daily limit of imported rows of your organisation is reached (%d rows left)."
             % rows_left,
-            status.HTTP_429_TOO_MANY_REQUESTS,
+            retry_at,
+            now,
             rows_left=rows_left,
-            retry_at=None
-            if retry_at is None
-            else retry_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
         )
-        if retry_at is not None:
-            response["Retry-After"] = str(math.ceil((retry_at - now).total_seconds()))
-        return response
 
     def list(self, request):
         """The jobs of one dataset, newest first."""

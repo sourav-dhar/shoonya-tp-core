@@ -3,7 +3,9 @@
 * one import holds at most ``HUB_IMPORT_MAX_ROWS`` rows: 20,000, and a server can only lower it;
 * an organisation imports at most ``HUB_IMPORT_DAILY_ROWS`` rows (100,000) in any 24 hours. The rows of a job count
   until 24 hours after it ended (none of them was saved later), and as long as it has not ended;
-* an organisation has one import at a time (checks and previews of a repository are not imports).
+* an organisation has one import at a time (checks and previews of a repository are not imports);
+* and asks for at most ``DAILY_IMPORTS`` of them in any 24 hours, whatever they save: one whose filters keep nothing
+  uses no rows, but holds hub-io's only worker for as long as it searches.
 
 Checks and previews of a repository are not imports and have caps of their own: an organisation has at most
 ``OPEN_CHECKS`` unfinished ones and asks for at most ``DAILY_CHECKS`` in 24 hours.
@@ -26,8 +28,15 @@ DEFAULT_ROWS = 1000
 DAY = datetime.timedelta(hours=24)
 OPEN_CHECKS = 20
 DAILY_CHECKS = 200
+#: near de-duplication keeps the fingerprint of every record of the dataset in memory (about 0.4 GB for a million,
+#: measured in the review of pull request 41), so it is only offered up to this many records
+NEAR_DEDUP_MAX_ROWS = 200000
+#: and a running import compares with no more than this many, the newest ones: its own rows come on top
+NEAR_INDEX_MAX_ROWS = NEAR_DEDUP_MAX_ROWS + ROWS_PER_IMPORT
+DAILY_IMPORTS = 20
 #: the first key of the advisory locks of this module; the second is the organisation
 CHECKS_LOCK = 0x68756231
+IMPORTS_LOCK = 0x68756232
 
 
 def max_rows():
@@ -69,6 +78,23 @@ def over_daily_limit(organization_id, rows, now):
         if used + rows <= limit:
             return left, ended_at + DAY
     return left, None
+
+
+def over_import_count(organization_id, now):
+    """None when one more import may be asked for, else when the next one may. Call it in the transaction that saves
+    the job, as ``over_check_limit``."""
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_xact_lock(%s, %s)", [IMPORTS_LOCK, organization_id])
+    asked = (
+        HubImportJob.objects.filter(
+            organization_id=organization_id, kind=HubImportJob.IMPORT, created_at__gt=now - DAY
+        )
+        .order_by("-created_at")
+        .values_list("created_at", flat=True)
+    )
+    # the oldest of the newest DAILY_IMPORTS: when it leaves the window there is room again
+    last = list(asked[DAILY_IMPORTS - 1 : DAILY_IMPORTS])
+    return last[0] + DAY if last else None
 
 
 def over_check_limit(organization_id, now):

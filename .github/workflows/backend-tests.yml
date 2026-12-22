@@ -126,6 +126,14 @@ jobs:
           docker compose -f docker-compose-test.yml up -d --build --wait hubio
           docker compose -f docker-compose-test.yml run --rm web python manage.py hub_ping
 
+      # A whole import with only Hugging Face made up: routes, hub-io worker, celery-hub, Postgres, DocumentRecords;
+      # a killed worker's job is resumed, another is cancelled (scripts/ci/hub_roundtrip.sh).
+      - name: Import round trip with a made-up Hugging Face
+        timeout-minutes: 8
+        run: |
+          docker compose -f docker-compose-test.yml down -v
+          sh scripts/ci/hub_roundtrip.sh
+
       - name: Tear down the test stack
         if: ${{ always() }}
         run: docker compose -f docker-compose-test.yml down -v

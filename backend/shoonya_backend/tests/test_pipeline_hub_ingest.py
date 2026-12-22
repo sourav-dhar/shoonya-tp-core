@@ -14,6 +14,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import tracemalloc
 import uuid
 from pathlib import Path
 from unittest import mock
@@ -25,7 +26,7 @@ from django.test import override_settings
 from django.utils import timezone
 
 from dataset.models import DatasetInstance, DocumentRecord
-from hub import contract, jobfiles, limits, worker
+from hub import contract, ingest, jobfiles, limits, worker
 from hub import tasks as answers
 from hub import import_tasks as tasks
 from hub.models import HubImportJob
@@ -322,6 +323,41 @@ class IngestTests(JobCase):
         self.assertEqual(job.progress_json["errors"], 4)
         record = self.records().get()
         self.assertEqual(record.external_id, str(2 ** 53))
+
+    def test_a_deeply_nested_line_is_not_parsed(self):
+        """Python 3.7 cannot always come back from the recursion a deeply nested line takes: a finalizer that happens to
+        run down there ends the whole process (seen in CI, pull request 44)."""
+        job = self.import_job()
+        deep = [b"[" * 100000, b'{"row_index": 0, "cells": {"text": ' + b"[" * 200 + b"]" * 200 + b"}}"]
+        with mock.patch("hub.ingest.json", wraps=json) as seen_by_ingest:
+            self.ingest(job, 0, deep)
+        seen_by_ingest.loads.assert_not_called()
+        self.assertEqual(job.progress_json["errors"], 2)
+        # brackets inside a text are not nesting, also after an escaped quote
+        self.ingest(job, 1, [row(1, 'a "quoted \\" ' + "[{" * 500)])
+        self.assertEqual(job.progress_json["errors"], 2)
+        self.assertEqual(self.records().count(), 1)
+
+    def test_finding_the_depth_of_a_line_takes_little_memory(self):
+        """A pattern that repeats a group keeps a state per repetition (8 MiB of escapes took over a GB), and ``re.sub``
+        keeps a piece between any two strings (review of pull request 44)."""
+        size = jobfiles.MAX_LINE_BYTES - 100
+        start = b'{"row_index": 0, "cells": {"text": "'
+        for name, line in (
+            ("escaped quotes", start + b'\\"' * (size // 2) + b'"}}'),
+            ("escaped backslashes", start + b"\\\\" * (size // 2) + b'"}}'),
+            ("millions of strings", b'x""' * (size // 3)),
+        ):
+            with self.subTest(name):
+                self.assertLessEqual(len(line), jobfiles.MAX_LINE_BYTES)
+                tracemalloc.start()
+                try:
+                    too_deep = ingest._too_deep(line)
+                    peak = tracemalloc.get_traced_memory()[1]
+                finally:
+                    tracemalloc.stop()
+                self.assertFalse(too_deep)
+                self.assertLess(peak, 5 * len(line))
 
     def test_no_more_than_the_row_cap_is_ever_saved(self):
         job = self.import_job(options={"row_cap": 3})

@@ -1,0 +1,64 @@
+#!/bin/sh
+# The whole way of an import on the throwaway test stack, with only Hugging Face made up: the Django routes, hub-io's
+# Redis, a hub-io worker (hubio/tests/fake_hub_worker.py), `celery -A hub.worker`, Postgres, and DocumentRecords at the
+# end. Also: the `hub_import` command, a killed worker whose job is resumed, and a cancel.
+#
+#   sh scripts/ci/hub_roundtrip.sh            # from the repository root; `down -v` afterwards is the caller's job
+#
+# COMPOSE overrides the compose command (another project name or extra files).
+set -eu
+COMPOSE=${COMPOSE:-docker compose -f docker-compose-test.yml}
+worker=
+
+step() { $COMPOSE run --rm -T web python /usr/src/scripts/ci/hub_roundtrip.py "$@"; }
+
+start_hubio() { # environment settings for the made-up worker
+    worker=$($COMPOSE run -d -T "$@" hubio python tests/fake_hub_worker.py | tail -n 1)
+}
+
+stop_hubio() {
+    docker kill "$worker" >/dev/null
+    docker rm "$worker" >/dev/null
+    worker=
+}
+
+finish() {
+    status=$?
+    if [ "$status" != 0 ]; then
+        echo "--- hub-io (made-up Hugging Face) ---"
+        [ -z "$worker" ] || docker logs --tail 60 "$worker" 2>&1 || true
+        echo "--- celery-hub ---"
+        $COMPOSE logs --tail 60 celery-hub || true
+    fi
+    [ -z "$worker" ] || stop_hubio
+    exit "$status"
+}
+trap finish EXIT
+
+$COMPOSE up -d --wait db redis hubredis
+$COMPOSE run --rm -T web python manage.py migrate --noinput -v 0
+$COMPOSE up -d celery-hub
+
+start_hubio -e FAKE_HANG_AT=700
+ids=$(step prepare_command | tail -n 1)
+owner=${ids% *}
+dataset=${ids#* }
+$COMPOSE run --rm -T web python manage.py hub_import --as-user "$owner" --dataset "$dataset" --repo fake/kokborok \
+    --config trp_Latn --split train --rows 50 --seed 7 --language Kokborok \
+    --text-column translation_trp --external-id-column id --accept-license --timeout 90
+step command_done
+
+step start_resume
+stop_hubio
+start_hubio -e FAKE_PACE_SECONDS=0.2
+step finish_resume
+# rows of the chunk that was saved before the kill are not read again
+if docker logs "$worker" 2>&1 | grep -E 'rows offset=(0|100|200|300|400) length=100'; then
+    echo "the resumed job read saved rows again" >&2
+    exit 1
+fi
+stop_hubio
+
+start_hubio -e FAKE_PACE_SECONDS=1
+step cancel
+echo "hub round trip: ok"

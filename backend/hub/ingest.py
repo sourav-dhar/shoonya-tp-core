@@ -30,6 +30,13 @@ MAX_EXTERNAL_ID = 255
 #: parsed JSON takes many times its size, so the values of a line are bounded before it is parsed (as hubio/viewer.py
 #: does). Commas and brackets inside texts count too: a cell of 100,000 characters has a few thousand
 MAX_LINE_VALUES = 200000
+#: a row is an object of cells; far below Python's recursion limit. Python 3.7 cannot always come back from the
+#: recursion a deeply nested line takes: a finalizer that happens to run down there ends the process
+MAX_DEPTH = 100
+#: a JSON string (also one that is not closed), once the escapes are taken out of the line, or a bracket. No pattern
+#: that repeats a group here: it keeps a state per repetition, over a GB for 8 MiB of escapes
+_STRING_OR_BRACKET = re.compile(rb'"[^"]*"?|[\[\]{}]')
+_QUOTE, _OPENING = ord('"'), b"[{"
 #: reading a number takes time that grows with the square of its length; no real one has this many digits
 MAX_DIGITS = 100
 MASK = (1 << 64) - 1
@@ -71,9 +78,27 @@ def _whole_number(digits):
     return int(digits)
 
 
+def _too_deep(line):
+    """Whether objects and lists are nested deeper than ``MAX_DEPTH``, or close more often than they open."""
+    depth = 0
+    # escaped backslashes first: every quote that is then left opens or closes a string
+    bare = line.replace(b"\\\\", b"").replace(b'\\"', b"")
+    # one match at a time, and only its first byte is looked at: nothing is collected or copied
+    for match in _STRING_OR_BRACKET.finditer(bare):
+        first = bare[match.start()]
+        if first == _QUOTE:
+            continue
+        depth += 1 if first in _OPENING else -1
+        if not 0 <= depth <= MAX_DEPTH:
+            return True
+    return False
+
+
 def _parse(line):
     """The row of a line, or None when it is not one."""
     if line is None or line.count(b",") + line.count(b"[") + line.count(b"{") > MAX_LINE_VALUES:
+        return None
+    if _too_deep(line):
         return None
     try:
         row = json.loads(line.decode("utf-8"), parse_int=_whole_number)
@@ -149,9 +174,11 @@ def load(job, handle):
     near = None
     if dedupe.get("near"):
         # read for every chunk, not kept by the worker: rows of a chunk that was rolled back must not count
+        # bounded also when the dataset grew while the job ran: then only the newest records are compared
+        newest = mine.exclude(simhash=None).order_by("-pk").values_list("simhash", flat=True)
         near = NearIndex(
             dedupe.get("near_distance", DEFAULT_NEAR_DISTANCE),
-            mine.exclude(simhash=None).values_list("simhash", flat=True).iterator(),
+            newest[: limits.NEAR_INDEX_MAX_ROWS].iterator(),
         )
     done = dict.fromkeys(
         (
