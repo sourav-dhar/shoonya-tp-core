@@ -10,7 +10,8 @@ The rules, and when they stay silent:
 
 * ``same_as_source``: the answer is a text of the record, spaces and composition aside, and has letters. A pre-filled
   box left as it was is ordinary and says nothing, unless the form asked for a change (the box is shown on a
-  condition) or wants a rewrite of the text that is annotated (required, pre-filled from the primary field).
+  condition) or wants a rewrite of the text that is annotated (required, pre-filled from the primary field). A
+  change of only spaces or capitals is a change.
 * ``wrong_script``: more than half of the letters are outside the scripts of the language the answer is written in:
   what the record declares (``target_dialect``, ``target_language``), or else the project's target language. The
   record's own language describes its source, so it counts only for a correction of a text that is itself written in
@@ -52,6 +53,11 @@ def _squash(text):
     return "".join(unicodedata.normalize("NFC", text).split()).casefold()
 
 
+def _spacing_aside(text):
+    """As ``_squash``, but the places of the spaces and the capitals stay: putting them right is a correction."""
+    return " ".join(unicodedata.normalize("NFC", text).split())
+
+
 def _letter_scripts(text):
     """The script of every letter of ``text``: the first word of its Unicode name."""
     return [
@@ -87,23 +93,28 @@ def _answer_language(schema, question, task_data, project_language):
                 if declared:
                     # a declared language that is not known is not guessed around
                     return _known(declared)
-    if project_language:
-        return _known(project_language)
+    prefill = ""
     if question.prefill_field is not None:
-        language = _known(task_data.get("language"))
         prefill = _shown(task_data, question.prefill_field)
-        if language and _letter_scripts(prefill):
-            if not _mostly_foreign(prefill, language[1]):
-                return language
+    lettered = bool(_letter_scripts(prefill))
+    if project_language:
+        language = _known(project_language)
+        # a corrected text that is itself in another script is not in the project's target language
+        if not language or not lettered or not _mostly_foreign(prefill, language[1]):
+            return language
+    language = _known(task_data.get("language"))
+    if language and lettered and not _mostly_foreign(prefill, language[1]):
+        return language
     return None
 
 
 def _copied_field(schema, question, answer, task_data):
-    """The title of the record's text that ``answer`` repeats, or None."""
+    """The title of the record's text that ``answer`` repeats, or None. The pre-fill is judged apart."""
     squashed = _squash(answer)
     for field in schema.fields:
         if (
             field.type != "metadata"
+            and field.name != question.prefill_field
             and _squash(_shown(task_data, field.name)) == squashed
         ):
             return field.title
@@ -139,7 +150,8 @@ def _reference(schema, question, task_data):
 def _about(schema, question, answer, task_data, project_language, other_script):
     """``(code, reason)`` for one answer."""
     if question.prefill_field is not None:
-        if _squash(answer) == _squash(_shown(task_data, question.prefill_field)):
+        prefill = _shown(task_data, question.prefill_field)
+        if _spacing_aside(answer) == _spacing_aside(prefill):
             if _asks_for_a_change(schema, question):
                 yield "same_as_source", "the text was not changed."
             return
