@@ -75,7 +75,9 @@ class SameAsSourceTests(WritingCase):
         self.assertEqual(self.written(spaced), ["same_as_source"])
         # one letter composed, and the same letter as two code points
         self.assertEqual(
-            self.written("cafe\u0301 by the old river", "Mizo", "caf\u00e9 by the old river"),
+            self.written(
+                "cafe\u0301 by the old river", "Mizo", "caf\u00e9 by the old river"
+            ),
             ["same_as_source"],
         )
 
@@ -91,7 +93,13 @@ class SameAsSourceTests(WritingCase):
 
 class WrongScriptTests(WritingCase):
     def test_bengali_script_dialects(self):
-        for dialect in ("Sylheti", "Khas Bangla", "Noakhali", "Chittagonian", "Cumilla"):
+        for dialect in (
+            "Sylheti",
+            "Khas Bangla",
+            "Noakhali",
+            "Chittagonian",
+            "Cumilla",
+        ):
             self.assertEqual(self.written(ENGLISH, dialect), ["wrong_script"], dialect)
             self.assertEqual(self.written(SYLHETI, dialect), [], dialect)
 
@@ -108,7 +116,10 @@ class WrongScriptTests(WritingCase):
 
     def test_the_message_names_the_question_and_the_language_and_nothing_sent(self):
         data = task_data_for(
-            self.schema, {"source": BENGALI, "target_dialect": " sylheti "}, "Bengali", 1
+            self.schema,
+            {"source": BENGALI, "target_dialect": " sylheti "},
+            "Bengali",
+            1,
         )
         items = [
             chosen("can_write", "written", "source"),
@@ -129,9 +140,7 @@ class WrongScriptTests(WritingCase):
     def test_an_annotator_who_says_roman_or_mixed_is_believed(self):
         for script in ("romanised", "mixed"):
             self.assertEqual(self.written(ROMAN, script=script), [], script)
-        self.assertEqual(
-            self.written(ROMAN, script="bengali_script"), ["wrong_script"]
-        )
+        self.assertEqual(self.written(ROMAN, script="bengali_script"), ["wrong_script"])
 
     def test_digits_and_signs_are_in_no_script(self):
         self.assertEqual(self.written("12345 !!! 67890 ??? 12345 ///"), [])
@@ -168,8 +177,15 @@ class LengthTests(WritingCase):
 
     def test_up_to_three_times_shorter_or_longer_is_ordinary(self):
         source = "ক" * 30
-        for length, expected in ((9, ["very_short"]), (10, []), (90, []), (91, ["very_long"])):
-            self.assertEqual(self.written("খ" * length, source=source), expected, length)
+        for length, expected in (
+            (9, ["very_short"]),
+            (10, []),
+            (90, []),
+            (91, ["very_long"]),
+        ):
+            self.assertEqual(
+                self.written("খ" * length, source=source), expected, length
+            )
 
     def test_a_short_source_says_little_about_a_short_answer(self):
         self.assertEqual(self.written("অয়", source="হ্যাঁ।"), [])
@@ -195,7 +211,9 @@ class CorrectionTests(Case):
     """Pre-filled boxes: ``corrected`` of ``translation_correctness`` (asked for only when something is wrong) and of
     ``dialect_validation`` (always there, optional)."""
 
-    def translation(self, text, is_correct="has_errors", target_language="Bengali", **kwargs):
+    def translation(
+        self, text, is_correct="has_errors", target_language="Bengali", **kwargs
+    ):
         schema = preset_schema("translation_correctness")
         items = [
             chosen("is_correct", is_correct, "translation"),
@@ -246,7 +264,12 @@ class CorrectionTests(Case):
                 "format": 1,
                 "title": "Rewrite",
                 "fields": [
-                    {"name": "text", "title": "Sentence", "type": "text", "primary": True}
+                    {
+                        "name": "text",
+                        "title": "Sentence",
+                        "type": "text",
+                        "primary": True,
+                    }
                 ],
                 "questions": [
                     {
@@ -260,7 +283,9 @@ class CorrectionTests(Case):
             }
         )
         items = [answer("rewrite", BENGALI, "text")]
-        self.assertEqual(self.codes(schema, items, {"text": BENGALI}), ["same_as_source"])
+        self.assertEqual(
+            self.codes(schema, items, {"text": BENGALI}), ["same_as_source"]
+        )
 
 
 class CommentTests(Case):

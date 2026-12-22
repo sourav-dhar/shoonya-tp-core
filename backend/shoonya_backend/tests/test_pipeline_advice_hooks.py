@@ -61,9 +61,7 @@ class AdviceCase(CustomProjectCase):
         for record in self.records:
             record.fields_json = {"source": SOURCE}
             record.save()
-        self.project = self.made(
-            self.create(self.manager, self.body(schema=SCHEMA))
-        )
+        self.project = self.made(self.create(self.manager, self.body(schema=SCHEMA)))
         self.project.project_stage = SUPERCHECK_STAGE
         self.project.is_published = True
         self.project.save(update_fields=["project_stage", "is_published"])
@@ -249,7 +247,9 @@ class NeverBlocksTests(AdviceCase):
         row = self.row()
         with mock.patch("tasks.result_checks.advise", return_value=[]):
             self.patch(row, "labeled", COPIED)
-        plain = Annotation.objects.filter(pk=row.pk).values("result", "annotation_status")
+        plain = Annotation.objects.filter(pk=row.pk).values(
+            "result", "annotation_status"
+        )
         plain = list(plain)
         self.patch(row, "labeled", COPIED)
         self.assertEqual(

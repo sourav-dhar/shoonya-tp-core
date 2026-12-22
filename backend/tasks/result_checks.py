@@ -5,16 +5,21 @@ reaches ``Annotation.result`` goes through here: the create and update routes of
 admin. Find and replace refuses custom projects instead. Projects of the fixed types are not touched.
 """
 
+import logging
+
 from django.http import QueryDict
 from rest_framework import status
 from rest_framework.response import Response
 
+from projects.annotation_schema.advice import advise
 from projects.annotation_schema.results import (
     ResultRefused,
     check_result,
     is_submission,
 )
 from projects.label_config_source import active_schema, is_custom_project_type
+
+logger = logging.getLogger(__name__)
 
 #: the two ways of sending work back copy the result of the row onto the row below it
 _SENDING_BACK = ("to_be_revised", "rejected")
@@ -63,3 +68,28 @@ def refuse_or_clean_result(request, task, annotation=None):
     except ResultRefused as refused:
         return _refusal(refused.message)
     return None
+
+
+def add_advice(request, task, response, partial):
+    """For a write of an annotation of ``task`` that has been stored: where it hands work in, put the advice on its
+    answers (card P8-3) into ``response.data["advice"]``; no key when there is nothing to say. It is advice: nothing
+    that goes wrong here fails the request, whose answer is saved by now."""
+    try:
+        project = task.project_id
+        if not is_custom_project_type(project.project_type) or not is_submission(
+            request.data, partial
+        ):
+            return
+        advice = advise(
+            active_schema(project),
+            request.data.get("result"),
+            task.data or {},
+            project.tgt_language,
+        )
+        if advice:
+            response.data["advice"] = advice
+    except Exception as error:
+        # the type only: a message or a traceback could quote a record or an answer
+        logger.error(
+            "No advice for an annotation of task %s: %s", task.pk, type(error).__name__
+        )

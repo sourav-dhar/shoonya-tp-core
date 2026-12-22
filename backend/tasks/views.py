@@ -58,7 +58,7 @@ from tasks.serializers import (
     TaskAnnotationSerializer,
 )
 from tasks.utils import query_flower
-from tasks.result_checks import refuse_or_clean_result
+from tasks.result_checks import add_advice, refuse_or_clean_result
 from notifications.views import createNotification
 from notifications.utils import get_userids_from_project_id
 
@@ -1819,6 +1819,7 @@ class AnnotationViewSet(
 
             # not the whole row: a publish that was waiting for this annotation's commit has rewritten ``data``
             task.save(update_fields=["task_status", "correct_annotation"])
+        add_advice(request, task, annotation_response, partial=False)
         return annotation_response
 
     def create_review_annotation(self, request):
@@ -1897,6 +1898,7 @@ class AnnotationViewSet(
             task.task_status = REVIEWED
             task.save()
 
+        add_advice(request, task, annotation_response, partial=False)
         return annotation_response
 
     def partial_update(self, request, pk=None):
@@ -2587,6 +2589,7 @@ class AnnotationViewSet(
                     task.correct_annotation = None
                     task.save()
         annotation_response.data["message"] = response_message
+        add_advice(request, annotation_obj.task, annotation_response, partial=True)
         return annotation_response
 
     def destroy(self, request, pk=None):
