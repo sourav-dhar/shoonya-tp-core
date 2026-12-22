@@ -785,11 +785,12 @@ class ExportInPlaceTests(ExportCase):
         )
 
     def test_a_task_sent_back_while_the_export_runs_is_not_marked_exported(self):
-        self.annotated(self.tasks[0])
+        annotation = self.annotated(self.tasks[0])
         chunks = custom_export._chunks
 
         def sent_back_after_the_ids_were_read(items):
-            self.finish(self.tasks[0], "incomplete", None)
+            # sent back for revision: the answer stays where it is, only the status says it is not finished
+            self.finish(self.tasks[0], "incomplete", annotation)
             return chunks(items)
 
         with mock.patch.object(
