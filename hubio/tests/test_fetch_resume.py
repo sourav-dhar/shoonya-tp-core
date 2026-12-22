@@ -223,6 +223,18 @@ def test_a_partial_split_is_sampled_within_what_can_be_read_and_reported(run):
     assert max(offset + n for offset, n in hub.calls) <= 300
 
 
+def test_a_complete_split_beside_one_read_in_part_is_not_reported_as_partial(run):
+    """As the real viewer answers for allenai/c4 `en`: `train` is cut, `validation` is complete, and `partial` is true
+    for the answer as a whole."""
+    messages = run(FakeHf(num_rows=300, cut_elsewhere=10**9), row_cap=50)
+    assert summary(messages) == {"requested": 50, "found": 50, "chunks": 1}
+
+
+def test_a_partial_answer_without_any_estimate_counts_for_the_split(run):
+    messages = run(FakeHf(num_rows=300, partial=True), row_cap=50)
+    assert summary(messages)["partial"] is True
+
+
 # ---- filters and the call budget ----
 
 

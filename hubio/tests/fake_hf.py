@@ -46,11 +46,13 @@ class FakeHf:
 
     def __init__(
         self, num_rows=222, row=default_row, features=None, sha=SHA, partial=False, estimated=None, gated=False,
-        on_rows=None,
+        on_rows=None, cut_elsewhere=None,
     ):
         self.num_rows, self.row, self.sha = num_rows, row, sha
         self.features = features or FEATURES
         self.partial, self.estimated, self.gated = partial, estimated, gated
+        #: the estimated rows of another split of the config that the viewer reads only in part
+        self.cut_elsewhere = cut_elsewhere
         self.on_rows = on_rows
         #: the path of every request, and (offset, length) of every `/rows` call
         self.paths, self.calls = [], []
@@ -77,7 +79,11 @@ class FakeHf:
         if path == "/size":
             entry = {"dataset": REPO, "config": CONFIG, "split": SPLIT, "num_rows": self.num_rows}
             entry["estimated_num_rows"] = self.estimated
-            return answer({"size": {"splits": [entry]}, "partial": self.partial}, revision=self.sha)
+            listed, partial = [entry], self.partial
+            if self.cut_elsewhere:
+                listed.append(dict(entry, split="other", num_rows=10, estimated_num_rows=self.cut_elsewhere))
+                partial = True  # the viewer says it of the whole answer
+            return answer({"size": {"splits": listed}, "partial": partial}, revision=self.sha)
         assert path == "/rows", path
         query = request.url.params
         offset, length = int(query["offset"]), int(query["length"])
