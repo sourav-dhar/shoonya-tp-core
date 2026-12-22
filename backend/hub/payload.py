@@ -36,6 +36,7 @@ MAX_EQUALS_LENGTH = 1000
 #: the key the primary text is stored under, which exact de-duplication hashes
 TEXT_KEY = "text"
 LANGUAGES = frozenset(code for code, _ in LANG_CHOICES)
+_COMMIT = re.compile("[0-9a-fA-F]{40}")
 
 # NUL and unpaired surrogates: Postgres refuses them in text and in JSON
 _UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
@@ -110,6 +111,9 @@ def clean(data):
             "revision is not a branch, tag or commit.",
         )
         cleaned["revision"] = data["revision"]
+        # a commit is written in small letters, as Hugging Face answers it
+        if _COMMIT.fullmatch(cleaned["revision"]):
+            cleaned["revision"] = cleaned["revision"].lower()
     for key in ("config", "split"):
         if key in required:
             _need(_fits(key, data[key]), "%s is not a %s name." % (key, key))

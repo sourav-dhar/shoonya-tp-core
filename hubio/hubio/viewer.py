@@ -13,8 +13,11 @@ import re
 from hubio import columns, egress
 
 MIB = 1024**2
-MAX_JSON_BYTES = 16 * MIB
-MAX_ROWS_BYTES = 32 * MIB
+# the container has 512 MB, and parsed JSON takes many times its size: the answers and the number of values in them
+# are both limited
+MAX_JSON_BYTES = 4 * MIB
+MAX_ROWS_BYTES = 8 * MIB
+MAX_JSON_ELEMENTS = 1_000_000
 PREVIEW_ROWS = 20
 PREVIEW_CHARS = 1000
 # the limits of hub-contract.json
@@ -35,14 +38,16 @@ MESSAGES = {
     "unavailable": "Hugging Face could not answer. Try again later.",
     "viewer_unavailable": "The dataset viewer of Hugging Face cannot show this dataset.",
     "source_changed": "The dataset changed on Hugging Face since it was checked. Check the repository again.",
+    "viewer_behind": "The dataset viewer of Hugging Face has not caught up with the latest commit of this dataset. "
+    "Try again later.",
     "bad_response": "Hugging Face gave an answer that could not be read.",
     "too_large": "The answer of Hugging Face is too large.",
     "network": "Hugging Face could not be reached. Try again later.",
     "timeout": "The job took too long and was stopped.",
     "internal": "The job failed unexpectedly.",
 }
-#: a viewer failure that says nothing about the dataset: try again, rather than report that it cannot be viewed
-TEMPORARY = ("rate_limited", "unavailable")
+#: the revisions the viewer serves: it has no other than the current main
+MAIN = (None, "main", "refs/heads/main")
 
 
 class Failure(Exception):
@@ -61,8 +66,12 @@ def _get(http, base, path, query, max_bytes):
 
 
 def _body(response):
+    content = response.content
+    # counts commas and brackets inside strings too: far below the limit for any dataset seen
+    if content.count(b",") + content.count(b"[") + content.count(b"{") > MAX_JSON_ELEMENTS:
+        raise Failure("too_large")
     try:
-        body = json.loads(response.content)
+        body = json.loads(content)
     except (ValueError, RecursionError):
         body = None
     if not isinstance(body, dict):
@@ -105,29 +114,52 @@ def _listed(entries):
             yield names, entry
 
 
-def _splits(http, repo_id, sha):
-    """The configs and splits the viewer can read at commit `sha`, with their row counts; none if it cannot."""
-    query = [("dataset", repo_id)]
-    try:
-        listed = _viewer(http, "splits", query, sha, MAX_JSON_BYTES)
-    except Failure as failure:
-        if failure.code in TEMPORARY or failure.code == "bad_response":
+def _splits(http, repo_id, sha, closed, main):
+    """The configs and splits the viewer can read at commit `sha`, with their row counts; none if it cannot.
+
+    "Cannot" is stored with the job, so it is only reported when it will stay so: the viewer has nothing for this
+    dataset, refuses a `closed` one (gated or private; there is no token) or was asked about a revision that is not
+    `main`. A viewer that is behind `main`, or refuses an open dataset, fails the job: it can be tried again.
+    """
+
+    def read(endpoint):
+        try:
+            return _viewer(http, endpoint, [("dataset", repo_id)], sha, MAX_JSON_BYTES)
+        except Failure as failure:
+            if failure.code == "viewer_unavailable" or (failure.code == "not_accessible" and closed):
+                return None
+            if failure.code == "source_changed":
+                if not main:
+                    return None
+                raise Failure("viewer_behind") from None
             raise
+
+    listed = read("splits")
+    if listed is None:
         return []
     names = [pair for pair, _ in _listed(listed.get("splits"))][:MAX_SPLITS]
-    counts = {}
-    if names:
-        try:
-            size = _viewer(http, "size", query, sha, MAX_JSON_BYTES).get("size")
-        except Failure as failure:
-            if failure.code in TEMPORARY or failure.code == "bad_response":
-                raise
-            size = {"splits": []}
-        for pair, entry in _listed(size.get("splits") if isinstance(size, dict) else None):
-            rows = entry.get("num_rows")
-            if type(rows) is int and rows >= 0:
-                counts[pair] = rows
-    return [{"config": config, "split": split, "num_rows": counts.get((config, split))} for config, split in names]
+    if not names:
+        return []
+    size = read("size")
+    counts, estimates, partial = {}, {}, False
+    if size is not None:
+        partial = size.get("partial") is True
+        sizes = size.get("size")
+        for pair, entry in _listed(sizes.get("splits") if isinstance(sizes, dict) else None):
+            for found, key in ((counts, "num_rows"), (estimates, "estimated_num_rows")):
+                number = entry.get(key)
+                if type(number) is int and number >= 0:
+                    found[pair] = number
+    splits = []
+    for pair in names:
+        split = {"config": pair[0], "split": pair[1], "num_rows": counts.get(pair)}
+        # `num_rows` is what can be read. The viewer converts only the start of a large split and estimates the rest
+        if pair in estimates:
+            split.update(partial=True, estimated_num_rows=estimates[pair])
+        elif partial and not estimates:
+            split["partial"] = True
+        splits.append(split)
+    return splits
 
 
 def inspect(http, spec):
@@ -147,11 +179,12 @@ def inspect(http, spec):
     sha = info.get("sha")
     if not isinstance(sha, str) or not SHA.fullmatch(sha):
         raise Failure("bad_response")
-    splits = _splits(http, spec["repo_id"], sha)
+    private, gated = bool(info.get("private")), bool(info.get("gated"))  # gated: false, "auto" or "manual"
+    splits = _splits(http, spec["repo_id"], sha, private or gated, spec.get("revision") in MAIN)
     return {
         "revision_sha": sha,
-        "private": bool(info.get("private")),
-        "gated": bool(info.get("gated")),  # false, "auto" or "manual"
+        "private": private,
+        "gated": gated,
         "license": _license(info.get("cardData")),
         "viewer": bool(splits),
         "splits": splits,
@@ -178,13 +211,17 @@ def preview(http, spec):
         ("length", PREVIEW_ROWS),
     ]
     body = _viewer(http, "rows", query, spec["revision_sha"], MAX_ROWS_BYTES)
+    code = "bad_response"
     try:
         planned = columns.plan(body["features"])
-        rows = [columns.flatten(planned, entry["row"]) for entry in body["rows"][:PREVIEW_ROWS]]
-        return {
-            "columns": [{"name": column.name, "type": column.type} for column in planned],
-            "rows": [{name: _cell(value) for name, value in row.items()} for row in rows],
-        }
+        rows = []
+        for entry in body["rows"][:PREVIEW_ROWS]:
+            # cut row by row: only one row is ever held at its full size
+            flat = columns.flatten(planned, entry["row"])
+            rows.append({name: _cell(value) for name, value in flat.items()})
+        return {"columns": [{"name": column.name, "type": column.type} for column in planned], "rows": rows}
+    except columns.RowTooLarge:
+        code = "too_large"
     except (KeyError, TypeError, ValueError, AttributeError, RecursionError):
         pass
-    raise Failure("bad_response")
+    raise Failure(code)

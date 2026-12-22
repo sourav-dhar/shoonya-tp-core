@@ -199,9 +199,7 @@ def test_a_refusal_of_the_viewer_for_a_closed_dataset_is_no_viewer(run, changes)
 
 
 def partial_size(partial, *rows):
-    listed = [
-        {"dataset": REPO, "config": c, "split": s, "num_rows": n, "estimated_num_rows": e} for c, s, n, e in rows
-    ]
+    listed = [{"dataset": REPO, "config": c, "split": s, "num_rows": n, "estimated_num_rows": e} for c, s, n, e in rows]
     return answer({"size": {"splits": listed}, "partial": partial})
 
 
@@ -352,7 +350,7 @@ def test_preview_cuts_cells_and_limits_rows(run):
         ("list", {"feature": STRING, "_type": "List"}),
         ("t" * 5, {"dtype": "int64", "_type": "Value"}),
     ]
-    many = [{"text": "আ" * 200000, "list": ["b" * 5000], "ttttt": i} for i in range(25)]
+    many = [{"text": "আ" * 20000, "list": ["b" * 5000], "ttttt": i} for i in range(25)]
     _, (preview,) = run("hubio.preview", preview_spec(), Hub(rows=rows(features, *many)))
     assert len(preview["rows"]) == 20
     assert preview["rows"][0]["text"] == "আ" * 1000
