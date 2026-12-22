@@ -26,6 +26,7 @@ frontend/
 .env*
 !.env.prod.example
 smtp.env
+hub.env
 *credentials*
 *.log
 virtualenv/
