@@ -22,7 +22,7 @@ import redis
 from django.conf import settings
 from django.contrib import admin
 from django.db import IntegrityError, transaction
-from django.test import override_settings
+from django.test import Client, override_settings
 from django.utils import timezone
 
 from dataset.models import DatasetInstance
@@ -112,9 +112,12 @@ class HubCase(TenantTestCase):
         )
         values.update(extra)
         job = HubImportJob.objects.create(**values)
-        if age_hours:
-            created = timezone.now() - datetime.timedelta(hours=age_hours)
-            HubImportJob.objects.filter(pk=job.pk).update(created_at=created)
+        then = timezone.now() - datetime.timedelta(hours=age_hours)
+        changes = {"created_at": then} if age_hours else {}
+        if state not in HubImportJob.ACTIVE_STATES and "finished_at" not in extra:
+            changes["finished_at"] = then
+        if changes:
+            HubImportJob.objects.filter(pk=job.pk).update(**changes)
             job.refresh_from_db()
         return job
 
@@ -738,7 +741,7 @@ class LimitTests(HubCase):
         self.make_job(kind="preview", state="done", rows_accepted=90000)
 
         response = self.assert_refused(self.capped(1001), status=429)
-        expected = oldest.created_at + datetime.timedelta(hours=24)
+        expected = oldest.finished_at + datetime.timedelta(hours=24)
         self.assertEqual(
             response.data["retry_at"], expected.strftime("%Y-%m-%dT%H:%M:%SZ")
         )
@@ -752,10 +755,27 @@ class LimitTests(HubCase):
         self.make_job(state="done", rows_accepted=1000, age_hours=20)
         second = self.make_job(state="done", rows_accepted=99000, age_hours=10)
         response = self.assert_refused(self.capped(20000), status=429)
-        expected = second.created_at + datetime.timedelta(hours=24)
+        expected = second.finished_at + datetime.timedelta(hours=24)
         self.assertEqual(
             response.data["retry_at"], expected.strftime("%Y-%m-%dT%H:%M:%SZ")
         )
+
+    def test_the_day_counts_from_when_the_rows_were_saved_not_from_when_the_job_was_asked_for(self):
+        """Security review L3: rows of a job created over a day ago were not counted."""
+        hour_ago = timezone.now() - datetime.timedelta(hours=1)
+        job = self.make_job(state="done", rows_accepted=100000, age_hours=30, finished_at=hour_ago)
+        response = self.assert_refused(self.capped(1), status=429)
+        expected = hour_ago + datetime.timedelta(hours=24)
+        self.assertEqual(response.data["retry_at"], expected.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        HubImportJob.objects.filter(pk=job.pk).update(finished_at=hour_ago - datetime.timedelta(hours=24))
+        self.assertEqual(self.post(self.owner, self.capped(1)).status_code, 201)
+
+    def test_rows_of_a_job_that_has_not_ended_always_count(self):
+        # it blocks the next import anyway; the daily limit must not depend on that
+        self.make_job(state="running", rows_accepted=100000, age_hours=30)
+        rows_left, retry_at = limits.over_daily_limit(self.org.pk, 1, timezone.now())
+        self.assertEqual(rows_left, 0)
+        self.assertGreater(retry_at, timezone.now() + datetime.timedelta(hours=23))
 
     def test_the_daily_limit_holds_for_the_superuser_too(self):
         self.make_job(state="done", rows_accepted=100000)
@@ -1024,6 +1044,83 @@ class ReadTests(HubCase):
         self.assertFalse(model_admin.has_add_permission(request))
         self.assertFalse(model_admin.has_change_permission(request))
         self.assertEqual(str(HubImportJob._meta.verbose_name_plural), "Hub import jobs")
+
+
+class DeletedDatasetTests(HubCase):
+    """A job outlives its dataset: the limits count rows and running imports by organisation (security review M2)."""
+
+    def delete_dataset(self, ds):
+        response = self.client_for(self.owner).delete("/data/instances/%d/" % ds.pk)
+        self.assertEqual(response.status_code, 204, response.content)
+
+    def test_deleting_a_dataset_frees_neither_the_daily_limit_nor_the_running_import(self):
+        spent = self.make_job(state="done", rows_accepted=100000)
+        running = self.make_job(state="running")
+        self.delete_dataset(self.ds)
+        for job in (spent, running):
+            job = HubImportJob.objects.get(pk=job.pk)
+            self.assertIsNone(job.dataset_instance_id)
+            self.assertEqual(job.organization, self.org)
+
+        second = self.make_dataset("Docs A 2", self.org)
+        self.done_inspect(ds=second)
+        body = self.import_body(dataset_instance_id=second.pk)
+        self.assert_refused(body, status=409)
+        HubImportJob.objects.filter(pk=running.pk).update(state="done", finished_at=timezone.now())
+        self.assert_refused(body, status=429)
+
+    def test_its_owner_and_admin_may_still_read_and_cancel_the_job(self):
+        job = self.make_job(state="running")
+        self.delete_dataset(self.ds)
+        for label, actor in (("owner", self.owner), ("admin", self.admin_a), ("superuser", self.superuser)):
+            with self.subTest(label):
+                response = self.get(actor, detail_url(job))
+                self.assertEqual(response.status_code, 200, response.content)
+                self.assertIsNone(response.data["dataset_instance_id"])
+        for label, actor, status in (
+            ("owner B", self.other_owner, 404),
+            ("admin B", self.admin_b, 404),
+            ("manager", self.manager, 403),
+            ("annotator", self.annotator, 403),
+        ):
+            with self.subTest(label):
+                self.assertEqual(self.get(actor, detail_url(job)).status_code, status)
+                self.assertEqual(self.post(actor, {}, url=cancel_url(job)).status_code, status)
+        response = self.post(self.owner, {}, url=cancel_url(job))
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.data["state"], "cancel_requested")
+
+    def test_django_admin_shows_a_job_without_a_dataset(self):
+        job = self.make_job(state="done")
+        self.delete_dataset(self.ds)
+        client = Client()
+        client.force_login(self.superuser)
+        for url in ("/admin/hub/hubimportjob/", "/admin/hub/hubimportjob/%d/change/" % job.pk):
+            with self.subTest(url=url):
+                self.assertEqual(client.get(url).status_code, 200)
+
+
+class OptionsTests(HubCase):
+    """OPTIONS answered 500 on the list and cancel routes (security review L1)."""
+
+    def urls(self):
+        job = self.make_job(kind="preview")
+        return (URL, detail_url(job), cancel_url(job))
+
+    def test_options_is_not_allowed(self):
+        for url in self.urls():
+            for actor, status in ((self.owner, 405), (self.superuser, 405), (self.manager, 403), (None, 401)):
+                with self.subTest(url=url, status=status):
+                    self.assertEqual(self.client_for(actor).options(url).status_code, status)
+
+    def test_the_browsers_preflight_still_passes(self):
+        for url in self.urls():
+            with self.subTest(url=url):
+                response = self.client_for(None).options(
+                    url, HTTP_ORIGIN="https://app.example.test", HTTP_ACCESS_CONTROL_REQUEST_METHOD="POST"
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("POST", response["Access-Control-Allow-Methods"])
 
 
 class MigrationTests(TenantTestCase):
