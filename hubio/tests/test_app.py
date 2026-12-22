@@ -30,6 +30,12 @@ def test_an_unfinished_job_is_not_redelivered_early_and_does_not_share_the_djang
     }
 
 
+def test_a_job_is_stopped_before_redis_would_hand_it_out_again():
+    conf = hubio_app.app.conf
+    assert conf.task_soft_time_limit == 2 * 3600
+    assert conf.task_soft_time_limit < conf.task_time_limit < conf.broker_transport_options["visibility_timeout"]
+
+
 def test_the_broker_comes_from_the_environment():
     assert hubio_app.broker_url({"CELERY_BROKER_URL": "redis://elsewhere:6379/1"}) == "redis://elsewhere:6379/1"
     assert hubio_app.broker_url({}) == "redis://redis:6379"

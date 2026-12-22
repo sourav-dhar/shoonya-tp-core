@@ -94,6 +94,60 @@ BAD = [
 ]
 
 
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("config", "trp_Latn"),
+        ("config", "20220301.en"),
+        ("config", "sample-10BT"),
+        ("config", "en-fr"),
+        ("split", "train"),
+        ("split", "validation.1"),
+    ],
+)
+def test_real_config_and_split_names_pass(field, value):
+    contract.validate("hubio.preview", [changed(PREVIEW, [field], value)])
+
+
+@pytest.mark.parametrize("revision", ["main", "v1.0", "refs/convert/parquet", "refs/pr/1", SHA])
+def test_real_revisions_pass(revision):
+    contract.validate("hubio.inspect", [changed(INSPECT, ["revision"], revision)])
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("config", "a/b"),
+        ("config", "a\\b"),
+        ("config", ".."),
+        ("config", "."),
+        ("config", "a b"),
+        ("config", "a?x=1"),
+        ("config", "a#b"),
+        ("config", "a%2Fb"),
+        ("config", "-a"),
+        ("config", "x" * 201),
+        ("split", "a/b"),
+        ("split", ".."),
+        ("split", "train-1"),
+        ("split", "train."),
+        ("split", "train\n"),
+        ("split", "x" * 101),
+    ],
+)
+def test_odd_config_and_split_names_are_refused(field, value):
+    with pytest.raises(contract.ContractError):
+        contract.validate("hubio.preview", [changed(PREVIEW, [field], value)])
+
+
+@pytest.mark.parametrize(
+    "revision", ["/main", "main/", "a//b", "-x", ".git", "a/.b", "..", "a..b", "a b", "a%2e", "x" * 101, ""]
+)
+def test_odd_revisions_are_refused(revision):
+    with pytest.raises(contract.ContractError):
+        contract.validate("hubio.inspect", [changed(INSPECT, ["revision"], revision)])
+
+
 def test_the_contract_parses_and_has_a_version():
     data = contract.load()
     assert data["version"] == contract.VERSION == 1

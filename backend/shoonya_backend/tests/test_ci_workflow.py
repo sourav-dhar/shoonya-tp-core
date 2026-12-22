@@ -185,6 +185,30 @@ class WorkflowMutantTests(SimpleTestCase):
             "has an if",
         )
 
+    def test_the_hubio_test_entrypoint_replaced(self):
+        self.assertCaught(mutate("--security-opt no-new-privileges shoonya-hubio-test", "--security-opt no-new-privileges --entrypoint true shoonya-hubio-test"), "hubio")
+
+    def test_a_second_network_given_to_the_hubio_tests(self):
+        self.assertCaught(mutate("docker run --rm --network none --read-only", "docker run --rm --network none --network host --read-only"), "hubio")
+
+    def test_a_shell_that_ignores_the_hubio_test_command(self):
+        self.assertCaught(
+            mutate("      - name: hub-io tests, without a network\n", "      - name: hub-io tests, without a network\n        shell: bash -c true {0}\n"),
+            "shell",
+        )
+
+    def test_a_default_shell_for_every_step(self):
+        self.assertCaught(mutate("jobs:\n", "defaults:\n  run:\n    shell: bash -c true {0}\njobs:\n"), "defaults")
+
+    def test_the_hubio_test_image_build_only_echoed(self):
+        self.assertCaught(mutate("docker build --file hubio/Dockerfile --target test", "echo docker build --file hubio/Dockerfile --target test"), "hubio")
+
+    def test_the_hubio_test_image_replaced_after_the_build(self):
+        self.assertCaught(
+            mutate("docker build --file hubio/Dockerfile --tag shoonya-hubio .", "docker tag alpine shoonya-hubio-test"),
+            "shoonya-hubio-test",
+        )
+
     def test_comparison_weakened_for_hubio(self):
         self.assertCaught(mutate('test "$HUBIO_RESULT" = "success"', 'test "$HUBIO_RESULT" != "failure"'), "HUBIO_RESULT")
 
