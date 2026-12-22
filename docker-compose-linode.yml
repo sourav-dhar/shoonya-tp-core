@@ -212,6 +212,7 @@ services:
     environment:
       APP_HOST: "${APP_HOST:?set APP_HOST in .env.prod}"
       API_HOST: "${API_HOST:?set API_HOST in .env.prod}"
+      FRONTEND_ROOT: /srv/frontend-releases/current
     volumes:
       - ./deploy/linode/Caddyfile:/etc/caddy/Caddyfile:ro
       # The releases the frontend puller installs (docs/DEPLOY_LINODE.md "Frontend releases"). create_host_path is

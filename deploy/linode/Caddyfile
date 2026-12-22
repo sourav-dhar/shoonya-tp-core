@@ -26,8 +26,10 @@
 
 	# The frontend puller (deploy/linode/frontend-puller.sh) installs each signed release in its own directory and
 	# switches this relative symlink with one rename, so a new release is served with no restart. The mount is the
-	# PARENT directory, so that the link's target is visible inside the container.
-	root * /srv/frontend-releases/current
+	# PARENT directory, so that the link's target is visible inside the container. docker-compose-linode.yml sets
+	# FRONTEND_ROOT to it. The default is the old directory on purpose: a container created before the puller (old
+	# mounts, no variable) reads this file after any restart, and must go on serving what it has.
+	root * {$FRONTEND_ROOT:/srv/frontend}
 
 	# Content-Security-Policy. The directives that cannot break the app are enforced, including
 	# `script-src 'self'` (the frontend build has no inline scripts and the browser tests run under it: this is the
