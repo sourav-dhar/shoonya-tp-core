@@ -6,7 +6,7 @@ import json
 import httpx2
 import pytest
 
-from hubio import contract, fetch, tasks, viewer
+from hubio import contract, egress, fetch, tasks, viewer
 from hubio.app import app
 from hubio.egress import HubHttp
 from hubio.jobs import JobDirs
@@ -281,6 +281,18 @@ def test_filter_operations(run, op, column, wanted, kept):
     assert indexes(run.rows()) == kept
 
 
+@pytest.mark.parametrize("op, wanted, kept", [("min", 0, [0]), ("max", 0, [1]), ("equals", 5, [])])
+def test_a_whole_number_too_large_for_a_float_can_be_filtered(run, op, wanted, kept):
+    features = FEATURES + [{"name": "number", "type": value("int64")}]
+    hub = FakeHf(
+        num_rows=2, features=features,
+        row=lambda i: dict(default_row(i), number=10**400 if i == 0 else -(10**400)),
+    )
+    messages = run(hub, filters=[{"column": "number", "op": op, "value": wanted}])
+    assert summary(messages)["found"] == len(kept)
+    assert indexes(run.rows()) == kept
+
+
 def test_flattened_columns_and_label_names_are_mapped(run):
     features = [
         {"name": "translation", "type": {"_type": "Translation", "languages": ["en", "trp"]}},
@@ -459,9 +471,30 @@ def test_gated_dataset_without_token_gives_a_clear_error(run):
     assert "Private and gated datasets cannot be read yet" in viewer.MESSAGES["not_accessible"]
 
 
+@pytest.mark.parametrize("kept", [0, 3, 99])
+def test_an_answer_with_fewer_rows_than_asked_for_fails(run, kept):
+    """Rows left out of an answer would be missing from the sample without a word (review of pull request 44)."""
+
+    def on_rows(offset, length):
+        if offset:
+            rows = [{"row_idx": i, "row": default_row(i)} for i in range(offset, offset + kept)]
+            return answer({"features": FEATURES, "rows": rows})
+
+    messages = run(FakeHf(num_rows=1000, on_rows=on_rows), row_cap=300)
+    assert failure(messages) == "bad_response"
+    assert chunk_messages(messages) == [(0, {"rows": 100, "fetched": 100, "filtered_out": 0})]
+
+
+def test_an_answer_with_more_rows_than_asked_for_fails(run):
+    rows = [{"row_idx": i, "row": default_row(i)} for i in range(9)]
+    hub = FakeHf(on_rows=lambda offset, length: answer({"features": FEATURES, "rows": rows}))
+    assert failure(run(hub, row_cap=5)) == "bad_response"
+
+
 @pytest.mark.parametrize(
     "body",
     [
+        {"features": FEATURES, "rows": []},
         {"rows": []},
         {"features": FEATURES, "rows": "no"},
         {"features": FEATURES, "rows": [{"row_idx": 99, "row": {}}]},
@@ -485,8 +518,25 @@ def test_the_time_limit_ends_the_job_with_what_was_found(run, monkeypatch):
     assert summary(messages) == {"requested": 1000, "found": 300, "chunks": 1}
 
 
-def test_the_time_budget_ends_before_the_celery_time_limit():
-    assert fetch.TIME_BUDGET_SECONDS <= app.conf.task_soft_time_limit - 300
+def test_the_time_budget_and_one_more_page_end_before_the_celery_time_limit():
+    assert fetch.TIME_BUDGET_SECONDS + egress.REQUEST_DEADLINE_SECONDS <= app.conf.task_soft_time_limit - 300
+
+
+def test_one_slow_page_cannot_carry_the_job_past_the_celery_time_limit(run):
+    """A page that starts just in time may take its whole deadline, and must not then be tried again."""
+    started = run.clock.now
+
+    def on_rows(offset, length):
+        if offset == 0:
+            run.clock.now += fetch.TIME_BUDGET_SECONDS - 10
+        else:
+            run.clock.now += egress.REQUEST_DEADLINE_SECONDS
+            raise httpx2.ReadError("slow")
+
+    hub = FakeHf(num_rows=1000, on_rows=on_rows)
+    assert failure(run(hub, row_cap=300)) == "network"
+    assert len(hub.calls) == 2
+    assert run.clock.now - started < app.conf.task_soft_time_limit - 300
 
 
 # ---- cancel ----

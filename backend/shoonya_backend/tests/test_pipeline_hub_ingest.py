@@ -14,6 +14,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import tracemalloc
 import uuid
 from pathlib import Path
 from unittest import mock
@@ -25,7 +26,7 @@ from django.test import override_settings
 from django.utils import timezone
 
 from dataset.models import DatasetInstance, DocumentRecord
-from hub import contract, jobfiles, limits, worker
+from hub import contract, ingest, jobfiles, limits, worker
 from hub import tasks as answers
 from hub import import_tasks as tasks
 from hub.models import HubImportJob
@@ -336,6 +337,22 @@ class IngestTests(JobCase):
         self.ingest(job, 1, [row(1, 'a "quoted \\" ' + "[{" * 500)])
         self.assertEqual(job.progress_json["errors"], 2)
         self.assertEqual(self.records().count(), 1)
+
+    def test_finding_the_depth_of_a_line_of_escapes_takes_little_memory(self):
+        """A pattern that repeats a group keeps a state per repetition: 8 MiB of escapes took over a GB (review of pull
+        request 44)."""
+        for name, inside in (("quotes", b'\\"'), ("backslashes", b"\\\\")):
+            line = b'{"row_index": 0, "cells": {"text": "' + inside * (4 * 1024**2 - 40) + b'"}}'
+            self.assertLessEqual(len(line), jobfiles.MAX_LINE_BYTES)
+            with self.subTest(name):
+                tracemalloc.start()
+                try:
+                    too_deep = ingest._too_deep(line)
+                    peak = tracemalloc.get_traced_memory()[1]
+                finally:
+                    tracemalloc.stop()
+                self.assertFalse(too_deep)
+                self.assertLess(peak, 5 * len(line))
 
     def test_no_more_than_the_row_cap_is_ever_saved(self):
         job = self.import_job(options={"row_cap": 3})

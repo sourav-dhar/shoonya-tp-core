@@ -84,6 +84,40 @@ class NearDuplicateBoundTests(ingest_tests.JobCase):
         self.assertEqual(self.texts(), [old, new, old + " x"])
 
 
+class DailyImportCountTests(ingest_tests.JobCase):
+    """An import that saves nothing uses no row allowance, but it holds hub-io's only worker (review of pull request
+    44): an organisation also asks for a bounded number of imports a day."""
+
+    def imports(self, number, age_hours=0, state="done"):
+        for _ in range(number):
+            self.make_job(state=state, age_hours=age_hours)
+
+    def test_the_21st_import_of_a_day_is_refused(self):
+        self.done_inspect()
+        self.imports(19, age_hours=2)
+        self.imports(1, age_hours=1, state="failed")
+        response = self.post(self.owner, self.import_body())
+        self.assertEqual(response.status_code, 429, response.content)
+        self.assertIn("20 imports", response.data["message"])
+        self.assertTrue(response.data["retry_at"])
+        # the oldest of the counted ones leaves the window in 22 hours
+        self.assertAlmostEqual(int(response["Retry-After"]), 22 * 3600, delta=60)
+        self.send.assert_not_called()
+        self.assertEqual(HubImportJob.objects.filter(kind="import").count(), 20)
+
+    def test_older_imports_and_checks_do_not_count(self):
+        self.done_inspect()
+        self.imports(30, age_hours=25)
+        self.imports(19, age_hours=1)
+        self.assertEqual(self.post(self.owner, self.import_body()).status_code, 201)
+
+    def test_another_organisation_has_its_own_count(self):
+        self.done_inspect()
+        for _ in range(25):
+            self.make_job(state="done", ds=self.ds_b)
+        self.assertEqual(self.post(self.owner, self.import_body()).status_code, 201)
+
+
 INSPECTED = {
     "revision_sha": SHA,
     "private": False,
@@ -165,6 +199,15 @@ class CommandTests(ingest_tests.JobCase):
                 {"column": "script", "op": "equals", "value": "Latn"},
             ],
         )
+
+    def test_an_equals_filter_on_a_number_is_sent_as_a_number(self):
+        self.run_command(
+            "--filter", "year:equals:2024", "--filter", "score:equals:-0.5", "--filter", 'code:equals:"2024"',
+            "--filter", "code:equals:007", "--filter", "flag:equals:true", "--filter", "odd:equals:NaN",
+        )
+        values = [entry["value"] for entry in HubImportJob.objects.get(kind="import").options_json["filters"]]
+        self.assertEqual(values, [2024, -0.5, "2024", "007", "true", "NaN"])
+        self.assertEqual([type(value) for value in values[:3]], [int, float, str])
 
     def test_the_licence_has_to_be_accepted(self):
         with self.assertRaisesMessage(CommandError, "--accept-license"):
