@@ -12,10 +12,10 @@ included, each with its answer or ``None``:
 ``span_labels``    ``[{start, end, text, labels}]`` by position, labels in option order
 =================  ======================================================================
 
-``schema`` is the project's **latest** version. ``result`` is the stored ``Annotation.result``. ``field_texts`` is the
-task data (``Task.data``), not the record: span offsets are code points of the shown text (cut at
-``max_display_chars`` as it was when the task was built, then stubbed by ``results.text_as_shown``), and a pre-filled
-box starts with the cut text. Offsets are not converted.
+``schema`` is the project's **latest** version: ``evolution`` keeps it able to read every earlier result. ``result``
+is the stored ``Annotation.result``. ``field_texts`` is the task data (``Task.data``), not the record: span offsets are
+code points of the shown text (cut at ``max_display_chars`` as it was when the task was built, then stubbed by
+``results.text_as_shown``), and a pre-filled box starts with the cut text. Offsets are not converted.
 
 It never refuses. A stored answer may be older than the save check or than the form, so whatever is not an answer to
 the form is left out: hidden and unknown items, unknown codes, two choices where one is allowed, and a span that does
@@ -62,7 +62,8 @@ def _multi_choice(question, item, _):
 
 
 def _rating(question, item, _):
-    # either widget: an owner may change it after answers exist
+    # either widget: the form may have been changed before the annotations of the project were deleted, and a
+    # stored answer is never refused here
     levels = range(question.min, question.max + 1)
     value = item["value"]
     if item.get("type") == "choices":
