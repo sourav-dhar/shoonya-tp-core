@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "comment": "Messages between Django and hub-io (Celery, JSON, positional arguments as listed). They carry ids, small specs and counts only: rows travel as files on the shared volume, tokens never. Both containers run as uid 10001. A chunk file holds one JSON object per '\\n'-terminated line, UTF-8. The sender of hubio.ping deletes the heartbeat key first and waits for it to appear. Change the shape of a message: raise the version.",
   "queues": {
     "to_hubio": "hubio",
@@ -438,6 +438,12 @@
                   "null"
                 ],
                 "minimum": 0
+              },
+              "partial": {
+                "type": "boolean"
+              },
+              "estimated_num_rows": {
+                "$ref": "#/$defs/count"
               }
             }
           }

@@ -41,10 +41,10 @@ def test_the_broker_comes_from_the_environment():
     assert hubio_app.broker_url({}) == "redis://redis:6379"
 
 
-def test_ping_is_the_only_task_of_this_card():
+def test_the_tasks_of_hub_io():
     hubio_app.app.loader.import_default_modules()
     own = sorted(name for name in hubio_app.app.tasks if name.startswith("hubio."))
-    assert own == ["hubio.ping"]
+    assert own == ["hubio.inspect", "hubio.ping", "hubio.preview"]
 
 
 def test_ping_writes_the_heartbeat_with_a_60_second_expiry(monkeypatch, redis_fake):

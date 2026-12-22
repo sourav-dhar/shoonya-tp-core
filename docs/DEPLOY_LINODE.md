@@ -486,8 +486,9 @@ Then revert the change in the repository, or keep the two excludes on every `rsy
 
 `hubio` is the only container that talks to Hugging Face (`hubio/README.md`): a small Celery worker on the queue
 `hubio`, one job at a time, in its own image (`hubio/Dockerfile`). Two more services belong to it: `hubredis`, a Redis
-of its own, and `celery-hub`, the Django worker that receives its messages. So far the only task is `ping`; imports and
-exports come later, and nothing in the app uses it yet.
+of its own, and `celery-hub`, the Django worker that receives its messages. Its tasks: `ping`, and `inspect` and
+`preview` of a public dataset (fetching rows and exports come later). Do not switch it on for imports before the job
+reaper of card P4-1b is deployed: without it a job whose message is lost stays queued for ever.
 
 - **Off by default.** All three are in the compose profile `hub`: without it, `up` neither builds nor starts them and
   needs no `hub.env`.
