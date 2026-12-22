@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from django.db import connection, transaction
 
 from projects.models import Project
+from projects.views import annotations_of_task_ids
 from tasks.models import Annotation, Task
 from users.models import User
 
@@ -767,6 +768,12 @@ class NextResultsUnchanged(Fixture):
         for role in ("annotator", "reviewer", "checker", "chk2", "manager", "owner", "superuser"):
             self.assertIn(role, filled)
         self.assertGreater(sum(v.count(",") > 1 for v in snapshot.values()), 40)
+
+
+class AnnotationsOfTaskIds(TenantTestCase):
+    def test_the_given_tasks_only_and_none_for_no_ids(self):
+        self.assertEqual(list(annotations_of_task_ids([])), [])
+        self.assertEqual(list(annotations_of_task_ids([self.task_a.pk])), [self.annotation_a])
 
 
 class PullResultsUnchanged(Fixture):
