@@ -760,14 +760,22 @@ class LimitTests(HubCase):
             response.data["retry_at"], expected.strftime("%Y-%m-%dT%H:%M:%SZ")
         )
 
-    def test_the_day_counts_from_when_the_rows_were_saved_not_from_when_the_job_was_asked_for(self):
+    def test_the_day_counts_from_when_the_rows_were_saved_not_from_when_the_job_was_asked_for(
+        self,
+    ):
         """Security review L3: rows of a job created over a day ago were not counted."""
         hour_ago = timezone.now() - datetime.timedelta(hours=1)
-        job = self.make_job(state="done", rows_accepted=100000, age_hours=30, finished_at=hour_ago)
+        job = self.make_job(
+            state="done", rows_accepted=100000, age_hours=30, finished_at=hour_ago
+        )
         response = self.assert_refused(self.capped(1), status=429)
         expected = hour_ago + datetime.timedelta(hours=24)
-        self.assertEqual(response.data["retry_at"], expected.strftime("%Y-%m-%dT%H:%M:%SZ"))
-        HubImportJob.objects.filter(pk=job.pk).update(finished_at=hour_ago - datetime.timedelta(hours=24))
+        self.assertEqual(
+            response.data["retry_at"], expected.strftime("%Y-%m-%dT%H:%M:%SZ")
+        )
+        HubImportJob.objects.filter(pk=job.pk).update(
+            finished_at=hour_ago - datetime.timedelta(hours=24)
+        )
         self.assertEqual(self.post(self.owner, self.capped(1)).status_code, 201)
 
     def test_rows_of_a_job_that_has_not_ended_always_count(self):
@@ -1053,7 +1061,9 @@ class DeletedDatasetTests(HubCase):
         response = self.client_for(self.owner).delete("/data/instances/%d/" % ds.pk)
         self.assertEqual(response.status_code, 204, response.content)
 
-    def test_deleting_a_dataset_frees_neither_the_daily_limit_nor_the_running_import(self):
+    def test_deleting_a_dataset_frees_neither_the_daily_limit_nor_the_running_import(
+        self,
+    ):
         spent = self.make_job(state="done", rows_accepted=100000)
         running = self.make_job(state="running")
         self.delete_dataset(self.ds)
@@ -1066,13 +1076,19 @@ class DeletedDatasetTests(HubCase):
         self.done_inspect(ds=second)
         body = self.import_body(dataset_instance_id=second.pk)
         self.assert_refused(body, status=409)
-        HubImportJob.objects.filter(pk=running.pk).update(state="done", finished_at=timezone.now())
+        HubImportJob.objects.filter(pk=running.pk).update(
+            state="done", finished_at=timezone.now()
+        )
         self.assert_refused(body, status=429)
 
     def test_its_owner_and_admin_may_still_read_and_cancel_the_job(self):
         job = self.make_job(state="running")
         self.delete_dataset(self.ds)
-        for label, actor in (("owner", self.owner), ("admin", self.admin_a), ("superuser", self.superuser)):
+        for label, actor in (
+            ("owner", self.owner),
+            ("admin", self.admin_a),
+            ("superuser", self.superuser),
+        ):
             with self.subTest(label):
                 response = self.get(actor, detail_url(job))
                 self.assertEqual(response.status_code, 200, response.content)
@@ -1085,7 +1101,9 @@ class DeletedDatasetTests(HubCase):
         ):
             with self.subTest(label):
                 self.assertEqual(self.get(actor, detail_url(job)).status_code, status)
-                self.assertEqual(self.post(actor, {}, url=cancel_url(job)).status_code, status)
+                self.assertEqual(
+                    self.post(actor, {}, url=cancel_url(job)).status_code, status
+                )
         response = self.post(self.owner, {}, url=cancel_url(job))
         self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual(response.data["state"], "cancel_requested")
@@ -1095,7 +1113,10 @@ class DeletedDatasetTests(HubCase):
         self.delete_dataset(self.ds)
         client = Client()
         client.force_login(self.superuser)
-        for url in ("/admin/hub/hubimportjob/", "/admin/hub/hubimportjob/%d/change/" % job.pk):
+        for url in (
+            "/admin/hub/hubimportjob/",
+            "/admin/hub/hubimportjob/%d/change/" % job.pk,
+        ):
             with self.subTest(url=url):
                 self.assertEqual(client.get(url).status_code, 200)
 
@@ -1109,15 +1130,24 @@ class OptionsTests(HubCase):
 
     def test_options_is_not_allowed(self):
         for url in self.urls():
-            for actor, status in ((self.owner, 405), (self.superuser, 405), (self.manager, 403), (None, 401)):
+            for actor, status in (
+                (self.owner, 405),
+                (self.superuser, 405),
+                (self.manager, 403),
+                (None, 401),
+            ):
                 with self.subTest(url=url, status=status):
-                    self.assertEqual(self.client_for(actor).options(url).status_code, status)
+                    self.assertEqual(
+                        self.client_for(actor).options(url).status_code, status
+                    )
 
     def test_the_browsers_preflight_still_passes(self):
         for url in self.urls():
             with self.subTest(url=url):
                 response = self.client_for(None).options(
-                    url, HTTP_ORIGIN="https://app.example.test", HTTP_ACCESS_CONTROL_REQUEST_METHOD="POST"
+                    url,
+                    HTTP_ORIGIN="https://app.example.test",
+                    HTTP_ACCESS_CONTROL_REQUEST_METHOD="POST",
                 )
                 self.assertEqual(response.status_code, 200)
                 self.assertIn("POST", response["Access-Control-Allow-Methods"])

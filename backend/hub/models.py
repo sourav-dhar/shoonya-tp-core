@@ -37,9 +37,12 @@ class HubImportJob(models.Model):
     organization = models.ForeignKey(
         "organizations.Organization", on_delete=models.CASCADE, related_name="+"
     )
+    #: empty when the dataset was deleted. The job stays: the limits of its organisation count it
     dataset_instance = models.ForeignKey(
         "dataset.DatasetInstance",
-        on_delete=models.CASCADE,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         related_name="hub_import_jobs",
     )
     created_by = models.ForeignKey(
@@ -75,6 +78,7 @@ class HubImportJob(models.Model):
     )
     heartbeat_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
+    #: set whenever a job ends (done, failed, cancelled): the daily limit counts its rows for a day from here
     finished_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:

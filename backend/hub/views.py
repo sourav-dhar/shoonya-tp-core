@@ -125,12 +125,20 @@ class HubImportJobViewSet(ScopedViewSetMixin, viewsets.GenericViewSet):
     permission_classes = [IsAuthenticated, IsImporter]
     parser_classes = [LimitedJSONParser]
 
+    #: OPTIONS answers 405: DRF's description of a route asks for a serializer, which these routes do not have (500).
+    #: A browser's preflight is answered by the CORS middleware before this.
+    metadata_class = None
+
     def scoped_objects(self):
         user = self.request.user
-        jobs = HubImportJob.objects.filter(dataset_instance__in=visible_datasets(user))
         if user.is_superuser:
-            return jobs
-        return jobs.filter(organization_id=user.organization_id)
+            return HubImportJob.objects.all()
+        # a job outlives its dataset: then its organisation alone decides
+        return HubImportJob.objects.filter(
+            Q(dataset_instance__in=visible_datasets(user))
+            | Q(dataset_instance__isnull=True),
+            organization_id=user.organization_id,
+        )
 
     def get_throttles(self):
         if self.action == "create":
