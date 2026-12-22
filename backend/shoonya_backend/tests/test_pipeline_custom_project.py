@@ -6,7 +6,7 @@ Who reaches what (no new HTTP route in this card; the existing ones change for t
   * ``GET /projects/<id>/`` and the lists   members (annotators too: they get the served config only), by scope;
   * ``GET /projects/types/``   any logged-in user; the custom type is left out unless ``?include_hidden=1``;
   * ``PATCH /projects/<id>/``  project type can not be changed to or from the custom type;
-  * ``POST /projects/<id>/project_export/``  refused for custom projects until their own export exists (P3-3);
+  * ``POST /projects/<id>/project_export/``  their own export (P3-3b, ``test_pipeline_export_routes``);
   * ``pipeline_demo``          a management command (no HTTP), refuses a server with ``PROD_SECURITY``.
 
 The project's label config is ``generate_label_config(parsed schema)`` only and a project is bound to the
@@ -990,39 +990,6 @@ class AnnotatorFlowTests(CustomProjectCase):
         self.assertEqual(
             self.client_for(self.annotator_b).get("/task/%d/" % task.pk).status_code,
             404,
-        )
-
-    def test_export_in_place_is_refused_until_the_custom_export_exists(self):
-        before = list(
-            Task.objects.filter(project_id=self.project).values_list(
-                "task_status", "output_data"
-            )
-        )
-        response = self.client_for(self.owner).post(
-            "/projects/%d/project_export/" % self.project.pk
-        )
-        self.assertEqual(response.status_code, 400, response.content[:300])
-        self.assertIn("message", response.json())
-        # a workspace manager is not allowed to export (as for every project type)
-        self.assertEqual(
-            self.client_for(self.manager)
-            .post("/projects/%d/project_export/" % self.project.pk)
-            .status_code,
-            403,
-        )
-        self.assertEqual(
-            before,
-            list(
-                Task.objects.filter(project_id=self.project).values_list(
-                    "task_status", "output_data"
-                )
-            ),
-        )
-        self.assertEqual(
-            self.client_for(self.annotator)
-            .post("/projects/%d/project_export/" % self.project.pk)
-            .status_code,
-            403,
         )
 
 
