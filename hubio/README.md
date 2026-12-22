@@ -1,8 +1,8 @@
 # hub-io
 
 The only part of the platform that talks to Hugging Face: a small Celery worker (queue `hubio`, one job at a time) in
-its own image, with no database credentials. Not yet part of any compose file, and no token exists yet (card P4-0b
-adds the service and the Django side).
+its own image, with no database credentials. The service is off by default on the server (profile `hub`; switching it
+on, limits and tokens: `docs/DEPLOY_LINODE.md`, "hub-io"). No token exists yet, and `ping` is its only task.
 
 | File | What it holds |
 |---|---|
@@ -12,8 +12,25 @@ adds the service and the Django side).
 | `hubio/contract.py` | checks messages against `../hub-contract.json`, which the Django side shares |
 | `hubio/app.py`, `hubio/tasks.py` | the Celery app and `hubio.ping` |
 
-Settings: `CELERY_BROKER_URL` (default `redis://redis:6379`), `HUB_JOBS_DIR` (default `/var/lib/shoonya-hub`). The
-process runs as uid 10001 and needs a writable `HUB_JOBS_DIR` and `/tmp`.
+Settings: `CELERY_BROKER_URL` (in compose: `hubredis`, the worker's own Redis), `HUB_JOBS_DIR` (default
+`/var/lib/shoonya-hub`). The process runs as uid 10001 and needs a writable `HUB_JOBS_DIR` and `/tmp`.
+
+## Django treats this container as possibly taken over
+
+The only container it shares a network with is `hubredis`. On the Django side, `backend/hub/worker.py` is a Celery app
+of its own that runs only the handlers of the contract's messages (and the hub's periodic tasks) and checks their
+arguments; `backend/hub/broker.py` sends to this worker. Code that reads what this container leaves behind must assume
+the worst:
+
+- **Job folders (card P4-1b, the chunk reader and the clean-up).** Anything can be in the volume. Open a chunk without
+  following links (`O_NOFOLLOW`, also for the job directory itself), read it only if `fstat` says it is a regular file
+  (no link, pipe or device), cap the size and the line length before parsing, build the path from the job's own key and
+  a chunk number (never from a name found in the folder), and remove folders without following links.
+- **Volume size.** A Docker volume has no size limit, and it shares the disk with Postgres. The budgets of
+  `jobs.py` are inside this container, so they hold only while it behaves. The Django side should measure the folder
+  before it starts a job and stop when it is over the budget; a hard limit needs a filesystem of its own.
+- **Redis keys and messages.** The heartbeat, the cancel flag and every message can be forged or removed: take states
+  and limits from the database, never from what arrives.
 
 ## Rules for new tasks
 
@@ -23,6 +40,12 @@ process runs as uid 10001 and needs a writable `HUB_JOBS_DIR` and `/tmp`.
 - A job gets `SoftTimeLimitExceeded` after 2 hours and is killed 10 minutes later: report `job_failed` on the former.
   `hub_errors()` lets it through.
 
+## The contract
+
+`../hub-contract.json` holds the messages in both directions. The Django image is built from `./backend`, so
+`backend/hub/hub-contract.json` is a copy: after a change, `cp hub-contract.json backend/hub/` (a test compares them).
+The Django side validates with JSON Schema draft 7: a test there refuses newer keywords.
+
 ## Tests
 
 From the repository root; they run without a network (CI does the same):
@@ -31,6 +54,8 @@ From the repository root; they run without a network (CI does the same):
 docker build -f hubio/Dockerfile --target test -t shoonya-hubio-test .
 docker run --rm --network none --read-only --tmpfs /tmp:size=64m shoonya-hubio-test
 ```
+
+Or through the test stack: `docker compose -f docker-compose-test.yml run --rm hubio python -m pytest -q`.
 
 Dependencies are locked with hashes; the commands are at the top of `requirements.in`.
 

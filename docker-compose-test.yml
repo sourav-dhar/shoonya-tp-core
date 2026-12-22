@@ -1,4 +1,4 @@
-# Throwaway stack for running the Django test suite. It has its own Postgres (data in tmpfs) and Redis,
+# Throwaway stack for running the Django test suite. It has its own Postgres (data in tmpfs) and Redis (and hub-io's),
 # publishes no ports and holds no real secrets (every value below is a dummy for tests only).
 #
 #   docker compose -f docker-compose-test.yml run --rm web python manage.py test shoonya_backend --noinput
@@ -28,6 +28,65 @@ services:
   redis:
     image: redis:7-alpine
 
+  # hub-io's own Redis, started as on the live server (docker-compose-linode.yml): a password, no admin commands
+  hubredis:
+    image: redis:7-alpine
+    user: "999:1000"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /data:uid=999,gid=1000
+    environment:
+      HUB_REDIS_PASSWORD: test-only-hub-password
+    command:
+      - sh
+      - -c
+      - >
+        test -n "$$HUB_REDIS_PASSWORD" || { echo "HUB_REDIS_PASSWORD is not set" >&2; exit 1; };
+        exec redis-server --appendonly yes --save "" --maxmemory 64mb --maxmemory-policy noeviction
+        --user default on ">$$HUB_REDIS_PASSWORD" "~*" "&*" +@all -@admin -@dangerous +info
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$HUB_REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 3s
+      retries: 20
+
+  # hub-io with its tests (the image's `test` target), hardened as on the live server. No token, and nothing here
+  # reaches Hugging Face.
+  #   docker compose -f docker-compose-test.yml run --rm hubio python -m pytest -q
+  # As a worker, for the ping round trip with the Django side:
+  #   docker compose -f docker-compose-test.yml up -d --build --wait hubio
+  #   docker compose -f docker-compose-test.yml run --rm web python manage.py hub_ping
+  hubio:
+    build:
+      context: .
+      dockerfile: hubio/Dockerfile
+      target: test
+    image: shoonya-hubio-compose-test:latest
+    user: "10001:10001"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 512m
+    pids_limit: 128
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    environment:
+      CELERY_BROKER_URL: redis://:test-only-hub-password@hubredis:6379
+    command: celery -A hubio.app worker --queues=hubio --concurrency=1 -n hubio@%h --loglevel=info
+    depends_on:
+      hubredis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A hubio.app inspect ping -d hubio@$$HOSTNAME --timeout 15 >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 20s
+      retries: 6
+
   web:
     build:
       context: ./backend
@@ -37,6 +96,7 @@ services:
       - ./backend:/usr/src/backend
       - ./scripts:/usr/src/scripts:ro   # scripts/ is tested too (test_language_projects_script)
       - ./.github:/usr/src/.github:ro   # the structure of the backend-tests workflow is tested (test_ci_workflow)
+      - ./hub-contract.json:/usr/src/hub-contract.json:ro   # compared with backend/hub's copy (test_pipeline_hub_contract)
     environment:
       ENV: prod
       # as on the live server: JSON only, secure cookies, client address from X-Forwarded-For (one proxy)
@@ -51,6 +111,7 @@ services:
       DB_USER: test
       DB_PASSWORD: test-only-password
       CELERY_BROKER_URL: redis://redis:6379
+      HUB_BROKER_URL: redis://:test-only-hub-password@hubredis:6379
       REDIS_HOST: redis
       REDIS_PORT: "6379"
       DEFAULT_CELERY_LOCK_TIMEOUT: "60"
@@ -61,3 +122,5 @@ services:
         condition: service_healthy
       redis:
         condition: service_started
+      hubredis:
+        condition: service_healthy

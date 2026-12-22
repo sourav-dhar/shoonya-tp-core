@@ -64,7 +64,12 @@ Shoonya's `TranslationPair` / `SentenceText` fields, writes an import CSV, and c
 
 ## hub-io (Hugging Face connection, first piece)
 `hubio/` is a separate image for all Hugging Face traffic (no database access, egress guard); `hub-contract.json` holds
-the messages between it and Django. It is in no compose file yet and nothing uses it. See `hubio/README.md`.
+the messages between it and Django. The services `hubio`, `hubredis` (its own Redis) and `celery-hub` are in
+`docker-compose-linode.yml`, off unless the `hub` profile is chosen (`docs/DEPLOY_LINODE.md`, "hub-io"). `hubio` is
+treated as possibly taken over: it shares a network with `hubredis` only, and `celery-hub` runs `hub/worker.py`, a
+minimal Celery app for the contract's messages. The Django app `backend/hub` has only `manage.py hub_ping` so far. The
+Django image is built from `./backend`, so `backend/hub/hub-contract.json` is a copy of the root file (a test keeps them
+identical). See `hubio/README.md`.
 
 ## Scripts
 - `deploy/linode/frontend-puller.sh` pulls signed frontend releases (verify, atomic switch, post-swap check, rollback, retention);

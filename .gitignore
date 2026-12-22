@@ -6,6 +6,7 @@ vhosts
 !docs/pipeline/p0-2/fixtures/*.json
 !backend/projects/annotation_schema/presets/*.json
 !hub-contract.json
+!backend/hub/hub-contract.json
 !hubio/tests/fixtures/**/*.json
 *.csv
 
@@ -25,6 +26,7 @@ frontend/
 .env*
 !.env.prod.example
 smtp.env
+hub.env
 *credentials*
 *.log
 virtualenv/

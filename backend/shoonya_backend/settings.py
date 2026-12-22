@@ -89,6 +89,7 @@ INSTALLED_APPS = [
     "functions",
     "loging",
     "notifications",
+    "hub",
     "corsheaders",
     "import_export",
     "django_celery_results",
@@ -382,6 +383,9 @@ CELERY_IMPORTS = ("users.tasks", "shoonya_backend.tasks")
 CELERY_TIMEZONE = "Asia/Kolkata"
 CELERY_BROKER_URL = os.getenv("CELERY_BROKER_URL")
 CELERY_BEAT_SCHEDULER = "django_celery_beat.schedulers:DatabaseScheduler"
+
+# The Redis between Django and hub-io (hub/worker.py), never the platform's broker: empty means hub-io is off.
+HUB_BROKER_URL = os.getenv("HUB_BROKER_URL", "")
 
 
 # Project lock TTL for task pulling(in seconds)

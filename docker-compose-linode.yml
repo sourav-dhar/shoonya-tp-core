@@ -4,6 +4,7 @@
 # Layout on the server (everything under /opt/shoonya):
 #   /opt/shoonya/.env.prod      secrets and the two hostnames (mode 600, never in git; template: .env.prod.example)
 #   /opt/shoonya/smtp.env       SMTP settings (mode 600; template: smtp.env.example), optional
+#   /opt/shoonya/hub.env        Hugging Face settings of hub-io only (mode 600), optional
 #   /opt/shoonya/frontend-releases/  pulled frontend releases; Caddy serves the one `current` points at
 #   /opt/shoonya/frontend-state/     the frontend puller's state (history, markers, alert outbox)
 #   /opt/shoonya/backend/       this repository's working tree
@@ -13,6 +14,10 @@
 #
 # Only Caddy publishes ports (80 and 443). Postgres, Redis and gunicorn are reachable on the
 # internal compose network only.
+#
+# hub-io (Hugging Face connection: hubio, hubredis, celery-hub) is off unless the `hub` profile is chosen:
+# COMPOSE_PROFILES=hub and HUB_REDIS_PASSWORD in .env.prod (docs/DEPLOY_LINODE.md "hub-io"). hubio is treated as
+# possibly taken over: the only container it shares a network with is hubredis, its own Redis.
 
 name: shoonya
 
@@ -40,6 +45,8 @@ x-django-environment: &django-environment
   DB_USER: "${DB_USER:?set DB_USER in .env.prod}"
   DB_PASSWORD: "${DB_PASSWORD:?set DB_PASSWORD in .env.prod}"
   CELERY_BROKER_URL: redis://redis:6379
+  # hub-io's own Redis, never the platform's (backend/hub/worker.py); reachable by web and celery-hub only
+  HUB_BROKER_URL: "redis://:${HUB_REDIS_PASSWORD:-}@hubredis:6379"
   REDIS_HOST: redis
   REDIS_PORT: "6379"
   # JSON project exports are written here (the image's default, /usr, is not writable by the app user).
@@ -139,6 +146,10 @@ services:
       --error-logfile -
     volumes:
       - djangostatic:/usr/src/backend/static:ro
+    # hublink: to say something to hub-io (hubredis)
+    networks:
+      - default
+      - hublink
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -201,6 +212,114 @@ services:
       retries: 3
       start_period: 30s
 
+  # All Hugging Face traffic (hubio/README.md): its own image, no database credentials, and no network path to anything
+  # of the platform: the only container it shares a network with is hubredis. Off by default (profile `hub`).
+  hubio:
+    profiles: ["hub"]
+    build:
+      context: .
+      dockerfile: hubio/Dockerfile
+    image: shoonya-hubio:linode
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 512m
+    pids_limit: 128
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    # Hub settings only; never .env.prod or smtp.env here.
+    env_file:
+      - path: ../hub.env
+        required: false
+    environment:
+      CELERY_BROKER_URL: "redis://:${HUB_REDIS_PASSWORD:-}@hubredis:6379"
+    command: celery -A hubio.app worker --queues=hubio --concurrency=1 -n hubio@%h --loglevel=info
+    volumes:
+      - hubjobs:/var/lib/shoonya-hub
+    networks:
+      - hub
+    # service_started on purpose, here and in celery-hub: had `up` to wait for a healthy hubredis and gave up (a missing
+    # HUB_REDIS_PASSWORD is enough), web and the workers would stay created and never start. Both retry by themselves.
+    depends_on:
+      hubredis:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A hubio.app inspect ping -d hubio@$$HOSTNAME --timeout 15 >/dev/null 2>&1"]
+      interval: 60s
+      timeout: 30s
+      retries: 3
+      start_period: 60s
+    logging: *logging
+
+  # The only thing between hub-io and Django: a Redis of its own, with a password and without the commands that could
+  # reconfigure it or make it connect elsewhere. The platform's `redis` is not on hub-io's networks.
+  hubredis:
+    profiles: ["hub"]
+    image: redis:7-alpine
+    restart: unless-stopped
+    user: "999:1000"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 128m
+    pids_limit: 64
+    environment:
+      HUB_REDIS_PASSWORD: "${HUB_REDIS_PASSWORD:-}"
+    command:
+      - sh
+      - -c
+      - >
+        test -n "$$HUB_REDIS_PASSWORD" || { echo "HUB_REDIS_PASSWORD is not set" >&2; exit 1; };
+        exec redis-server --appendonly yes --save "" --maxmemory 64mb --maxmemory-policy noeviction
+        --user default on ">$$HUB_REDIS_PASSWORD" "~*" "&*" +@all -@admin -@dangerous +info
+    volumes:
+      - hubredisdata:/data
+    networks:
+      - hub
+      - hublink
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$HUB_REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    logging: *logging
+
+  # Django's end of the link: a minimal Celery app (backend/hub/worker.py) that runs only the handlers of hub-io's
+  # messages and the hub's periodic tasks (-B), and checks every message against hub-contract.json.
+  celery-hub:
+    <<: *django
+    profiles: ["hub"]
+    mem_limit: 768m
+    pids_limit: 64
+    # /tmp is a fresh tmpfs at every start, so no stale pidfile or schedule file is left over
+    command: >
+      celery -A hub.worker worker -B --schedule=/tmp/celerybeat-hub -n hub@%h --concurrency=1
+      --without-gossip --without-mingle --without-heartbeat --pidfile=/tmp/celery-hub.pid --loglevel=info
+    # the job folders hub-io writes and this worker reads and removes
+    volumes:
+      - hubjobs:/var/lib/shoonya-hub
+    networks:
+      - default
+      - hublink
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      hubredis:
+        condition: service_started
+    healthcheck:
+      # no remote control on this worker: check that the process named in its pidfile is alive
+      test: ["CMD-SHELL", "kill -0 $$(cat /tmp/celery-hub.pid)"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
@@ -244,3 +363,13 @@ volumes:
   djangostatic:
   caddy_data:
   caddy_config:
+  hubjobs:
+  hubredisdata:
+
+networks:
+  default:
+  # hubio and hubredis
+  hub:
+  # hubredis and the Django containers that speak to hub-io
+  hublink:
+    internal: true
