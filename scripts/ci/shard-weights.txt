@@ -18,6 +18,7 @@ shoonya_backend.tests.test_pipeline_demo_rows 0.1
 shoonya_backend.tests.test_pipeline_export_routes 40.0
 shoonya_backend.tests.test_pipeline_generator 7.8
 shoonya_backend.tests.test_pipeline_hub_import 35.0
+shoonya_backend.tests.test_pipeline_hub_ingest 30.0
 shoonya_backend.tests.test_pipeline_hub_results 10.1
 shoonya_backend.tests.test_pipeline_joins 0.4
 shoonya_backend.tests.test_pipeline_migrations 34.0

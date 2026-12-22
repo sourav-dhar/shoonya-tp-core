@@ -12,6 +12,7 @@ from django.utils import timezone
 
 from dataset.document_records import clean_cell
 
+from . import lifecycle
 from .models import HubImportJob
 
 #: the longest cell of a preview, and the longest id Postgres can be asked for
@@ -39,17 +40,15 @@ def _end(job_id, kind, apply):
             .filter(pk=job_id, kind=kind, state__in=HubImportJob.ACTIVE_STATES)
             .first()
         )
-        if job is None:
+        # a dataset that was deleted or moved ends the job as cancelled
+        if job is None or lifecycle.lost_dataset(job):
             return
-        if (
-            job.state == HubImportJob.CANCEL_REQUESTED
-            or job.dataset_instance_id is None
-        ):
+        if job.state == HubImportJob.CANCEL_REQUESTED:
             job.state = HubImportJob.CANCELLED
         else:
             job.state = HubImportJob.DONE
             apply(job)
-        job.finished_at = timezone.now()
+        job.finished_at = job.heartbeat_at = timezone.now()
         job.save()
 
 

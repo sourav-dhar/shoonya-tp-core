@@ -4,11 +4,13 @@ The recordings (fixtures/2026-12, card P0-2) did not keep the viewer's `x-revisi
 found it on every viewer response, equal to the Hub API's `sha`."""
 
 import json
+import time
+from types import SimpleNamespace
 
 import httpx2
 import pytest
 
-from hubio import tasks
+from hubio import tasks, viewer
 from hubio.app import app
 from hubio.egress import HubHttp
 
@@ -481,3 +483,25 @@ def test_a_row_that_would_grow_without_bound_fails_the_preview(run):
     features = [("tags", {"feature": {"names": ["n" * 1_000_000], "_type": "ClassLabel"}, "_type": "List"})]
     task, (code, _) = run("hubio.preview", preview_spec(), Hub(rows=rows(features, {"tags": [0] * 100_000})))
     assert (task, code) == ("hub.tasks.job_failed", "too_large")
+
+
+def test_a_long_job_keeps_sending_heartbeats(monkeypatch):
+    """The Django side takes a job without one for 10 minutes for lost, and a few slow calls can take longer."""
+    sent = []
+    monkeypatch.setattr(app, "send_task", lambda task, args, queue: sent.append(task))
+    monkeypatch.setattr(tasks, "new_http", lambda: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(tasks, "HEARTBEAT_SECONDS", 0.01)
+
+    def slow(http, spec):
+        deadline = time.monotonic() + 5
+        while sent.count("hub.tasks.heartbeat") < 3 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        raise viewer.Failure("unavailable")
+
+    monkeypatch.setattr(viewer, "inspect", slow)
+    app.tasks["hubio.inspect"](inspect_spec())
+    assert sent.count("hub.tasks.heartbeat") >= 3
+    assert sent[-1] == "hub.tasks.job_failed"
+    count = len(sent)
+    time.sleep(0.1)
+    assert len(sent) == count

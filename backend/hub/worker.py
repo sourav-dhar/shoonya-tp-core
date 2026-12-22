@@ -16,6 +16,7 @@ worker that would not reach the platform).
 import os
 
 from celery import Celery, Task
+from celery.schedules import crontab
 from django.conf import settings
 
 from hub import contract
@@ -64,7 +65,7 @@ class HubCelery(Celery):
 
 
 def create_app():
-    app = HubCelery("hub", set_as_current=False, include=["hub.tasks"], task_cls=ContractTask)
+    app = HubCelery("hub", set_as_current=False, include=["hub.tasks", "hub.import_tasks"], task_cls=ContractTask)
     app.conf.update(
         task_default_queue=contract.QUEUES["to_django"],
         task_serializer="json",
@@ -76,8 +77,14 @@ def create_app():
         task_time_limit=30 * 60,
         broker_connection_retry_on_startup=True,
         timezone="Asia/Kolkata",
-        # the periodic tasks of the hub (MAINTENANCE); none yet
-        beat_schedule={},
+        # the periodic tasks of the hub (MAINTENANCE), run by the beat of the service celery-hub
+        beat_schedule={
+            "reap-stale-hub-jobs": {"task": "hub.tasks.reap_stale_jobs", "schedule": crontab(minute="*/10")},
+            "cleanup-hub-job-folders": {
+                "task": "hub.tasks.cleanup_job_dirs",
+                "schedule": crontab(hour=3, minute=40),
+            },
+        },
     )
     return app
 
