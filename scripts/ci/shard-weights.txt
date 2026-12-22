@@ -23,6 +23,7 @@ shoonya_backend.tests.test_pipeline_size 5.6
 shoonya_backend.tests.test_pipeline_spec 2.5
 shoonya_backend.tests.test_pipeline_strings 11.2
 shoonya_backend.tests.test_pipeline_task_data 0.0
+shoonya_backend.tests.test_pull_double_assign 16.0
 shoonya_backend.tests.test_sampling_seed 28.1
 shoonya_backend.tests.test_task_list_plan 16.0
 shoonya_backend.tests.test_upload_robustness 52.0

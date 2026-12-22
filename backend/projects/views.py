@@ -1,3 +1,4 @@
+import logging
 import re
 from collections import OrderedDict
 from datetime import datetime
@@ -1326,6 +1327,144 @@ def annotations_of_task_ids(task_ids):
         where=["(tasks_annotation.task_id IN (SELECT unnest(%s::int[])) OR FALSE)"],
         params=[list(task_ids)],
     )
+
+
+logger = logging.getLogger(__name__)
+
+# A pull reads the eligible tasks under a lock of the project that expires after PROJECT_LOCK_TTL, so a slow pull runs
+# beside the next one and its list may be out of date. Each task is therefore taken in a transaction of its own, which
+# checks the task again under its row lock and makes the claim and its annotation together or not at all.
+
+
+def claim_for_annotation(project, task_id, user):
+    """Assign the task ``task_id`` to the annotator ``user``. False, with nothing written, when it is no longer to be
+    had: somebody else took it, or ``user`` has a review or super check annotation on it."""
+    try:
+        with transaction.atomic():
+            task = (
+                Task.objects.select_for_update()
+                .filter(pk=task_id, task_status__in=[INCOMPLETE, UNLABELED])
+                .first()
+            )
+            if task is None:
+                return False
+            holders = set(task.annotation_users.values_list("pk", flat=True))
+            if (
+                user.pk in holders
+                or len(holders) >= project.required_annotators_per_task
+            ):
+                return False
+            task.annotation_users.add(user)
+            result = []
+            if project.project_type in [
+                "AcousticNormalisedTranscriptionEditing",
+                "VerbatimTranscriptionCharacterTagging",
+                "AudioTranscriptionEditing",
+                "OCRTranscriptionEditing",
+                "OCRSegmentCategorizationEditing",
+                "StandardizedTranscriptionEditing",
+                "OCRSegmentCategorisationRelationMappingEditing",
+            ]:
+                if project.project_type == "StandardizedTranscriptionEditing":
+                    try:
+                        # gather trascribed_json
+                        result = parse_json_for_ste(task.input_data.id)
+                    except Exception as e:
+                        print(
+                            f"The final_transcribed_json json of the data item-{task.input_data.id} is corrupt."
+                        )
+                        task.delete()
+                        return True
+                else:
+                    try:
+                        result = convert_prediction_json_to_annotation_result(
+                            task.input_data.id, project.project_type
+                        )
+                    except Exception as e:
+                        print(
+                            f"The prediction json of the data item-{task.input_data.id} is corrupt."
+                        )
+                        task.delete()
+                        return True
+            annotations = Annotation_model.objects.filter(
+                task_id=task, annotation_type=ANNOTATOR_ANNOTATION
+            )
+            annotator_anno_count = annotations.count()
+            if not annotations.filter(completed_by=user).exists():
+                if annotator_anno_count < project.required_annotators_per_task:
+                    Annotation_model(result=result, task=task, completed_by=user).save()
+                else:
+                    task.annotation_users.remove(user)
+            return True
+    except IntegrityError:
+        refuse_unless_annotated(task_id, user)
+        return False
+
+
+def claim_for_checking(
+    task_id, user, field, status, annotation_type, annotation_status
+):
+    """Make ``user`` the ``field`` (``review_user`` or ``super_check_user``) of the task ``task_id``, which must be in
+    ``status``, and give them the annotation of ``annotation_type`` that goes with it. A task that already has one of
+    that type goes back to its author. False, with nothing written, when it is no longer to be had: somebody else took
+    it, or ``user`` already has another annotation on it."""
+    task = Task.objects.filter(pk=task_id)
+    annotations = Annotation_model.objects.filter(task_id=task_id)
+    try:
+        with transaction.atomic():
+            # conditional: after waiting for a concurrent claim of this row Postgres checks the condition again
+            if not task.filter(task_status=status, **{f"{field}__isnull": True}).update(
+                **{field: user}
+            ):
+                return False
+            existing = annotations.filter(annotation_type=annotation_type)
+            if existing:
+                task.update(**{field: existing[0].completed_by})
+            else:
+                # the work being checked is the annotation of the stage before
+                parent = annotations.filter(
+                    annotation_type=annotation_type - 1
+                ).order_by("-updated_at")[0]
+                Annotation_model(
+                    result=[],
+                    task_id=task_id,
+                    completed_by=user,
+                    annotation_status=annotation_status,
+                    parent_annotation=parent,
+                    annotation_type=annotation_type,
+                ).save()
+            return True
+    except IntegrityError:
+        refuse_unless_annotated(task_id, user)
+        return False
+
+
+def refuse_unless_annotated(task_id, user):
+    """Called in an ``except IntegrityError`` block of a claim: (task, completed_by) is unique, so a person who has an
+    annotation on the task cannot get a second one. Any other integrity error is raised again."""
+    if not Annotation_model.objects.filter(task_id=task_id, completed_by=user).exists():
+        raise
+    logger.warning(
+        "Task %s is not assigned to user %s, who already has an annotation on it",
+        task_id,
+        user.pk,
+    )
+
+
+def claim_in_order(task_ids, wanted, claim):
+    """Claim from ``task_ids``, in order, until ``wanted`` entries are used up; a task that is gone costs none, so the
+    next one takes its place. An id that comes twice counts twice. True when nothing could be claimed because tasks
+    were gone."""
+    claimed, used, missed = set(), 0, False
+    for task_id in task_ids:
+        if used >= wanted:
+            break
+        if task_id in claimed or claim(task_id):
+            claimed.add(task_id)
+            used += 1
+        else:
+            missed = True
+    return missed and not claimed
 
 
 class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
@@ -2750,75 +2889,17 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
                 {"message": "No tasks left for assignment in this project"},
                 status=status.HTTP_404_NOT_FOUND,
             )
-        tasks = tasks[:tasks_to_be_assigned]
-        # tasks = tasks.order_by("id")
-        for task in tasks:
-            task.annotation_users.add(cur_user)
-            task.save()
-            result = []
-            if project.project_type in [
-                "AcousticNormalisedTranscriptionEditing",
-                "VerbatimTranscriptionCharacterTagging",
-                "AudioTranscriptionEditing",
-                "OCRTranscriptionEditing",
-                "OCRSegmentCategorizationEditing",
-                "StandardizedTranscriptionEditing",
-                "OCRSegmentCategorisationRelationMappingEditing",
-            ]:
-                if project.project_type == "StandardizedTranscriptionEditing":
-                    try:
-                        # gather trascribed_json
-                        result = parse_json_for_ste(task.input_data.id)
-                    except Exception as e:
-                        print(
-                            f"The final_transcribed_json json of the data item-{task.input_data.id} is corrupt."
-                        )
-                        task.delete()
-                        continue
-                else:
-                    try:
-                        result = convert_prediction_json_to_annotation_result(
-                            task.input_data.id, project.project_type
-                        )
-                    except Exception as e:
-                        print(
-                            f"The prediction json of the data item-{task.input_data.id} is corrupt."
-                        )
-                        task.delete()
-                        continue
-            annotator_anno_count = Annotation_model.objects.filter(
-                task_id=task, annotation_type=ANNOTATOR_ANNOTATION
-            ).count()
-
-            if annotator_anno_count < project.required_annotators_per_task:
-                cur_user_anno_count = Annotation_model.objects.filter(
-                    task_id=task,
-                    annotation_type=ANNOTATOR_ANNOTATION,
-                    completed_by=cur_user,
-                ).count()
-                if cur_user_anno_count == 0:
-                    base_annotation_obj = Annotation_model(
-                        result=result,
-                        task=task,
-                        completed_by=cur_user,
-                    )
-                    try:
-                        base_annotation_obj.save()
-                    except IntegrityError as e:
-                        print(
-                            f"Task and completed_by fields are same while assigning new task "
-                            f"for project id-{project.id}, user-{cur_user.email}"
-                        )
-            else:
-                cur_user_anno_count = Annotation_model.objects.filter(
-                    task_id=task,
-                    annotation_type=ANNOTATOR_ANNOTATION,
-                    completed_by=cur_user,
-                ).count()
-                if cur_user_anno_count == 0:
-                    task.annotation_users.remove(cur_user)
-                    task.save()
+        none_left = claim_in_order(
+            [task.id for task in tasks],
+            len(tasks[:tasks_to_be_assigned]),
+            lambda task_id: claim_for_annotation(project, task_id, cur_user),
+        )
         project.release_lock(ANNOTATION_LOCK, cur_user)
+        if none_left:
+            return Response(
+                {"message": "No tasks left for assignment in this project"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
         return Response(
             {"message": "Tasks assigned successfully"}, status=status.HTTP_200_OK
         )
@@ -3075,42 +3156,24 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
         )
         # tasks = tasks.order_by("id")
         task_ids = list(task_ids)
-        task_ids = task_ids[:task_pull_count]
-        for task_id in task_ids:
-            task = Task.objects.get(pk=task_id)
-            task.review_user = cur_user
-            task.save()
-            rec_ann = (
-                Annotation_model.objects.filter(task_id=task_id)
-                .filter(annotation_type=ANNOTATOR_ANNOTATION)
-                .order_by("-updated_at")
-            )
-            reviewer_anno = Annotation_model.objects.filter(
-                task_id=task_id, annotation_type=REVIEWER_ANNOTATION
-            )
-            reviewer_anno_count = Annotation_model.objects.filter(
-                task_id=task_id, annotation_type=REVIEWER_ANNOTATION
-            ).count()
-            if reviewer_anno_count == 0:
-                base_annotation_obj = Annotation_model(
-                    result=[],
-                    task=task,
-                    completed_by=cur_user,
-                    annotation_status="unreviewed",
-                    parent_annotation=rec_ann[0],
-                    annotation_type=REVIEWER_ANNOTATION,
-                )
-                try:
-                    base_annotation_obj.save()
-                except IntegrityError as e:
-                    print(
-                        f"Task and completed_by fields are same while assigning new review task "
-                        f"for project id-{project.id}, user-{cur_user.email}"
-                    )
-            else:
-                task.review_user = reviewer_anno[0].completed_by
-                task.save()
+        none_left = claim_in_order(
+            task_ids,
+            len(task_ids[:task_pull_count]),
+            lambda task_id: claim_for_checking(
+                task_id,
+                cur_user,
+                "review_user",
+                ANNOTATED,
+                REVIEWER_ANNOTATION,
+                "unreviewed",
+            ),
+        )
         project.release_lock(REVIEW_LOCK, cur_user)
+        if none_left:
+            return Response(
+                {"message": "No tasks available for review in this project"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
         return Response(
             {"message": "Tasks assigned successfully"}, status=status.HTTP_200_OK
         )
@@ -3318,42 +3381,24 @@ class ProjectViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
         )
         # tasks = tasks.order_by("id")
         task_ids = list(task_ids)
-        task_ids = task_ids[:task_pull_count]
-        for task_id in task_ids:
-            task = Task.objects.get(pk=task_id)
-            task.super_check_user = cur_user
-            task.save()
-            rec_ann = (
-                Annotation_model.objects.filter(task_id=task_id)
-                .filter(annotation_type=REVIEWER_ANNOTATION)
-                .order_by("-updated_at")
-            )
-            superchecker_anno = Annotation_model.objects.filter(
-                task_id=task_id, annotation_type=SUPER_CHECKER_ANNOTATION
-            )
-            superchecker_anno_count = Annotation_model.objects.filter(
-                task_id=task_id, annotation_type=SUPER_CHECKER_ANNOTATION
-            ).count()
-            if superchecker_anno_count == 0:
-                base_annotation_obj = Annotation_model(
-                    result=[],
-                    task=task,
-                    completed_by=cur_user,
-                    annotation_status="unvalidated",
-                    parent_annotation=rec_ann[0],
-                    annotation_type=SUPER_CHECKER_ANNOTATION,
-                )
-                try:
-                    base_annotation_obj.save()
-                except IntegrityError as e:
-                    print(
-                        f"Task and completed_by fields are same while assigning super-check task for "
-                        f"project id-{project.id}, user-{cur_user.email}"
-                    )
-            else:
-                task.super_check_user = superchecker_anno[0].completed_by
-                task.save()
+        none_left = claim_in_order(
+            task_ids,
+            len(task_ids[:task_pull_count]),
+            lambda task_id: claim_for_checking(
+                task_id,
+                cur_user,
+                "super_check_user",
+                REVIEWED,
+                SUPER_CHECKER_ANNOTATION,
+                "unvalidated",
+            ),
+        )
         project.release_lock(SUPERCHECK_LOCK, cur_user)
+        if none_left:
+            return Response(
+                {"message": "No tasks available for supercheck in this project"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
         return Response(
             {"message": "Tasks assigned successfully"}, status=status.HTTP_200_OK
         )
