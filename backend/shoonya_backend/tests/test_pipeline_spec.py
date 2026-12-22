@@ -1366,6 +1366,29 @@ class VisibleWhenTests(SchemaTestCase):
             server_managed=True,
         )
 
+    def test_a_retired_questions_condition_keeps_what_has_been_taken_out(self):
+        # a stored schema only: the condition says which old answers count (P1-5a)
+        data = self.schema()
+        data["questions"][0]["retired"] = True
+        data["questions"][0]["options"][1]["deprecated"] = True
+        data["questions"][2]["retired"] = True
+        data["questions"][2]["visible_when"] = {
+            "question": "first",
+            "any_of": ["a", "b"],
+        }
+        self.assertValid(data, server_managed=True)
+        # also when the source has since been moved behind it
+        data["questions"].append(data["questions"].pop(0))
+        self.assertValid(data, server_managed=True)
+        # but never a code the source has not got
+        data["questions"][1]["visible_when"]["any_of"] = ["zzz"]
+        self.assertOnly(
+            data,
+            "questions[1].visible_when.any_of[0]",
+            "unknown_reference",
+            server_managed=True,
+        )
+
     def test_a_label_equal_to_another_options_code_is_refused(self):
         # Label Studio matches `whenChoiceValue` against the displayed label as well as the alias (P0-1)
         data = self.schema()
