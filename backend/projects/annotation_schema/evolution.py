@@ -17,6 +17,7 @@ add a question or an option                           allowed
 a field: add, remove, ``source``, ``type``            refused (task data holds the fields' texts)
 a question's ``type``, ``target``, ``prefill_field``  refused (another name is another question)
 another code under the label of a removed option      refused: a code is what the answers hold
+a rating's ``widget`` (scale or stars)                refused: the result type changes, old answers could not be saved
 rating and number bounds, ``integer``,                wider only
 ``multiple_labels_per_span``
 ``visible_when``                                      wider only: more codes, or no condition
@@ -65,6 +66,11 @@ _CONDITION_OPTION = (
     "An option that a condition names cannot be removed while the condition stays: remove the whole condition "
     "(the question is then always shown), or remove the question itself in the same change."
 )
+_RESULT_TYPE = (
+    "A rating cannot change between a scale and stars once there are annotations: the screen sends the two as "
+    "different kinds of answer, so the old ones could not be saved again."
+)
+_NOW_REQUIRED = "It is required and now applies where it did not: an answer given before may not have it."
 _LABEL_IN_USE = (
     "There may be marks with this label, and the annotation screen would drop them when their annotation is saved "
     "again. Rename the label instead."
@@ -194,6 +200,9 @@ def _judge(key, old, new):
     """``(refusal, warning)`` for one changed key of a question."""
     if key in ("target", "prefill_field"):
         return _IDENTITY, ""
+    # the one setting that changes the type of the result item (``results._kind``)
+    if key == "widget":
+        return _RESULT_TYPE, ""
     if (
         (key in ("min", "max") and _narrower(key, old, new))
         or (key == "integer" and new)
@@ -206,8 +215,6 @@ def _judge(key, old, new):
         return "", "Answers given before may not have it."
     if key == "publishable" and new:
         return "", "Answers given before will be published too."
-    if key == "widget":
-        return "", _STRICTER
     if key in ("min_selected", "max_selected", "max_spans", "max_chars"):
         if _narrower(key, old, new):
             return "", _STRICTER
@@ -227,8 +234,10 @@ def _condition(previous, proposed, options_removed, changes):
             if lost:
                 gone = options_removed.get(old["question"], set())
                 refuse = _CONDITION_OPTION if lost & gone else _CONDITION
+    # allowed, it is wider
+    warn = _NOW_REQUIRED if proposed["required"] else ""
     changes.add(
-        "question_changed", f"questions.{proposed['name']}.visible_when", refuse
+        "question_changed", f"questions.{proposed['name']}.visible_when", refuse, warn
     )
 
 
@@ -307,7 +316,8 @@ def _questions(previous, proposed, changes, labels_in_use):
             changes.add("question_added", path, warn=warn)
             continue
         if before.get("retired"):
-            changes.add("question_restored", path)
+            warn = _NOW_REQUIRED if question["required"] else ""
+            changes.add("question_restored", path, warn=warn)
         if before["type"] != question["type"]:
             changes.add("question_changed", f"{path}.type", refuse=_IDENTITY)
             continue

@@ -62,7 +62,8 @@ def _multi_choice(question, item, _):
 
 
 def _rating(question, item, _):
-    # either widget: an owner may change it after answers exist
+    # either widget: the form may have been changed before the annotations of the project were deleted, and a
+    # stored answer is never refused here
     levels = range(question.min, question.max + 1)
     value = item["value"]
     if item.get("type") == "choices":
