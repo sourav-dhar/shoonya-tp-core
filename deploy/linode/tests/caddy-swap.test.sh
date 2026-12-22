@@ -50,8 +50,10 @@ release() {   # <name> <letter> <8-hex hash>
 release a A aaaaaaaa
 release b B bbbbbbbb
 ln -s releases/a "$R/current"
-# the swap as the puller does it: a new relative link beside `current`, renamed over it
-swap() { ln -s "releases/$1" "$R/current.new.$$" && { mv -T "$R/current.new.$$" "$R/current" 2>/dev/null || mv -h -f "$R/current.new.$$" "$R/current"; }; }
+# The swap as the puller does it: a new relative link beside `current`, renamed over it. It is made from a Linux
+# container: a swap made by the macOS host itself is not seen through Docker Desktop's file sharing, which caches the
+# target of a symlink (the server has no such layer).
+swap() { docker run --rm -v "$R:/r" caddy:2-alpine sh -c 'ln -s "releases/$1" /r/current.new && mv -T /r/current.new /r/current' sh "$1" || fail "the swap failed"; }
 
 CASE_FAILS=0; passed=0; total=0
 fail() { echo "  - $*"; CASE_FAILS=$((CASE_FAILS + 1)); }

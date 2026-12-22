@@ -24,7 +24,10 @@
 	import security_headers SAMEORIGIN
 	encode zstd gzip
 
-	root * /srv/frontend
+	# The frontend puller (deploy/linode/frontend-puller.sh) installs each signed release in its own directory and
+	# switches this relative symlink with one rename, so a new release is served with no restart. The mount is the
+	# PARENT directory, so that the link's target is visible inside the container.
+	root * /srv/frontend-releases/current
 
 	# Content-Security-Policy. The directives that cannot break the app are enforced, including
 	# `script-src 'self'` (the frontend build has no inline scripts and the browser tests run under it: this is the
