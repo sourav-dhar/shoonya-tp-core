@@ -152,6 +152,13 @@ mut_sh tmp-clean         leftover_outbox_temp_files_are_cleaned
 run_mut alert-claim      alert_never_overwrites_an_existing_file 's/if ln -- "\$tmp" "\$name" 2>\/dev\/null; then break; fi/if mv -T "$tmp" "$name" 2>\/dev\/null; then break; fi/'
 run_mut digest-dirs      rollback_refuses_when_the_modes_or_the_directories_of_a_release_changed '/# mut:digest-modes$/s/find \. -type d -printf .d %m %p\\n.; //'
 run_mut digest-file-modes rollback_refuses_when_the_modes_or_the_directories_of_a_release_changed '/# mut:digest-modes$/s/find \. -type f -printf .f %m %p\\n.; //'
+mut_sh adopt-no-current  adopt_refuses_when_something_is_already_live
+mut_sh adopt-history     adopt_refuses_a_history_with_pulled_releases
+mut_sh adopt-dir         adopt_refuses_a_missing_or_linked_directory
+mut_sh adopt-readonly    adopted_build_can_be_rolled_back_to_after_a_carry_forward
+mut_sh adopt-keep        adopt_makes_the_prepuller_build_the_first_release
+mut_sh adopt-verify      adopt_refuses_a_build_that_rollback_would_refuse
+run_mut adopt-host       adopt_needs_the_api_host 's/ || \[ "\$cmd" = adopt \]; }/; }/'
 run_mut prepuller-flag   the_pre_puller_exemption_needs_an_explicit_flag_and_a_recorded_digest_removes_it '/# mut:prepuller-flag$/s/ || \[ "\$ALLOW_PREPULLER" != 1 \]//'
 run_mut have-target      empty_tag_arguments_are_usage_errors '/# mut:target-tag$/s/\[ "\$HAVE_TARGET" = 1 \]/[ -n "$TARGET" ]/'
 
