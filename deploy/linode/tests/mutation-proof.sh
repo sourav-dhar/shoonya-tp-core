@@ -253,6 +253,14 @@ mut_sh in-os             refuses_another_operating_system_and_a_plain_user
 mut_sh in-source         refuses_an_incomplete_staging_directory
 mut_or in-alert-path     refuses_missing_backup_alert
 run_mut in-enable-guard  enable_waits_for_the_web_server_to_serve_current '/frontend-releases\/current. "\$SHOONYA\/backend/s/grep -q .*yml" 2>\/dev\/null/true/'
+mut_or in-enable-caddyfile enable_looks_at_the_running_web_server
+mut_sh in-enable-running  enable_looks_at_the_running_web_server
+mut_or in-enable-mount    enable_looks_at_the_running_web_server
+mut_sh in-env-file        refuses_a_missing_env_file
+mut_sh in-frontend-dir    refuses_to_guess_the_live_build_when_frontend_dir_is_set
+mut_sh in-dry-releases    refuses_a_releases_directory_owned_by_someone_else,dry_run_reports_what_the_install_would_refuse
+mut_sh in-dry-state       dry_run_reports_what_the_install_would_refuse
+mut_sh in-dry-live        dry_run_reports_what_the_install_would_refuse
 mut_or in-signer-line    refuses_placeholder_signers
 mut_or in-signer-real    refuses_placeholder_signers
 mut_sh in-signer-none    refuses_placeholder_signers

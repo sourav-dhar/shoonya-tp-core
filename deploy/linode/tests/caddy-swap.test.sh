@@ -135,6 +135,15 @@ the_mount_is_read_only() {
   ! docker exec "$id" touch /srv/frontend-releases/x 2>/dev/null || fail "caddy can write the releases directory"
 }
 
+# `frontend-puller-install.sh --enable` finds the container by these labels and reads these mount lines
+the_install_can_see_what_the_running_caddy_mounts() {
+  local id
+  id=$(docker ps -q --filter "label=com.docker.compose.project=$PROJECT" --filter label=com.docker.compose.service=caddy)
+  [ -n "$id" ] || { fail "the label filters find no caddy container"; return; }
+  grep -qE "^/srv/frontend-releases (/host_mnt)?$R\$" <<<"$(docker inspect -f '{{range .Mounts}}{{println .Destination .Source}}{{end}}' "$id")" \
+    || fail "no '/srv/frontend-releases $R' among the mounts: $(docker inspect -f '{{range .Mounts}}{{println .Destination .Source}}{{end}}' "$id" | tr '\n' '|')"
+}
+
 a_missing_releases_directory_is_refused() {
   local before; before=$(caddy_id)
   RELDIR=$T/no-such-directory
@@ -166,6 +175,7 @@ run_case swap_is_served_without_a_restart
 run_case a_cached_index_is_never_confirmed
 run_case static_never_falls_back_to_index
 run_case the_mount_is_read_only
+run_case the_install_can_see_what_the_running_caddy_mounts
 run_case a_missing_releases_directory_is_refused
 run_case a_container_from_before_the_puller_keeps_serving_with_the_new_caddyfile
 if [ "$passed" = "$total" ]; then echo "PASS $passed/$total"; exit 0; fi

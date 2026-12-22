@@ -278,6 +278,7 @@ test_refuses_to_follow_what_the_puller_user_planted() {
 
 test_refuses_a_releases_directory_owned_by_someone_else() {
   mkdir -p "$ROOT/frontend-releases/releases"; chown -R fpuller "$ROOT/frontend-releases"
+  install_ --source "$SRC" --dry-run; assert_rc 5 "dry run"; assert_contains "frontend-releases"
   install_ --source "$SRC"; assert_rc 5; assert_contains "frontend-releases"
   assert_eq "$(stat -c %U "$ROOT/frontend-releases")" fpuller "owner unchanged"
   find "$ROOT/frontend-releases" -delete; mkdir "$ROOT/frontend-releases"

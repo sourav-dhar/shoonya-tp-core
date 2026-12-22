@@ -5,9 +5,12 @@
 #
 #   --source      a staging directory holding deploy/linode/ and docker-compose-linode.yml of ONE reviewed commit
 #                 (`git archive <sha> deploy/linode docker-compose-linode.yml`; the server has no git checkout)
-#   --live-build  the frontend the web server serves today [/opt/shoonya/frontend]; it becomes release zero
-#   --enable      also enable and start the timer. Only once the web server serves .../frontend-releases/current
-#   --dry-run     run the checks, print what would be done, change nothing
+#   --live-build  the frontend the web server serves today [/opt/shoonya/frontend]; it becomes release zero. Required
+#                 while nothing is current and .env.prod sets FRONTEND_DIR
+#   --enable      also enable and start the timer. Refused unless the deployed compose file and Caddyfile serve
+#                 .../frontend-releases/current AND the running caddy container mounts that directory
+#   --dry-run     run the checks (also of the live build's files and the directories' owners), print what would be
+#                 done, change nothing
 #
 # It checks everything first, then: creates the system user shoonya-frontend (no group but its own, no login shell);
 # installs root-owned copies of the puller, the alert helper (root only), the archive inspector, the release public key
@@ -20,7 +23,7 @@
 # shoonya-frontend exists but is not the plain user this needs; 5 the releases, the state or the live build are not
 # as expected (no unit is installed).
 # For the test only, honoured ONLY with FRONTEND_INSTALL_TEST_MODE=1: SHOONYA_ROOT, ETC_DIR, LIB_DIR, UNIT_DIR,
-# SYSTEMCTL, OS_RELEASE. (The units name the real paths.)
+# SYSTEMCTL, DOCKER, OS_RELEASE. (The units name the real paths.)
 set -euo pipefail
 umask 022
 export LC_ALL=C
@@ -29,10 +32,10 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 PUSER=shoonya-frontend
 ZERO=frontend-00000000-0000-0000000
 SHOONYA=/opt/shoonya; ETC=/etc/shoonya; LIB=/usr/local/lib/shoonya; UNITS=/etc/systemd/system
-CTL=systemctl; OS_FILE=/etc/os-release
+CTL=systemctl; DKR=docker; OS_FILE=/etc/os-release
 if [ "${FRONTEND_INSTALL_TEST_MODE:-}" = 1 ]; then   # mut:in-test-mode
   SHOONYA=${SHOONYA_ROOT:-$SHOONYA}; ETC=${ETC_DIR:-$ETC}; LIB=${LIB_DIR:-$LIB}; UNITS=${UNIT_DIR:-$UNITS}
-  CTL=${SYSTEMCTL:-$CTL}; OS_FILE=${OS_RELEASE:-$OS_FILE}
+  CTL=${SYSTEMCTL:-$CTL}; DKR=${DOCKER:-$DKR}; OS_FILE=${OS_RELEASE:-$OS_FILE}
 fi
 
 say() { printf 'install: %s\n' "$*"; }
@@ -77,8 +80,25 @@ BACKEND=$SHOONYA/backend/deploy/linode
 { [ -x "$BACKEND/backup-alert.sh" ] && [ -f "$BACKEND/backup_alert.py" ]; } \
   || die 3 "the alert mail path is missing: $BACKEND/backup-alert.sh (executable) and backup_alert.py must be deployed"   # mut:in-alert-path
 if [ "$ENABLE" = 1 ]; then   # a pull fails its post-swap check, and skips the good release, while the old directory is served
+  later="install without --enable, switch the web server, then enable the timer"
   grep -q '^[^#]*frontend-releases/current' "$SHOONYA/backend/docker-compose-linode.yml" 2>/dev/null \
-    || die 3 "--enable: the deployed docker-compose-linode.yml does not serve frontend-releases/current yet; install without --enable, switch the web server, then enable the timer"   # mut:in-enable-guard
+    || die 3 "--enable: the deployed docker-compose-linode.yml does not serve frontend-releases/current yet; $later"   # mut:in-enable-guard
+  grep -q '^[^#]*FRONTEND_ROOT' "$BACKEND/Caddyfile" 2>/dev/null \
+    || die 3 "--enable: the deployed Caddyfile does not read FRONTEND_ROOT yet; $later"   # mut:in-enable-caddyfile
+  # the files can be new while the container is still the old one: ask the running one what it mounts
+  command -v "$DKR" >/dev/null 2>&1 || die 3 "--enable: a required command is missing: $DKR"
+  caddy=$("$DKR" ps -q --filter label=com.docker.compose.project=shoonya --filter label=com.docker.compose.service=caddy 2>/dev/null) || caddy=""
+  [ -n "$caddy" ] || die 3 "--enable: the caddy container is not running; $later"   # mut:in-enable-running
+  mounts=$("$DKR" inspect -f '{{range .Mounts}}{{println .Destination .Source}}{{end}}' "${caddy%%$'\n'*}" 2>/dev/null) || mounts=""
+  grep -qxF -- "/srv/frontend-releases $REL" <<<"$mounts" \
+    || die 3 "--enable: the running caddy container does not serve $REL; recreate it first; $later"   # mut:in-enable-mount
+fi
+
+[ -f "$SHOONYA/.env.prod" ] || die 3 "$SHOONYA/.env.prod is missing"   # mut:in-env-file
+# compose served FRONTEND_DIR when it was set: then the default live build may be an old, unused directory
+if [ "$LIVE_GIVEN" = 0 ] && [ ! -e "$REL/current" ] && [ ! -L "$REL/current" ]; then
+  frontend_dir=$(sed -n 's/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}FRONTEND_DIR[[:space:]]*=//p' "$SHOONYA/.env.prod" | tail -n 1 | tr -d "\r\"' \t")
+  [ -z "$frontend_dir" ] || die 3 "FRONTEND_DIR is set in .env.prod, so $LIVE may not be what is served: name the served build with --live-build <dir>"   # mut:in-frontend-dir
 fi
 
 # the release public key: only comments and key lines of the release principal, at least one, every one a real key
@@ -102,6 +122,23 @@ APP_HOST=$(host_value APP_HOST); API_HOST=$(host_value API_HOST)
 say "release key:$fingerprints"
 say "host values: found"
 
+# read-only checks, made by the dry run and by the real run
+# a directory directly under $SHOONYA: absent, an empty root-owned one, or already the puller user's
+check_dir() {
+  local d=$1 uid
+  uid=$(id -u "$PUSER" 2>/dev/null) || uid=""
+  if [ -L "$d" ] || { [ -e "$d" ] && [ ! -d "$d" ]; }; then die 5 "$d is not a directory"; fi
+  [ -e "$d" ] || return 0
+  if [ "$(stat -c %u "$d")" = 0 ] && [ -z "$(ls -A "$d")" ]; then return 0; fi
+  [ "$(stat -c %u "$d")" = "$uid" ] || die 5 "$d exists and is not owned by $PUSER"   # mut:in-owner
+}
+check_live() {
+  { [ -f "$LIVE/index.html" ] && [ -f "$LIVE/asset-manifest.json" ]; } \
+    || die 5 "the live build $LIVE lacks index.html or asset-manifest.json"   # mut:in-live-files
+  [ -z "$(find "$LIVE/" -mindepth 1 ! -type f ! -type d -print -quit)" ] \
+    || die 5 "the live build holds a link or a special file"   # mut:in-live-links
+}
+
 # ---- 2. the user ------------------------------------------------------------------------------------------
 
 USER_EXISTS=0
@@ -118,12 +155,17 @@ else
 fi
 
 if [ "$DRY" = 1 ]; then
+  check_dir "$REL"   # mut:in-dry-releases
+  check_dir "$STATE"   # mut:in-dry-state
   [ "$USER_EXISTS" = 1 ] || say "would: create the system user $PUSER"
   say "would: copy $COPIES to $LIB, the release key and frontend-puller.conf to $ETC (root-owned)"
   say "would: create $REL/releases and $STATE (owned by $PUSER)"
   if [ -e "$REL/current" ] || [ -L "$REL/current" ]; then say "would: keep the current release"
   elif [ "$LIVE_GIVEN" = 0 ] && [ ! -e "$LIVE" ]; then say "would: migrate nothing (there is no live build)"
-  else say "would: copy $LIVE to $REL/releases/$ZERO, adopt it and point current at it"; fi
+  else
+    check_live   # mut:in-dry-live
+    say "would: copy $LIVE to $REL/releases/$ZERO, adopt it and point current at it (only the real run checks that rollback would accept it)"
+  fi
   say "would: install $UNIT_FILES into $UNITS and reload systemd"
   [ "$ENABLE" = 0 ] || say "would: enable and start frontend-puller.timer"
   say "dry run: nothing was changed"
@@ -156,10 +198,9 @@ as_puller test -x "$LIB/frontend-puller.sh" || die 3 "$PUSER cannot run the pull
 # root-owned one, and never changes the owner of anything else
 own_dir() {
   local d=$1 mode=$2
-  if [ -L "$d" ] || { [ -e "$d" ] && [ ! -d "$d" ]; }; then die 5 "$d is not a directory"; fi
+  check_dir "$d"
   if [ ! -e "$d" ]; then install -d -o "$PUID" -g "$PGID" -m "$mode" "$d"; return; fi
-  if [ "$(stat -c %u "$d")" = 0 ] && [ -z "$(ls -A "$d")" ]; then chown "$PUID:$PGID" "$d"; chmod "$mode" "$d"; return; fi
-  [ "$(stat -c %u "$d")" = "$PUID" ] || die 5 "$d exists and is not owned by $PUSER"   # mut:in-owner
+  if [ "$(stat -c %u "$d")" = 0 ]; then chown "$PUID:$PGID" "$d"; chmod "$mode" "$d"; fi
 }
 sub_dir() {   # <dir> <umask>: inside the puller's directory, so made by the puller's user
   local d=$1
@@ -181,10 +222,7 @@ elif as_puller test -f "$STATE/history" && as_puller grep -qvxF -- "$ZERO" "$STA
 elif [ "$LIVE_GIVEN" = 0 ] && [ ! -e "$LIVE" ]; then
   say "there is no live build at $LIVE: nothing to migrate (the first pull brings the frontend)"
 else
-  { [ -f "$LIVE/index.html" ] && [ -f "$LIVE/asset-manifest.json" ]; } \
-    || die 5 "the live build $LIVE lacks index.html or asset-manifest.json"   # mut:in-live-files
-  [ -z "$(find "$LIVE/" -mindepth 1 ! -type f ! -type d -print -quit)" ] \
-    || die 5 "the live build holds a link or a special file"   # mut:in-live-links
+  check_live
   dest=$REL/releases/$ZERO
   # an earlier attempt that did not finish is removed first (it was never current)
   as_puller sh -c 'if [ -d "$1" ] && [ ! -L "$1" ]; then find "$1" -type d -exec chmod u+rwx {} +; fi; rm -rf -- "$1"' sh "$dest"   # mut:in-partial
