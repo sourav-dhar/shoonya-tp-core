@@ -11,10 +11,11 @@ import threading
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
-from django.db import IntegrityError, connection
+from django.db import IntegrityError, connection, transaction
 from django.test import TransactionTestCase, override_settings
 
 from organizations.models import Organization
+from projects.label_config_source import CUSTOM_PROJECT_TYPE
 from projects.models import Project
 from shoonya_backend import throttling
 from tasks.models import Annotation, Task
@@ -75,7 +76,7 @@ class PullsThatOutliveTheirLock(TransactionTestCase):
         self.author = self.make_user("author@race.test", User.ANNOTATOR)
         self.ws = Workspace.objects.create(organization=self.org, workspace_name="race", created_by=self.owner)
 
-    def seed(self, route, count):
+    def seed(self, route, count, **fields):
         """A project with ``count`` tasks ready for ``route`` and two people who may pull them."""
         spec = PULLS[route]
         project = Project.objects.create(
@@ -86,6 +87,7 @@ class PullsThatOutliveTheirLock(TransactionTestCase):
             is_published=True,
             project_stage=3,
             k_value=100,
+            **fields,
         )
         name = route.split("_")[-2]
         people = [self.make_user(f"{name}{i}@race.test", spec["role"]) for i in (1, 2)]
@@ -137,10 +139,10 @@ class PullsThatOutliveTheirLock(TransactionTestCase):
                 taken[pk] += 1
         self.assertEqual([taken[person.pk] for person in people], expected)
 
-    def side_by_side(self, route):
+    def side_by_side(self, route, **fields):
         """Both pulls have read the eligible tasks before either takes one, and both are about to insert their first
         annotation at the same moment (unless one of them is made to wait by the other)."""
-        project, people, tasks = self.seed(route, 6)
+        project, people, tasks = self.seed(route, 6, **fields)
         gates = [(claims, threading.Barrier(2)), (inserts_annotation, threading.Barrier(2))]
         answers = {}
 
@@ -242,6 +244,37 @@ class PullsThatOutliveTheirLock(TransactionTestCase):
 
     def test_super_check_pulls_side_by_side(self):
         self.side_by_side("assign_new_supercheck_tasks")
+
+    def test_annotation_pulls_of_a_custom_project_side_by_side(self):
+        """They run one after the other under the lock of the project row, without a lock of the task rows."""
+        self.side_by_side("assign_new_tasks", project_type=CUSTOM_PROJECT_TYPE)
+
+    def test_a_custom_project_pull_does_not_hold_the_rows_of_the_tasks_it_has_taken(self):
+        """The whole pull of a custom project is one transaction (the schema lock): row locks would add up in it, and a
+        bulk update of the tasks would wait for the pull, or deadlock with it."""
+        project, (person, _), tasks = self.seed("assign_new_tasks", 3, project_type=CUSTOM_PROJECT_TYPE)
+        paused, resume, answers, inserts = threading.Event(), threading.Event(), {}, []
+
+        def pause(execute, sql, params, many, context):
+            if inserts_annotation(sql):
+                inserts.append(sql)
+                if len(inserts) == 2:  # the first task is taken, the pull is not over
+                    paused.set()
+                    resume.wait(30)
+            return execute(sql, params, many, context)
+
+        thread = self.pull_in_thread(project, "assign_new_tasks", person, pause, answers)
+        try:
+            self.assertTrue(paused.wait(30))
+            with transaction.atomic():
+                with connection.cursor() as cursor:
+                    cursor.execute("SET LOCAL lock_timeout = '3s'")
+                Task.objects.filter(project_id=project).update(metadata_json={"moved": True})
+        finally:
+            resume.set()
+            thread.join(60)
+        self.assertEqual(answers[person.pk].status_code, 200, answers[person.pk].content)
+        self.assertEqual([holders(task, "assign_new_tasks") for task in tasks], [{person.pk}] * 3)
 
     def test_an_overtaken_annotation_pull_takes_the_next_tasks(self):
         self.overtaken("assign_new_tasks", 6, [3, 3], 200)
@@ -353,6 +386,33 @@ class TheClaimAndTheAnnotationAreOne(Pulls):
 
     def test_an_integrity_error_that_is_not_a_second_annotation_is_not_swallowed(self):
         self.fails(IntegrityError("something else"))
+
+
+class ARefusedPullLeavesNoLock(Pulls):
+    """A lock left behind makes the next pull of the project wait for PROJECT_LOCK_TTL."""
+
+    def test_the_super_check_limit(self):
+        Project.objects.filter(pk=self.project_a.pk).update(k_value=0)
+        self.task("t", "reviewed", [(self.annotator, 1), (self.reviewer, 2)])
+        response = self.pull(self.checker, "assign_new_supercheck_tasks", 1)
+        self.assertEqual(response.status_code, 403, response.content)
+        self.assertEqual(response.json(), {"message": "Maximum supercheck tasks limit reached!"})
+        self.assertEqual(self.project_a.lock.count(), 0)
+
+    def test_a_num_tasks_that_is_no_number(self):
+        self.task("open", "incomplete")
+        self.task("annotated", "annotated", [(self.annotator, 1)])
+        self.task("reviewed", "reviewed", [(self.annotator, 1), (self.reviewer, 2)])
+        for route, user in (
+            ("assign_new_tasks", self.annotator),
+            ("assign_new_review_tasks", self.reviewer),
+            ("assign_new_supercheck_tasks", self.checker),
+        ):
+            with self.subTest(route=route):
+                response = self.pull(user, route, "three")
+                self.assertEqual(response.status_code, 400, response.content)
+                self.assertEqual(self.project_a.lock.count(), 0)
+                self.project_a.lock.all().delete()
 
 
 class PullResultsUnchanged(Pulls):
