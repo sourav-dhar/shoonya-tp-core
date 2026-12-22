@@ -46,6 +46,22 @@ the worst:
 `backend/hub/hub-contract.json` is a copy: after a change, `cp hub-contract.json backend/hub/` (a test compares them).
 The Django side validates with JSON Schema draft 7: a test there refuses newer keywords.
 
+## Chunk files and messages of an import
+
+What the Django side (`backend/hub/import_tasks.py`) expects of `hubio.fetch`:
+
+- `chunk-<n>.jsonl`, numbered from 0, at most 500 lines, one `chunk_row` of the contract a line:
+  `{"row_index": <number of the row in the split>, "cells": {<source column>: <value>}}`, the columns being those of
+  `mapping.columns` and `mapping.external_id_column`. Django maps, cleans and de-duplicates; a row index is how it
+  knows a row it has saved before, so it must not depend on the run.
+- After each file, `hub.tasks.ingest_chunk(job_id, n, counts)`; the counts (`rows`, `fetched`, `filtered_out`) are
+  those of that chunk. At the end `hub.tasks.fetch_finished` with `chunks` = the number of chunk files; a number with
+  neither a message nor a file makes the job fail.
+- `hub.tasks.heartbeat` when a job starts and then at least every few minutes, also while waiting out a rate limit: a
+  job without one for 10 minutes is sent again once and then failed, and every job ends 24 hours after it was asked
+  for.
+- After a cancel flag: `hub.tasks.job_failed(job_id, "cancelled", ...)`, which ends the job as cancelled.
+
 ## Tests
 
 From the repository root; they run without a network (CI does the same):

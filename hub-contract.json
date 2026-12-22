@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "comment": "Messages between Django and hub-io (Celery, JSON, positional arguments as listed). They carry ids, small specs and counts only: rows travel as files on the shared volume, tokens never. Both containers run as uid 10001. A chunk file holds one JSON object per '\\n'-terminated line, UTF-8. The sender of hubio.ping deletes the heartbeat key first and waits for it to appear. Change the shape of a message: raise the version.",
+  "comment": "Messages between Django and hub-io (Celery, JSON, positional arguments as listed). They carry ids, small specs and counts only: rows travel as files on the shared volume, tokens never. Both containers run as uid 10001. A chunk file holds one JSON object per '\\n'-terminated line, UTF-8, each a chunk_row: the row number in the split and the cells by their source column (the mapped ones and the external id column). Chunks are numbered from 0 to fetch_summary.chunks - 1; the counts of an ingest_chunk message are those of its one chunk. The sender of hubio.ping deletes the heartbeat key first and waits for it to appear. Change the shape of a message: raise the version.",
   "queues": {
     "to_hubio": "hubio",
     "to_django": "default"
@@ -531,6 +531,28 @@
         },
         "chunks": {
           "$ref": "#/$defs/count"
+        }
+      }
+    },
+    "chunk_row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "row_index",
+        "cells"
+      ],
+      "properties": {
+        "row_index": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "cells": {
+          "type": "object",
+          "maxProperties": 201,
+          "propertyNames": {
+            "$ref": "#/$defs/name"
+          }
         }
       }
     },

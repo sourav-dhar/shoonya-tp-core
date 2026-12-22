@@ -24,7 +24,7 @@ from django.test import override_settings
 from django.utils import timezone
 
 from dataset.models import DatasetInstance, DocumentRecord
-from hub import broker, contract, jobfiles, limits, worker
+from hub import contract, jobfiles, limits, worker
 from hub import import_tasks as tasks
 from hub.models import HubImportJob
 
@@ -320,7 +320,9 @@ class IngestTests(JobCase):
 
     def test_only_500_lines_of_a_chunk_are_read(self):
         job = self.import_job(options={"row_cap": 20000, "dedupe": {"exact": False}})
-        self.ingest(job, 0, [b"x"] * 500 + [row(1, "beyond")])
+        self.write_chunk(job, 0, [b"x"] * 500 + [row(1, "beyond")])
+        tasks.ingest_chunk(job.pk, 0, counts(500))
+        job.refresh_from_db()
         self.assertEqual(self.records().count(), 0)
         self.assertEqual(job.progress_json["errors"], 501)
 
@@ -524,6 +526,8 @@ class EndingTests(JobCase):
         self.assert_ended(job, "done")
         self.assertEqual(self.records().count(), 2)
         self.assertEqual(job.progress_json["chunks_done"], 2)
+        # without the message the lines of the file are all that is known of what was fetched
+        self.assertEqual(job.progress_json["fetched"], 2)
 
     def test_a_chunk_that_is_nowhere_fails_the_job(self):
         job = self.import_job()
@@ -540,6 +544,13 @@ class EndingTests(JobCase):
             tasks.fetch_finished(job.pk, summary(1))
         self.assert_ended(job, "failed")
         self.assertEqual(job.error_message, "Some of the fetched rows could not be read.")
+
+    def test_the_search_for_lost_chunks_stops_at_the_first_that_is_nowhere(self):
+        job = self.import_job()
+        with mock.patch.object(jobfiles, "open_chunk", return_value=None) as opened:
+            tasks.fetch_finished(job.pk, summary(9000))
+        self.assertEqual(opened.call_count, 1)
+        self.assert_ended(job, "failed")
 
     def test_an_absurd_number_of_chunks(self):
         job = self.import_job()
@@ -786,6 +797,15 @@ class CleanupTests(JobCase):
         for path in gone:
             self.assertFalse(os.path.lexists(str(path)), path)
         self.assertTrue((outside / "keep").exists())
+
+    def test_a_name_that_is_not_text_does_not_stop_the_clean_up(self):
+        """hub-io names the entries of the volume as it likes, also with bytes that are not UTF-8."""
+        odd = os.path.join(os.fsencode(str(self.jobs_root)), b"\xff" * 32)
+        os.mkdir(odd)
+        then = timezone.now().timestamp() - 25 * 3600
+        os.utime(odd, (then, then))
+        tasks.cleanup_job_dirs()
+        self.assertFalse(os.path.lexists(odd))
 
     def test_without_the_volume(self):
         with override_settings(HUB_JOBS_DIR=str(self.jobs_root / "absent")):

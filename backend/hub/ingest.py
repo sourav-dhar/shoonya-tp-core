@@ -1,0 +1,179 @@
+"""Loading one chunk of fetched rows into the job's ``DocumentRecord`` dataset (card P4-1b, design spec C.5).
+
+A line is ``{"row_index": n, "cells": {source column: value}}`` (``chunk_row`` of hub-contract.json). The keys, the
+language and the limits come from the job in the database, never from the file. A row is skipped when
+
+* the same row of the same source is in a dataset already (``source_key``): a repeated chunk saves nothing twice;
+* its text is in the dataset already (``dedupe.exact``) or almost is (``dedupe.near``: the SimHashes differ in at most
+  ``near_distance`` bits);
+* it cannot be a record (counted in ``errors``).
+"""
+
+import hashlib
+import json
+import re
+
+import jsonschema
+
+from dataset import document_records
+from dataset.models import DocumentRecord
+
+from . import contract, jobfiles, limits
+from .payload import DEFAULT_NEAR_DISTANCE, TEXT_KEY
+
+_DEFS = contract.load()["$defs"]
+_ROW = jsonschema.Draft7Validator({"$defs": _DEFS, **_DEFS["chunk_row"]})
+#: what clean_cell replaces with U+FFFD
+_UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
+MAX_EXTERNAL_ID = 255
+MASK = (1 << 64) - 1
+
+
+class NearIndex:
+    """SimHashes looked up by bands: two values at most ``distance`` bits apart agree in at least one of
+    ``distance + 1`` bands (there is not a differing bit for every band), so no near duplicate is missed."""
+
+    def __init__(self, distance, values=()):
+        self.distance = distance
+        edges = [64 * n // (distance + 1) for n in range(distance + 2)]
+        self.bands = [(low, (1 << (high - low)) - 1) for low, high in zip(edges, edges[1:])]
+        self.tables = [{} for _ in self.bands]
+        for value in values:
+            self.add(value)
+
+    def add(self, value):
+        for table, (shift, mask) in zip(self.tables, self.bands):
+            table.setdefault(((value & MASK) >> shift) & mask, []).append(value)
+
+    def has_near(self, value):
+        return any(
+            document_records.hamming(value, other) <= self.distance
+            for table, (shift, mask) in zip(self.tables, self.bands)
+            for other in table.get(((value & MASK) >> shift) & mask, ())
+        )
+
+
+def source_key(dataset_id, job, row_index):
+    """The same row of the same source for the same dataset has the same key."""
+    name = [dataset_id, job.repo_id, job.revision_sha, job.config, job.split, row_index]
+    return hashlib.sha256(("hf:" + json.dumps(name)).encode("utf-8")).hexdigest()
+
+
+def _parse(line):
+    """The row of a line, or None when it is not one."""
+    if line is None:
+        return None
+    try:
+        row = json.loads(line.decode("utf-8"))
+        # not isinstance: true is not a row number
+        if _ROW.is_valid(row) and type(row["row_index"]) is int:
+            return row
+    except (ValueError, RecursionError):
+        pass
+    return None
+
+
+def _unstorable(value):
+    """How many characters of a cell ``clean_cell`` replaces."""
+    if isinstance(value, str):
+        return len(_UNSTORABLE.findall(value))
+    if isinstance(value, (dict, list)):
+        return len(_UNSTORABLE.findall(json.dumps(value, ensure_ascii=False)))
+    return 0
+
+
+def _record(job, dataset, row):
+    """``(unsaved record, replaced characters, cells cut)`` for a row, or None when it cannot be a record."""
+    mapping, cells = job.mapping_json, row["cells"]
+    fields, cleaned = {}, {}
+    replaced = cut = 0
+    try:
+        for column, key in mapping["columns"].items():
+            value, flags = document_records.clean_cell(cells.get(column))
+            if key == TEXT_KEY and value is not None and not isinstance(value, str):
+                value = str(value)
+            fields[key] = value
+            if flags:
+                cleaned[key] = list(flags)
+                replaced += _unstorable(cells.get(column))
+                cut += "truncated" in flags
+        external_id, _ = document_records.clean_cell(cells.get(mapping.get("external_id_column")))
+    except RecursionError:
+        return None
+    text = fields.get(TEXT_KEY)
+    if not text or not text.strip() or document_records.fields_problems(fields):
+        return None
+    source = {
+        "kind": "hf",
+        "repo_id": job.repo_id,
+        "revision_sha": job.revision_sha,
+        "config": job.config,
+        "split": job.split,
+        "row_index": row["row_index"],
+        "license": job.source_license,
+        "job_id": job.pk,
+    }
+    if cleaned:
+        source["cleaned"] = cleaned
+    record = DocumentRecord(
+        instance_id=dataset,
+        language=mapping["language"],
+        fields_json=fields,
+        external_id="" if external_id is None else str(external_id)[:MAX_EXTERNAL_ID],
+        source_key=source_key(dataset.pk, job, row["row_index"]),
+        source_json=source,
+    )
+    return record, replaced, cut
+
+
+def load(job, handle):
+    """Save the rows of one open chunk and return what happened to them, as counts. The caller holds the lock of the
+    job and the transaction: ``job.rows_accepted`` never passes the job's row cap."""
+    dataset = job.dataset_instance
+    options = job.options_json
+    dedupe = options.get("dedupe") or {}
+    cap = min(options.get("row_cap", limits.default_rows()), limits.max_rows())
+    mine = DocumentRecord.objects.filter(instance_id=dataset)
+    near = None
+    if dedupe.get("near"):
+        # read for every chunk, not kept by the worker: rows of a chunk that was rolled back must not count
+        near = NearIndex(
+            dedupe.get("near_distance", DEFAULT_NEAR_DISTANCE),
+            mine.exclude(simhash=None).values_list("simhash", flat=True).iterator(),
+        )
+    done = dict.fromkeys(
+        ("lines", "accepted", "duplicates_exact", "duplicates_near", "cut_long", "replaced_characters", "errors"), 0
+    )
+    for number, line in enumerate(jobfiles.lines(handle)):
+        if number >= contract.MAX_ROWS_PER_CHUNK:
+            done["errors"] += 1
+            break
+        if job.rows_accepted >= cap:
+            break
+        done["lines"] += 1
+        row = _parse(line)
+        made = None if row is None else _record(job, dataset, row)
+        if made is None:
+            done["errors"] += 1
+            continue
+        record, replaced, cut = made
+        if DocumentRecord.objects.filter(source_key=record.source_key).exists():
+            continue
+        if dedupe.get("exact", True) and mine.filter(
+            content_hash=document_records.content_hash(record.fields_json)
+        ).exists():
+            done["duplicates_exact"] += 1
+            continue
+        if near is not None:
+            value = document_records.simhash64(record.fields_json[TEXT_KEY])
+            if near.has_near(value):
+                done["duplicates_near"] += 1
+                continue
+        record.save(force_insert=True)
+        if near is not None:
+            near.add(record.simhash)
+        job.rows_accepted += 1
+        done["accepted"] += 1
+        done["replaced_characters"] += replaced
+        done["cut_long"] += cut
+    return done
