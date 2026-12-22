@@ -60,9 +60,13 @@ What the Django side (`backend/hub/import_tasks.py`) expects of `hubio.fetch`:
 - After each file, `hub.tasks.ingest_chunk(job_id, n, counts)`; the counts (`rows`, `fetched`, `filtered_out`) are
   those of that chunk. At the end `hub.tasks.fetch_finished` with `chunks` = the number of chunk files; a number with
   neither a message nor a file makes the job fail.
-- `hub.tasks.heartbeat` when a job starts and then at least every few minutes, also while waiting out a rate limit: a
-  job without one for 10 minutes is sent again once and then failed, and every job ends 24 hours after it was asked
-  for.
+- `hub.tasks.heartbeat` when a job starts and then at least every few minutes, also while waiting out a rate limit
+  (`hubio.tasks.heartbeats` does this around a piece of work): a job without one for 10 minutes is sent again once and
+  then failed, and every job ends 24 hours after it was asked for.
+- One job at a time, in the order they arrive (concurrency 1, one queue): Django takes a queued job for lost when it
+  hears about one sent after it.
+- A line may hold at most 8 MiB, 200,000 values (commas and brackets are counted) and whole numbers of at most 100
+  digits; a longer or larger one is counted as an error.
 - After a cancel flag: `hub.tasks.job_failed(job_id, "cancelled", ...)`, which ends the job as cancelled.
 
 ## Tests

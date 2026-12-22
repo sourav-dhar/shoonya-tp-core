@@ -41,7 +41,8 @@ def _load_chunk(job, number, counts):
     numbers = progress.get("chunk_numbers", [])
     # accepted is the rows saved; the rest is counted the first time a chunk is loaded
     if number not in numbers:
-        _add(progress, **{key: done[key] for key in ("duplicates_exact", "duplicates_near", "errors")})
+        first_time = ("already_imported", "duplicates_exact", "duplicates_near", "errors")
+        _add(progress, **{key: done[key] for key in first_time})
         if counts is None:
             # the message was lost: what was filtered out is not known, the lines of the file are what was fetched
             _add(progress, fetched=done["lines"])
@@ -98,40 +99,42 @@ def _take_chunk(job_id, number, counts=None):
 # late acknowledgement: a message whose worker died is given out again, and loading it twice is harmless
 @worker.task("hub.tasks.ingest_chunk", acks_late=True)
 def ingest_chunk(job_id, chunk_no, counts):
+    # int(): the contract calls 1.0 an integer
     if chunk_no < MAX_CHUNKS:
-        _take_chunk(job_id, chunk_no, counts)
+        _take_chunk(job_id, int(chunk_no), {key: int(value) for key, value in counts.items()})
 
 
-def _open_import(job_id, chunks):
-    """For ``fetch_finished``: the running import and the numbers of the chunks it has not loaded. Ends an import that
-    was asked to stop or has lost its dataset."""
+def _open_import(job_id):
+    """For ``fetch_finished``: the running import and the numbers of the chunks it has loaded. Ends an import that was
+    asked to stop or has lost its dataset."""
     with transaction.atomic():
         job = lifecycle.lock(job_id)
         if job is None or job.kind != HubImportJob.IMPORT:
-            return None, []
+            return None, set()
         if not lifecycle.lost_dataset(job):
             if job.state != HubImportJob.CANCEL_REQUESTED:
-                done = set(job.progress_json.get("chunk_numbers", []))
-                return job, [number for number in range(chunks) if number not in done]
+                return job, set(job.progress_json.get("chunk_numbers", []))
+            job.heartbeat_at = timezone.now()
             lifecycle.end(job, HubImportJob.CANCELLED)
     lifecycle.drop_folder(job)
-    return None, []
+    return None, set()
 
 
 @worker.task("hub.tasks.fetch_finished", acks_late=True)
 def fetch_finished(job_id, summary):
-    chunks = summary["chunks"]
-    if chunks > MAX_CHUNKS:
+    if summary["chunks"] > MAX_CHUNKS:
         lifecycle.fail(job_id, lifecycle.UNREADABLE)
         return
-    job, missing = _open_import(job_id, chunks)
+    chunks = int(summary["chunks"])
+    job, loaded = _open_import(job_id)
     if job is None:
         return
-    # messages of chunks come before this one; a file still there belongs to a message that was lost
+    # messages of chunks come before this one, so a file still there belongs to a message that was lost; also under a
+    # number loaded before, when a job sent again wrote other rows there
     try:
-        for number in missing:
+        for number in range(chunks):
             # a chunk that is nowhere fails the job anyway: no need to ask for the others
-            if not _take_chunk(job_id, number):
+            if not _take_chunk(job_id, number) and number not in loaded:
                 break
     except Exception as error:
         # not the text of the error: it can quote a row
@@ -146,9 +149,10 @@ def fetch_finished(job_id, summary):
             progress = dict(job.progress_json)
             progress.setdefault("accepted", job.rows_accepted)
             progress.update(
-                requested=min(summary["requested"], MAX_COUNT), found=min(summary["found"], MAX_COUNT)
+                requested=int(min(summary["requested"], MAX_COUNT)), found=int(min(summary["found"], MAX_COUNT))
             )
             job.progress_json = progress
+            job.heartbeat_at = timezone.now()
             done = set(progress.get("chunk_numbers", []))
             if job.state == HubImportJob.CANCEL_REQUESTED:
                 lifecycle.end(job, HubImportJob.CANCELLED)
@@ -167,6 +171,7 @@ def job_failed(job_id, code, message):
             return
         if not lifecycle.lost_dataset(job):
             job.progress_json = dict(job.progress_json, error_code=code)
+            job.heartbeat_at = timezone.now()
             if job.state == HubImportJob.CANCEL_REQUESTED or code == "cancelled":
                 lifecycle.end(job, HubImportJob.CANCELLED)
             else:

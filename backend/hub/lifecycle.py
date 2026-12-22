@@ -9,7 +9,6 @@ import logging
 import re
 
 from django.db import transaction
-from django.db.models import Q
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from redis import RedisError
@@ -22,6 +21,8 @@ logger = logging.getLogger(__name__)
 
 #: hub-io sends a heartbeat every 30 seconds while it works on a job
 STALE_AFTER = datetime.timedelta(minutes=10)
+#: handing a message over can take this long, so jobs made closer together than this may have been sent either way round
+SEND_ORDER_MARGIN = datetime.timedelta(minutes=1)
 #: whatever hub-io says about it (it can be taken over): a job ends a day after it was asked for
 MAX_AGE = datetime.timedelta(hours=24)
 #: a job folder is kept this long after its job ended, or after its last change when there is no job
@@ -78,7 +79,7 @@ def end(job, state, error_message=""):
     job.state = state
     job.error_message = error_message[:MAX_MESSAGE]
     job.finished_at = timezone.now()
-    job.save(update_fields=["state", "error_message", "finished_at", "progress_json", "rows_accepted"])
+    job.save(update_fields=["state", "error_message", "finished_at", "heartbeat_at", "progress_json", "rows_accepted"])
 
 
 def stop_hubio(job):
@@ -118,23 +119,42 @@ def fail(job_id, message):
     drop_folder(job)
 
 
+def _sent_at(created_at, progress):
+    """When the job's latest message to hub-io was sent."""
+    again = progress.get("requeued_at")
+    return parse_datetime(again) if again else created_at
+
+
 def _last_sign(job):
     """When the job was last heard of, or sent."""
-    last = job.heartbeat_at or job.created_at
-    again = job.progress_json.get("requeued_at")
-    return max(last, parse_datetime(again)) if again else last
+    sent = _sent_at(job.created_at, job.progress_json)
+    return max(sent, job.heartbeat_at) if job.heartbeat_at else sent
 
 
-def _hubio_is_alive(now):
-    """hub-io does one job at a time, so a queued job may simply wait its turn: it does while a heartbeat or an answer
-    of another job is recent."""
-    since = now - STALE_AFTER
-    return HubImportJob.objects.filter(
-        Q(heartbeat_at__gt=since) | Q(state=HubImportJob.DONE, finished_at__gt=since)
-    ).exists()
+def _heard_from_hubio(now):
+    """``(alive, latest)``: whether hub-io said anything about any job in the last ten minutes, and when the job sent
+    last among those it has said anything about was sent (None without one). Every message of hub-io about a job sets
+    its ``heartbeat_at``."""
+    alive, latest = False, None
+    heard = HubImportJob.objects.filter(heartbeat_at__gt=now - MAX_AGE)
+    for created_at, progress, heartbeat_at in heard.values_list("created_at", "progress_json", "heartbeat_at"):
+        alive = alive or heartbeat_at > now - STALE_AFTER
+        sent = _sent_at(created_at, progress)
+        # a sign from before the job was sent again is not about that message
+        if heartbeat_at > sent and (latest is None or sent > latest):
+            latest = sent
+    return alive, latest
 
 
-def _reap_one(job_id, now, alive):
+def _waits_its_turn(job, alive, latest):
+    """hub-io does one job at a time, in the order they were sent. So a queued job may simply wait while hub-io shows
+    life, unless hub-io has been heard about a job sent after this one: then this one's message is lost."""
+    if job.state != HubImportJob.QUEUED or not alive:
+        return False
+    return latest is None or latest <= _sent_at(job.created_at, job.progress_json) + SEND_ORDER_MARGIN
+
+
+def _reap_one(job_id, now, heard):
     again = False
     with transaction.atomic():
         job = lock(job_id)
@@ -146,7 +166,7 @@ def _reap_one(job_id, now, alive):
                 return
             if job.state == HubImportJob.CANCEL_REQUESTED:
                 end(job, HubImportJob.CANCELLED)
-            elif not too_old and job.state == HubImportJob.QUEUED and alive:
+            elif not too_old and _waits_its_turn(job, *heard):
                 return
             elif too_old or job.progress_json.get("requeued"):
                 end(job, HubImportJob.FAILED, NO_ANSWER)
@@ -173,10 +193,10 @@ def reap():
     that was asked to stop is cancelled; one without its dataset too."""
     now = timezone.now()
     active = HubImportJob.objects.filter(state__in=HubImportJob.ACTIVE_STATES)
-    alive = _hubio_is_alive(now)
+    heard = _heard_from_hubio(now)
     for job_id in list(active.order_by("created_at", "pk").values_list("pk", flat=True)):
         try:
-            _reap_one(job_id, now, alive)
+            _reap_one(job_id, now, heard)
         except Exception as error:
             logger.error("hub job %s not reaped: %s", job_id, type(error).__name__)
     _keep_volume_in_budget()

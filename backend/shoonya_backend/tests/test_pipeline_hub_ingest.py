@@ -315,9 +315,9 @@ class IngestTests(JobCase):
             b'{"row_index": 2, "cells": {"text": ' + b"7" * 1000 + b"}}",
             b'{"row_index": ' + b"7" * 1000 + b', "cells": {"text": "t"}}',
         ]
-        with mock.patch("hub.ingest.json.loads", side_effect=json.loads) as loads:
+        with mock.patch("hub.ingest.json", wraps=json) as seen_by_ingest:
             self.ingest(job, 0, hostile[:2])
-        loads.assert_not_called()
+        seen_by_ingest.loads.assert_not_called()
         self.ingest(job, 1, hostile[2:] + [row(4, "a, " * 30000, id=2 ** 53)])
         self.assertEqual(job.progress_json["errors"], 4)
         record = self.records().get()

@@ -1,11 +1,14 @@
 """Tasks hub-io runs: `ping`, `inspect` and `preview`; `fetch` comes with card P4-2b.
 
-A job task answers with a heartbeat when it starts, then with its result or `hub.tasks.job_failed(job_id, code,
-message)`. The message is one of `viewer.MESSAGES`: the text of an error never leaves this container.
+A job task answers with a heartbeat when it starts and every minute while it works, then with its result or
+`hub.tasks.job_failed(job_id, code, message)`. The message is one of `viewer.MESSAGES`: the text of an error never
+leaves this container.
 """
 
 import logging
+import threading
 import time
+from contextlib import contextmanager
 
 import redis
 from celery.exceptions import SoftTimeLimitExceeded
@@ -14,6 +17,9 @@ from hubio import contract, egress, viewer
 from hubio.app import app, send_back
 
 logger = logging.getLogger(__name__)
+
+#: the Django side takes a job without a heartbeat for 10 minutes for lost
+HEARTBEAT_SECONDS = 60
 
 
 def redis_client():
@@ -45,6 +51,28 @@ def _code(error):
     return "internal"
 
 
+@contextmanager
+def heartbeats(job_id):
+    """Send `hub.tasks.heartbeat` for the job until the block ends: a few slow calls can take longer than the Django
+    side waits."""
+    stop = threading.Event()
+
+    def beat():
+        while not stop.wait(HEARTBEAT_SECONDS):
+            try:
+                send_back("hub.tasks.heartbeat", [job_id])
+            except Exception as error:  # the work goes on; its answer is what counts
+                logger.warning("hub job %s: no heartbeat (%s)", job_id, type(error).__name__)
+
+    thread = threading.Thread(target=beat, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join()
+
+
 def _answer(name, spec, work, reply):
     contract.validate(name, [spec])
     job_id = spec["job_id"]
@@ -52,7 +80,8 @@ def _answer(name, spec, work, reply):
     try:
         http = new_http()
         try:
-            result = work(http, spec)
+            with heartbeats(job_id):
+                result = work(http, spec)
         finally:
             http.close()
         send_back(reply, [job_id, result])

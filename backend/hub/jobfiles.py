@@ -6,14 +6,14 @@ hub-io is treated as possibly taken over, so anything can be in the volume (hubi
   pipe or device); a pipe is not waited for;
 * the size of a file and the length of a line are capped before anything is parsed;
 * the path is built from the job's own key and a chunk number, never from a name found in the folder;
-* folders are removed without following links.
+* folders are removed without following links, however deep they are.
 """
 
 import errno
 import logging
 import os
-import shutil
 import stat
+import uuid
 
 from django.conf import settings
 
@@ -99,20 +99,55 @@ def remove_chunk(job_key, number):
         pass
 
 
+_FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def _is_folder(name, parent):
+    return stat.S_ISDIR(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode)
+
+
+def _empty(top):
+    """Remove everything in the open folder ``top``. Without recursion and with two folders open at most: what lies two
+    levels down is moved up, so a tree of any depth costs neither a deep stack nor a long path."""
+    names = os.listdir(top)
+    while names:
+        name = names.pop()
+        if not _is_folder(name, top):
+            os.unlink(name, dir_fd=top)
+            continue
+        folder = os.open(name, _FOLDER, dir_fd=top)
+        try:
+            for child in os.listdir(folder):
+                if _is_folder(child, folder):
+                    moved = uuid.uuid4().hex
+                    os.rename(child, moved, src_dir_fd=folder, dst_dir_fd=top)
+                    names.append(moved)
+                else:
+                    os.unlink(child, dir_fd=folder)
+        finally:
+            os.close(folder)
+        os.rmdir(name, dir_fd=top)
+
+
 def remove(name):
     """Remove one entry of the volume, a folder with all it holds. Links are removed, never followed."""
     path = _path(name)
     try:
-        if stat.S_ISDIR(os.lstat(path).st_mode):
-            # not following links, also not for a link that replaces a folder during the walk
-            shutil.rmtree(path)
-        else:
+        if not stat.S_ISDIR(os.lstat(path).st_mode):
             os.unlink(path)
+            return
+        # O_NOFOLLOW: a link that replaced the folder just now is not opened
+        top = os.open(path, _FOLDER)
+        try:
+            _empty(top)
+        finally:
+            os.close(top)
+        os.rmdir(path)
     except FileNotFoundError:
         pass
-    except Exception as error:
-        # also RecursionError of a very deep tree: one entry must not stop the others
-        logger.error("hub job folder not removed: %s", type(error).__name__)
+    except OSError as error:
+        # one entry must not stop the others
+        logger.error("hub job folder not removed: %s", errno.errorcode.get(error.errno, "OSError"))
 
 
 def entries():
@@ -145,6 +180,8 @@ def over_budget():
                         return True
                     if stat.S_ISDIR(info.st_mode):
                         folders.append(entry.path)
-        except OSError:
-            continue
+        except OSError as error:
+            # a path longer than the system takes: what lies there cannot be measured, and hub-io makes no such tree
+            if error.errno == errno.ENAMETOOLONG:
+                return True
     return False

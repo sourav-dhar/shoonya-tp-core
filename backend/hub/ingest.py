@@ -3,7 +3,8 @@
 A line is ``{"row_index": n, "cells": {source column: value}}`` (``chunk_row`` of hub-contract.json). The keys, the
 language and the limits come from the job in the database, never from the file. A row is skipped when
 
-* the same row of the same source is in a dataset already (``source_key``): a repeated chunk saves nothing twice;
+* the same row of the same source is in a dataset already (``source_key``, counted in ``already_imported``): a
+  repeated chunk saves nothing twice;
 * its text is in the dataset already (``dedupe.exact``) or almost is (``dedupe.near``: the SimHashes differ in at most
   ``near_distance`` bits);
 * it cannot be a record (counted in ``errors``).
@@ -26,6 +27,11 @@ _ROW = jsonschema.Draft7Validator({"$defs": _DEFS, **_DEFS["chunk_row"]})
 #: what clean_cell replaces with U+FFFD
 _UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
 MAX_EXTERNAL_ID = 255
+#: parsed JSON takes many times its size, so the values of a line are bounded before it is parsed (as hubio/viewer.py
+#: does). Commas and brackets inside texts count too: a cell of 100,000 characters has a few thousand
+MAX_LINE_VALUES = 200000
+#: reading a number takes time that grows with the square of its length; no real one has this many digits
+MAX_DIGITS = 100
 MASK = (1 << 64) - 1
 
 
@@ -59,12 +65,18 @@ def source_key(dataset_id, job, row_index):
     return hashlib.sha256(("hf:" + json.dumps(name)).encode("utf-8")).hexdigest()
 
 
+def _whole_number(digits):
+    if len(digits) > MAX_DIGITS:
+        raise ValueError("a number is too long")
+    return int(digits)
+
+
 def _parse(line):
     """The row of a line, or None when it is not one."""
-    if line is None:
+    if line is None or line.count(b",") + line.count(b"[") + line.count(b"{") > MAX_LINE_VALUES:
         return None
     try:
-        row = json.loads(line.decode("utf-8"))
+        row = json.loads(line.decode("utf-8"), parse_int=_whole_number)
         # not isinstance: true is not a row number
         if _ROW.is_valid(row) and type(row["row_index"]) is int:
             return row
@@ -142,7 +154,17 @@ def load(job, handle):
             mine.exclude(simhash=None).values_list("simhash", flat=True).iterator(),
         )
     done = dict.fromkeys(
-        ("lines", "accepted", "duplicates_exact", "duplicates_near", "cut_long", "replaced_characters", "errors"), 0
+        (
+            "lines",
+            "accepted",
+            "already_imported",
+            "duplicates_exact",
+            "duplicates_near",
+            "cut_long",
+            "replaced_characters",
+            "errors",
+        ),
+        0,
     )
     for number, line in enumerate(jobfiles.lines(handle)):
         if number >= contract.MAX_ROWS_PER_CHUNK:
@@ -158,6 +180,7 @@ def load(job, handle):
             continue
         record, replaced, cut = made
         if DocumentRecord.objects.filter(source_key=record.source_key).exists():
+            done["already_imported"] += 1
             continue
         if dedupe.get("exact", True) and mine.filter(
             content_hash=document_records.content_hash(record.fields_json)
