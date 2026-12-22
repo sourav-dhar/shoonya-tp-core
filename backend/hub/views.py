@@ -14,7 +14,7 @@ job is pinned to, the licence and the configs and splits that exist.
 
 201 the job; 400 the body; 404 the dataset or job; 409 another import is running, or the job is already finished;
 413 body over 64 KB; 415 not JSON; 429 the daily limit (``retry_at``, ``Retry-After``) or too many requests;
-503 the job could not be handed to hub-io.
+503 the job could not be handed to hub-io, or the job could not be cancelled (also when hub-io is switched off).
 """
 
 import logging
@@ -41,6 +41,7 @@ from shoonya_backend.throttling import GlobalUserThrottle, HubJobThrottle
 
 from . import limits, messages, payload
 from .models import HubImportJob
+from .worker import HubOff
 
 logger = logging.getLogger(__name__)
 
@@ -257,7 +258,7 @@ class HubImportJobViewSet(ScopedViewSetMixin, viewsets.GenericViewSet):
         # the flag first: a job marked as cancelling that hub-io never hears about would block the next import
         try:
             messages.set_cancel_flag(job)
-        except RedisError as error:
+        except (RedisError, HubOff) as error:
             logger.error("hub job %s not cancelled: %s", job.pk, type(error).__name__)
             return _refuse(NOT_CANCELLED, status.HTTP_503_SERVICE_UNAVAILABLE)
         HubImportJob.objects.filter(

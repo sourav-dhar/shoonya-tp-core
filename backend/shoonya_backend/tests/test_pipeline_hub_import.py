@@ -915,7 +915,9 @@ class MessageTests(HubCase):
         self.assertEqual(self.platform_redis.llen(queue), 0)
 
         job = HubImportJob.objects.get(pk=response.data["id"])
-        self.assertEqual(self.post(self.owner, {}, url=cancel_url(job)).status_code, 200)
+        self.assertEqual(
+            self.post(self.owner, {}, url=cancel_url(job)).status_code, 200
+        )
         self.assertTrue(self.redis.exists(flag_key(job)))
         self.assertFalse(self.platform_redis.exists(flag_key(job)))
 
