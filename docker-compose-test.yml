@@ -37,6 +37,7 @@ services:
       - ./backend:/usr/src/backend
       - ./scripts:/usr/src/scripts:ro   # scripts/ is tested too (test_language_projects_script)
       - ./.github:/usr/src/.github:ro   # the structure of the backend-tests workflow is tested (test_ci_workflow)
+      - ./hub-contract.json:/usr/src/hub-contract.json:ro   # compared with backend/hub's copy (test_pipeline_hub_contract)
     environment:
       ENV: prod
       # as on the live server: JSON only, secure cookies, client address from X-Forwarded-For (one proxy)
