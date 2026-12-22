@@ -29,7 +29,7 @@ compose() {
     -f "$ROOT/backend/docker-compose-linode.yml" -f "$T/override.yml" "$@"
 }
 RELDIR=""
-cleanup() { RELDIR=""; compose down -v --remove-orphans >/dev/null 2>&1; rm -rf "$T"; }
+cleanup() { RELDIR=""; docker rm -f "$PROJECT-old" >/dev/null 2>&1; compose down -v --remove-orphans >/dev/null 2>&1; rm -rf "$T"; }
 trap cleanup EXIT
 
 mkdir -p "$ROOT/backend/deploy/linode" "$R/releases"
@@ -144,6 +144,21 @@ a_missing_releases_directory_is_refused() {
   get /; assert_eq "$CODE" 200 "the site is still served"
 }
 
+# A backend deploy that copies the new Caddyfile before the install leaves the old container (old mount, no
+# FRONTEND_ROOT) reading it after any restart: it must go on serving the hand-built site.
+a_container_from_before_the_puller_keeps_serving_with_the_new_caddyfile() {
+  local name=$PROJECT-old port _ code=""
+  mkdir -p "$T/oldsite"; printf 'OLD SITE\n' > "$T/oldsite/index.html"
+  docker run -d --rm --name "$name" -p 127.0.0.1::80 -e APP_HOST="http://$HOST" -e API_HOST=http://api.example.invalid \
+    -v "$ROOT/backend/deploy/linode/Caddyfile:/etc/caddy/Caddyfile:ro" -v "$T/oldsite:/srv/frontend:ro" caddy:2-alpine >/dev/null \
+    || { fail "could not start the old-style container"; return; }
+  port=$(docker port "$name" 80 | head -n 1 | sed 's/.*://')
+  for _ in $(seq 1 50); do code=$(curl -s --max-time 5 -H "Host: $HOST" -o "$T/oldbody" -w '%{http_code}' "http://127.0.0.1:$port/"); [ "$code" != 000 ] && break; sleep 0.2; done
+  assert_eq "$code" 200 "status of the old-style container"
+  assert_eq "$(cat "$T/oldbody" 2>/dev/null)" "OLD SITE" "what it serves"
+  docker rm -f "$name" >/dev/null 2>&1 || true
+}
+
 run_case serves_the_current_release
 run_case headers_are_kept
 run_case swap_is_served_without_a_restart
@@ -151,5 +166,6 @@ run_case a_cached_index_is_never_confirmed
 run_case static_never_falls_back_to_index
 run_case the_mount_is_read_only
 run_case a_missing_releases_directory_is_refused
+run_case a_container_from_before_the_puller_keeps_serving_with_the_new_caddyfile
 if [ "$passed" = "$total" ]; then echo "PASS $passed/$total"; exit 0; fi
 echo "FAILED $((total - passed)) of $total"; exit 1
