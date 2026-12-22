@@ -632,6 +632,10 @@ class SpanTests(Base):
             ("one  \r\n  two", 0, 12, "one\\n\\ntwo"),
             ("one  \r\n  two", 0, 12, "one    two"),
             (TEXT, 0, 5, "Karim "),
+            # a line break the selection picked up beyond the mark
+            (TEXT, 0, 5, "Karim\\n"),
+            # a backslash-n of the document's own next to a real line break
+            ("a\\nb c\nd", 0, 8, "a\\nb c\\nd"),
         ):
             value = self.marks(text, start, end, sent)
             self.assertEqual(value["text"], text[start:end], repr(sent))

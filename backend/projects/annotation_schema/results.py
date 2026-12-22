@@ -12,12 +12,16 @@ number of choices. Which request is a submission is the caller's business.
 
 What Label Studio 1.4.0 sends, seen in the real build, and handled here:
 
-* a cleared choice, star rating or text box sends nothing (an emptied number box sends 0);
+* a cleared choice, star rating or text box sends nothing; an emptied number box sends 0, which is no answer
+  when the range does not hold 0;
 * the pre-filled text box is in a submitted result even when nobody touched it, and an update after a reload appends
   the pre-fill once more: ``["the answer", "the pre-fill"]``;
 * span offsets are code points of the shown text, a CRLF counting as two;
-* the text of a span over several lines has a literal backslash-n for each line break when it is new, and no line
-  break at all after a reload. It is stored as the slice of the shown text.
+* the text of a new span has its whitespace collapsed and a literal backslash-n for a line break; after a reload it
+  has no line break. In a field with word granularity it is the selection as it was before being widened to whole
+  words. So whitespace is not compared, a word field needs the sent text somewhere in the span, and what is stored
+  is the slice of the shown text;
+* a stored span whose label the form no longer has comes back without ``labels``.
 
 One thing it sends is wrong and is refused, not repaired: for a span that follows emoji or other characters outside
 the Basic Multilingual Plane (Chakma among them) **on an earlier line, or before an earlier mark**, the offsets count
@@ -33,8 +37,10 @@ from decimal import Decimal
 from .generator import has_nothing_to_show
 from .spec import NUMBER_ABS_MAX, NUMBER_DECIMALS, Schema
 
-#: the most items one result may have (design spec B.7)
+#: the most items one result may have (design spec B.7), unless the form's own limits allow more
 MAX_ITEMS = 500
+#: how much longer than its pre-fill the answer of a pre-filled box may be, where that is more than ``max_chars``
+PREFILL_MARGIN = 500
 
 # the three rewrites of ``RichText/model.js`` ``setRemoteValue``. "." of JavaScript stops at every line terminator and
 # its "\b" is ASCII; none of the three crosses a line
@@ -227,6 +233,11 @@ def _number_value(question, value, _):
         type(number) is float and math.isfinite(number)
     ):
         raise ResultRefused("bad_value", "This must be a number.", question)
+    outside_zero = (question.min is not None and question.min > 0) or (
+        question.max is not None and question.max < 0
+    )
+    if number == 0 and outside_zero:
+        return None
     if (
         abs(number) > NUMBER_ABS_MAX
         or (question.min is not None and number < question.min)
@@ -265,18 +276,46 @@ def _text_value(question, value, shown):
         raise ResultRefused(
             "unstorable", "The text holds a character that cannot be saved.", question
         )
-    untouched = prefill is not None and same_as_prefill(text, prefill)
-    if len(_lf(text)) > question.max_chars and not untouched:
+    limit = question.max_chars
+    if prefill is not None:
+        # a long record must stay correctable
+        limit = max(limit, len(_lf(prefill)) + PREFILL_MARGIN)
+    if len(_lf(text)) > limit:
         raise ResultRefused(
-            "too_long",
-            f"The text is longer than {question.max_chars} characters.",
-            question,
+            "too_long", f"The text is longer than {limit} characters.", question
         )
     return {"text": lines}
 
 
+def _squash(text):
+    return "".join(text.split())
+
+
+def _spellings(sent, piece):
+    """``(sent, slice)`` pairs to compare, without whitespace, each built only when the one before did not do."""
+    squashed = _squash(piece)
+    yield _squash(sent), squashed
+    # the literal backslash-n of a new mark over several lines
+    yield _squash(sent.replace("\\n", "")), squashed
+    # the same, in a text that holds a backslash-n of its own
+    yield _squash(sent), _squash(_LINE_BREAK.sub(r"\\n", piece))
+
+
+def _is_text_of(sent, piece, widened):
+    """Whether ``sent`` is what Label Studio sends for a mark on ``piece``. ``widened``: a word field, where the
+    mark was widened after the text was read."""
+    if sent == piece:
+        return True
+    if widened:
+        return any(part and part in whole for part, whole in _spellings(sent, piece))
+    return any(part == whole for part, whole in _spellings(sent, piece))
+
+
 def _span_value(question, value, shown):
-    labels = _strings(value.get("labels"), question)
+    if value.get("labels") is None:
+        # the mark of a removed label: refusing it would block every later save
+        return None
+    labels = _strings(value["labels"], question)
     if not labels:
         return None
     _known_codes(labels, {label.code for label in question.labels}, question)
@@ -294,12 +333,7 @@ def _span_value(question, value, shown):
     if type(sent) is not str:
         raise ResultRefused("bad_value", "The answer has the wrong shape.", question)
     piece = document[start:end]
-    # as is; new over several lines (a literal backslash-n per break); the same after a reload (no break)
-    if sent not in (
-        piece,
-        _LINE_BREAK.sub(r"\\n", piece),
-        _LINE_BREAK.sub("", piece),
-    ):
+    if not _is_text_of(sent, piece, question.target in shown.word_fields):
         raise ResultRefused(
             "span_mismatch",
             "A mark does not match the text. Remove it and mark the words again.",
@@ -311,8 +345,9 @@ def _span_value(question, value, shown):
 class _Shown:
     """The fields of one record, each rewritten at most once."""
 
-    def __init__(self, field_texts):
+    def __init__(self, fields, field_texts):
         self.field_texts = field_texts
+        self.word_fields = {f.name for f in fields if f.span_granularity == "word"}
         self.cache = {}
 
     def raw(self, field):
@@ -356,7 +391,9 @@ def _questions_of(schema, result):
     """``(question, item)`` for every item, refusing what is not an answer to a question of this form."""
     if type(result) is not list:
         raise ResultRefused("not_a_list", "The answer must be a list.")
-    if len(result) > MAX_ITEMS:
+    # one answer a question, and every mark a span question allows
+    allowed = len(schema.questions) + sum(q.max_spans or 0 for q in schema.questions)
+    if len(result) > max(MAX_ITEMS, allowed):
         raise ResultRefused("too_many_items", "The answer has too many parts.")
     questions = {"q_" + question.name: question for question in schema.questions}
     pairs = []
@@ -385,7 +422,7 @@ def check_result(schema, result, field_texts, submitting):
         raise TypeError("check_result takes a parsed Schema, not raw owner JSON")
     pairs = _questions_of(schema, result)
     chosen = _chosen_codes(result)
-    shown = _Shown(field_texts)
+    shown = _Shown(schema.fields, field_texts)
     cleaned = []
     answered = {}  # question name to the number of codes, or of marks
     for question, item in pairs:
