@@ -61,7 +61,11 @@ from tasks.models import *
 from tasks.models import Task
 from tasks.serializers import TaskSerializer
 from .models import *
-from .label_config_source import CUSTOM_PROJECT_TYPE, publish_schema_version
+from .label_config_source import (
+    CUSTOM_PROJECT_TYPE,
+    publish_schema_version,
+    schema_write_lock,
+)
 from .schema_views import SchemaRoutesMixin
 from .registry_helper import ProjectRegistry
 from dataset import models as dataset_models
@@ -1697,7 +1701,14 @@ class ProjectViewSet(SchemaRoutesMixin, ScopedViewSetMixin, viewsets.ModelViewSe
                         "super_check_count": 0,
                         "review_count": 0,
                     }
-                    task.save()
+                    # not the whole row: ``data`` may have been rewritten by a schema publish in the meantime
+                    task.save(
+                        update_fields=[
+                            "super_check_user",
+                            "review_user",
+                            "revision_loop_count",
+                        ]
+                    )
                 tasks.update(task_status="incomplete")  # unassign user from tasks
                 # project.annotators.remove(user)
                 if freeze_user == True:
@@ -2723,6 +2734,15 @@ class ProjectViewSet(SchemaRoutesMixin, ScopedViewSetMixin, viewsets.ModelViewSe
                     lock_set = True
                 except Exception as e:
                     continue
+        # a custom project's tasks are rewritten by a schema publish: read and assign them under the same row lock
+        with schema_write_lock(project):
+            return self._assign_locked_tasks(
+                project, pk, cur_user, tasks_to_be_assigned
+            )
+
+    def _assign_locked_tasks(self, project, pk, cur_user, tasks_to_be_assigned):
+        """The second half of ``assign_new_tasks``, called with the project's annotation lock held. A task row is
+        not saved here: a whole-row save would write back the data as it was read."""
         # check if the project contains eligible tasks to pull
         tasks = Task.objects.filter(project_id=pk)
         tasks = tasks.order_by("id")
@@ -2744,7 +2764,6 @@ class ProjectViewSet(SchemaRoutesMixin, ScopedViewSetMixin, viewsets.ModelViewSe
         # tasks = tasks.order_by("id")
         for task in tasks:
             task.annotation_users.add(cur_user)
-            task.save()
             result = []
             if project.project_type in [
                 "AcousticNormalisedTranscriptionEditing",
@@ -2793,7 +2812,9 @@ class ProjectViewSet(SchemaRoutesMixin, ScopedViewSetMixin, viewsets.ModelViewSe
                         completed_by=cur_user,
                     )
                     try:
-                        base_annotation_obj.save()
+                        # a savepoint: inside the schema lock's transaction a failed insert must not end it
+                        with transaction.atomic():
+                            base_annotation_obj.save()
                     except IntegrityError as e:
                         print(
                             f"Task and completed_by fields are same while assigning new task "
@@ -2807,7 +2828,6 @@ class ProjectViewSet(SchemaRoutesMixin, ScopedViewSetMixin, viewsets.ModelViewSe
                 ).count()
                 if cur_user_anno_count == 0:
                     task.annotation_users.remove(cur_user)
-                    task.save()
         project.release_lock(ANNOTATION_LOCK, cur_user)
         return Response(
             {"message": "Tasks assigned successfully"}, status=status.HTTP_200_OK
@@ -2930,7 +2950,8 @@ class ProjectViewSet(SchemaRoutesMixin, ScopedViewSetMixin, viewsets.ModelViewSe
                     # task.unassign(user)
                     task.annotation_users.clear()
                     task.task_status = INCOMPLETE
-                    task.save()
+                    # not the whole row: ``data`` may have been rewritten by a schema publish in the meantime
+                    task.save(update_fields=["task_status", "revision_loop_count"])
 
                 return Response(
                     {"message": "Tasks unassigned"}, status=status.HTTP_200_OK

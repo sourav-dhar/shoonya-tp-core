@@ -22,7 +22,7 @@ import threading
 from unittest import mock
 
 from django.db import connection, connections
-from django.db.models.signals import m2m_changed
+from django.db.models.signals import m2m_changed, post_save
 from django.test import SimpleTestCase
 from django.test.utils import CaptureQueriesContext
 from rest_framework.test import APIClient
@@ -1317,7 +1317,10 @@ class RebuildTests(SchemaRoutesCase):
         return [q for q in queries if q["sql"].startswith('UPDATE "tasks_task"')]
 
     def test_tasks_are_written_as_soon_as_the_texts_add_up(self):
-        self.assertEqual(len(self.updates(REBUILD_FLUSH_CHARS=1)), 3)
+        updates = self.updates(REBUILD_FLUSH_CHARS=1)
+        self.assertEqual(len(updates), 3)
+        # one row each: what has been written is let go, not sent again
+        self.assertEqual([q["sql"].count("WHEN ") for q in updates], [1, 1, 1])
         for record in self.records:
             self.assert_rebuilt(record)
 
@@ -1493,7 +1496,7 @@ class TaskRowWriteTests(SchemaRoutesCase):
         self.rewrite_on("pre_remove")
         response = self.post_json(
             self.owner,
-            "/projects/%d/remove/" % self.project.pk,
+            "/projects/%d/remove_annotator/" % self.project.pk,
             {"ids": [self.annotator.pk]},
         )
         self.assertIn(response.status_code, (200, 201), response.content)
@@ -1501,6 +1504,34 @@ class TaskRowWriteTests(SchemaRoutesCase):
         for task in Task.objects.filter(project_id=self.project):
             self.assertEqual(task.task_status, "incomplete")
             self.assertEqual(list(task.annotation_users.all()), [])
+
+    def test_submitting_the_first_annotation_does_not_write_the_data(self):
+        # an annotator who deleted their annotation is still assigned, with no annotation left to stop a publish
+        self.assign()
+        task = Task.objects.filter(project_id=self.project).first()
+        Annotation.objects.filter(task=task).delete()
+
+        def rewrite(sender, instance, **kwargs):
+            Task.objects.filter(pk=instance.task_id).update(data=self.MARK)
+
+        post_save.connect(rewrite, sender=Annotation, weak=False)
+        self.addCleanup(post_save.disconnect, rewrite, sender=Annotation)
+        response = self.post_json(
+            self.annotator,
+            "/annotation/",
+            {
+                "task": task.pk,
+                "completed_by": self.annotator.pk,
+                "result": [],
+                "annotation_status": "labeled",
+                "lead_time": 1,
+            },
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        task.refresh_from_db()
+        self.assertEqual(task.task_status, "annotated")
+        self.assertIsNotNone(task.correct_annotation_id)
+        self.assertEqual(task.data, self.MARK)
 
     def project_locks(self, project):
         with CaptureQueriesContext(connection) as queries:

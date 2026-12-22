@@ -49,6 +49,9 @@ PLACEHOLDER_MAX = 100
 NAME_MAX = 40
 SOURCE_MAX = 64
 MAX_DISPLAY_CHARS_MAX = 100000
+#: what the fields of one schema may show in all (their ``max_display_chars`` added up): it bounds the size of a
+#: task, and 20 fields with the default length fit. Asked of an owner's schema, not of a stored one.
+MAX_DISPLAY_CHARS_TOTAL = 400000
 DEFAULT_MAX_DISPLAY_CHARS = 20000
 TEXT_ROWS_MAX = 20
 DEFAULT_TEXT_ROWS = 3
@@ -498,6 +501,14 @@ class _Parser:
             primary_index = None
         else:
             primary_index = valid_marked[0] if valid_marked else text_fields[0]
+        shown = sum(d["max_display_chars"] or 0 for d in drafts if d is not None)
+        if shown > MAX_DISPLAY_CHARS_TOTAL and not self.server_managed:
+            self.add(
+                "fields",
+                "display_total_too_large",
+                "The fields may show at most %d characters in all (max_display_chars added up)."
+                % MAX_DISPLAY_CHARS_TOTAL,
+            )
         result = []
         for index, draft in enumerate(drafts):
             if draft is None:

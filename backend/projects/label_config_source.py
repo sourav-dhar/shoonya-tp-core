@@ -11,6 +11,8 @@ that breaks the wave 5 policy (``label_config_policy``) is regenerated from the 
 no version yet shows a placeholder.
 """
 
+from contextlib import contextmanager
+
 from django.db import transaction
 
 from .annotation_schema.changes import changes_between
@@ -22,8 +24,10 @@ from .label_config_policy import is_acceptable
 #: the one project type whose form is generated from a schema
 CUSTOM_PROJECT_TYPE = "CustomAnnotation"
 
-#: how many tasks are rewritten at a time when a new version changes what a task holds
-REBUILD_BATCH = 500
+#: a new version that changes what a task holds rewrites the tasks: this many records are read at a time (one may
+#: hold 512 KB), and what has been built is written as soon as its texts add up to ``REBUILD_FLUSH_CHARS``
+REBUILD_BATCH = 50
+REBUILD_FLUSH_CHARS = 2000000
 
 
 class PublishConflict(Exception):
@@ -149,10 +153,39 @@ def _task_shape(schema_json):
     }
 
 
-def _rebuild_task_data(project, schema):
-    """Write the data of every task of ``project`` again from its record (a new version changed the fields). A record
-    that cannot be read keeps the task as it was, as at task creation."""
+@contextmanager
+def schema_write_lock(project):
+    """Hold a custom project's row for a transaction, so that a publish and whatever reads or writes the project's
+    tasks under this lock run one after the other. Nothing is done for another project type."""
+    if not is_custom_project_type(project.project_type):
+        yield
+        return
+    from .models import Project
+
+    with transaction.atomic():
+        Project.objects.select_for_update().get(pk=project.pk)
+        yield
+
+
+def _readable_records(project, record_ids):
+    """The records a task of ``project`` may be built from: records of the project's own datasets that are not
+    withdrawn. A task may name another record (added by hand, or an old row): that one is not read."""
     from dataset.models import DocumentRecord
+
+    return {
+        record["id"]: record
+        for record in DocumentRecord.objects.filter(
+            pk__in=record_ids,
+            instance_id__in=project.dataset_id.all(),
+            withdrawn_at__isnull=True,
+        ).values("id", "language", "fields_json")
+    }
+
+
+def _rebuild_task_data(project, schema):
+    """Write the data of every task of ``project`` again from its record (a new version changed the fields).
+
+    A task whose record may not or cannot be read keeps its data, with an empty text for every field it lacks."""
     from tasks.models import Task
 
     pairs = list(
@@ -160,27 +193,44 @@ def _rebuild_task_data(project, schema):
         .order_by("pk")
         .values_list("pk", "input_data_id")
     )
+    changed, pending = [], 0
+
+    def write():
+        Task.objects.bulk_update(changed, ["data"])
+        changed.clear()
+
     for start in range(0, len(pairs), REBUILD_BATCH):
         chunk = pairs[start : start + REBUILD_BATCH]
-        records = {
-            record["id"]: record
-            for record in DocumentRecord.objects.filter(
-                pk__in=[record_id for _, record_id in chunk]
-            ).values("id", "language", "fields_json")
-        }
-        changed = []
+        records = _readable_records(project, [record_id for _, record_id in chunk])
+        built, kept = [], []
         for task_id, record_id in chunk:
             record = records.get(record_id)
             if record is None:
+                kept.append(task_id)
                 continue
             try:
                 data = task_data_for(
                     schema, record["fields_json"], record["language"], record_id
                 )
             except (TypeError, ValueError):
+                kept.append(task_id)
                 continue
+            built.append((task_id, data))
+        if kept:
+            for task_id, data in Task.objects.filter(pk__in=kept).values_list(
+                "pk", "data"
+            ):
+                data = dict(data) if isinstance(data, dict) else {}
+                for field in schema.fields:
+                    data.setdefault("f_" + field.name, "")
+                built.append((task_id, data))
+        for task_id, data in built:
             changed.append(Task(pk=task_id, data=data))
-        Task.objects.bulk_update(changed, ["data"])
+            pending += sum(len(v) for v in data.values() if isinstance(v, str))
+            if pending >= REBUILD_FLUSH_CHARS:
+                write()
+                pending = 0
+    write()
 
 
 @transaction.atomic
@@ -208,19 +258,23 @@ def publish_next_schema_version(project, schema, user, expected_version):
             "The questions were changed in the meantime. Load them again, then publish.",
             current,
         )
-    # Lock the tasks before looking for annotations: a request that changes a task (assigning it does) now waits
-    # until this version is stored. An insert into the annotation table alone is not held back.
+    annotated = Annotation.objects.filter(task__project_id=locked)
+    refusal = PublishConflict(
+        "This project already has annotations (a task someone has taken counts). "
+        "Changing the questions after that is not supported yet.",
+        current,
+    )
+    # asked first without a lock, so that a project in use is not locked task by task only to be refused
+    if annotated.exists():
+        raise refusal
+    # then lock the tasks and ask again: a request that changes a task, or commits an annotation on one, now waits
     list(
         Task.objects.select_for_update()
         .filter(project_id=locked)
         .values_list("pk", flat=True)
     )
-    if Annotation.objects.filter(task__project_id=locked).exists():
-        raise PublishConflict(
-            "This project already has annotations (a task someone has taken counts). "
-            "Changing the questions after that is not supported yet.",
-            current,
-        )
+    if annotated.exists():
+        raise refusal
     proposed = canonical_dict(parsed)
     changes = None
     if previous is not None:

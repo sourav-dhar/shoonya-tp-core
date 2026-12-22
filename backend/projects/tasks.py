@@ -8,7 +8,6 @@ from urllib.parse import parse_qsl
 from celery import shared_task
 from celery.utils.log import get_task_logger
 from dataset import models as dataset_models
-from django.db import transaction
 from django.forms.models import model_to_dict
 from filters import filter
 from filters.lookups import LookupRefused, parse_filter_string
@@ -19,7 +18,11 @@ from tasks.models import *
 from tasks.models import Task
 from utils.monolingual.sentence_splitter import split_sentences
 from dataset.models import DatasetInstance
-from .label_config_source import CUSTOM_PROJECT_TYPE, served_label_config
+from .label_config_source import (
+    CUSTOM_PROJECT_TYPE,
+    schema_write_lock,
+    served_label_config,
+)
 from .models import *
 from .registry_helper import ProjectRegistry
 from .utils import (
@@ -150,8 +153,7 @@ def create_automatic_annotations(tasks, automatic_annotation_creation_mode):
 def create_custom_tasks(items, project):
     """Tasks of a custom project for ``items``, made while the project's row is locked: a new schema version
     published at the same time either waits and rewrites these tasks too, or is the one they are made from."""
-    with transaction.atomic():
-        Project.objects.select_for_update().get(pk=project.pk)
+    with schema_write_lock(project):
         return _build_custom_tasks(items, project)
 
 
