@@ -518,6 +518,17 @@ reaper of card P4-1b is deployed: without it a job whose message is lost stays q
 **Short outage:** every Django container reads `.env.prod`, so the `up` after a change to it recreates `web` and the
 workers (the API is away for under a minute). `db` and `redis` are not recreated.
 
+**Importing without the screens.** `hub_import` checks a public dataset and imports a sample of it into a
+`DocumentRecord` dataset, as an organisation owner or Admin and within the same limits as the screens:
+
+```
+deploy/linode/compose.sh exec web python manage.py hub_import --as-user <user id> --dataset <dataset id> \
+  --repo HuggingFaceFW/fineweb-2 --config trp_Latn --split train --rows 50 --seed 7 \
+  --language Kokborok --external-id-column id
+```
+
+It stops after the check and prints the licence; add `--accept-license` to import.
+
 While hub-io runs a job, `hub_ping` can report no answer: the ping waits behind the job. A `COMPOSE_PROFILES` variable in
 your shell overrides the one in `.env.prod`.
 
@@ -896,8 +907,8 @@ this stack on every pull request and on pushes to `master`, in parallel jobs, ea
 four `backend-tests-shard (N)` jobs build the image and each run a quarter of `manage.py test shoonya_backend --noinput
 --verbosity 2` (whole test modules, balanced by `scripts/ci/shard-weights.txt`, through the test runner
 `scripts/ci/ci_runner.py`); one `backend-tests-checks` job runs `makemigrations --check --dry-run` (a model change without
-its migration fails the build), the inherited app tests (below) and one `hub_ping` round trip from Django to a hub-io
-worker; one `backend-tests-hubio` job runs the tests of `hubio/` without a network; the job named **`backend-tests`**, the required check,
+its migration fails the build), the inherited app tests (below), one `hub_ping` round trip from Django to a hub-io
+worker and a whole import with only Hugging Face made up (`scripts/ci/hub_roundtrip.sh`); one `backend-tests-hubio` job runs the tests of `hubio/` without a network; the job named **`backend-tests`**, the required check,
 runs last, always, and is green only when every one of those jobs succeeded and `scripts/ci/check_shards.py` finds in the
 shard reports that every discovered test ran exactly once in exactly one shard and none failed (a shard that was skipped,
 cancelled or never reported turns it red). The build and test steps have a time limit (25 minutes for a shard), the structure of the workflow (the gate's name, `needs`, `always()`, the matrix, no `continue-on-error` or `|| true` on a gating step, pinned actions, no path filters) is checked by `scripts/ci/check_workflow.py` in `test_ci_workflow`, a change to `.github/` or `scripts/ci/` needs its owner's review (`.github/CODEOWNERS`; it is enforced once branch protection requires code-owner review, planned 3.0-9; a pull request runs the workflow of its own commit, so the review is the control), and `--verbosity 2` prints each test name, so a hang

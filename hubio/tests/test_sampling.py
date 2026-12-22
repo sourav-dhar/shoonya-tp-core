@@ -5,8 +5,8 @@ import pytest
 
 from hubio import sampling
 
-PINNED_SPREAD = []  # filled in with the implementation
-PINNED_RANDOM = []
+PINNED_SPREAD = [(410, 10), (190, 10), (500, 10)]
+PINNED_RANDOM = [(331, 1), (666, 1), (404, 1)]
 
 
 def plan(mode, num_rows, cap=50, seed=7, block_size=100, filtered=False, budget=3000):
@@ -33,7 +33,8 @@ def test_plan_is_deterministic_for_a_seed_and_has_no_duplicates(mode):
 
 
 def test_head_is_the_start_of_the_split_in_calls_of_100():
-    assert plan("head", 250) == [(0, 100), (100, 100), (200, 50)]
+    assert plan("head", 1000, cap=250) == [(0, 100), (100, 100), (200, 50)]
+    assert plan("head", 80, cap=250) == [(0, 80)]
 
 
 def test_random_takes_distinct_rows_and_joins_neighbours_into_one_call():

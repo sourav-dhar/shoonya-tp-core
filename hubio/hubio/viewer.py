@@ -42,6 +42,9 @@ MESSAGES = {
     "Try again later.",
     "bad_response": "Hugging Face gave an answer that could not be read.",
     "too_large": "The answer of Hugging Face is too large.",
+    "bad_mapping": "A column named in the mapping or in a filter is not in this dataset. Preview the dataset again.",
+    "storage": "The storage for imports is full. Try again later.",
+    "cancelled": "The job was cancelled.",
     "network": "Hugging Face could not be reached. Try again later.",
     "timeout": "The job took too long and was stopped.",
     "internal": "The job failed unexpectedly.",
@@ -58,6 +61,10 @@ class Failure(Exception):
 
 
 def _get(http, base, path, query, max_bytes):
+    # tasks.py hangs the cancel flag of the job here: it is looked at before every call
+    check = getattr(http, "check", None)
+    if check:
+        check()
     with egress.hub_errors():
         response = http.get(base, path, query, max_bytes=max_bytes)
     if response.status == 429:
@@ -162,13 +169,12 @@ def _splits(http, repo_id, sha, closed, main):
     return splits
 
 
-def inspect(http, spec):
-    """The `inspect` object of hub-contract.json."""
-    path = ["api", "datasets", *spec["repo_id"].split("/")]
-    if "revision" in spec:
-        path += ["revision", spec["revision"]]
-    query = [("expand", name) for name in ("sha", "private", "gated", "cardData")]
-    response = _get(http, egress.HUB, path, query, MAX_JSON_BYTES)
+def _info(http, repo_id, revision, expand):
+    """The Hub API's information about a dataset repository, and its commit."""
+    path = ["api", "datasets", *repo_id.split("/")]
+    if revision:
+        path += ["revision", revision]
+    response = _get(http, egress.HUB, path, [("expand", name) for name in expand], MAX_JSON_BYTES)
     if response.status >= 500:
         raise Failure("unavailable")
     if response.status != 200:
@@ -179,6 +185,18 @@ def inspect(http, spec):
     sha = info.get("sha")
     if not isinstance(sha, str) or not SHA.fullmatch(sha):
         raise Failure("bad_response")
+    return info, sha
+
+
+def current_sha(http, repo_id):
+    """The commit of the repository's `main`, the only one the viewer serves."""
+    return _info(http, repo_id, None, ("sha",))[1]
+
+
+def inspect(http, spec):
+    """The `inspect` object of hub-contract.json."""
+    expand = ("sha", "private", "gated", "cardData")
+    info, sha = _info(http, spec["repo_id"], spec.get("revision"), expand)
     private, gated = bool(info.get("private")), bool(info.get("gated"))  # gated: false, "auto" or "manual"
     splits = _splits(http, spec["repo_id"], sha, private or gated, spec.get("revision") in MAIN)
     return {

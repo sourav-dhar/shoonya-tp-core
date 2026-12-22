@@ -26,6 +26,11 @@ DEFAULT_ROWS = 1000
 DAY = datetime.timedelta(hours=24)
 OPEN_CHECKS = 20
 DAILY_CHECKS = 200
+#: near de-duplication keeps the fingerprint of every record of the dataset in memory (about 0.4 GB for a million,
+#: measured in the review of pull request 41), so it is only offered up to this many records
+NEAR_DEDUP_MAX_ROWS = 200000
+#: and a running import compares with no more than this many, the newest ones: its own rows come on top
+NEAR_INDEX_MAX_ROWS = NEAR_DEDUP_MAX_ROWS + ROWS_PER_IMPORT
 #: the first key of the advisory locks of this module; the second is the organisation
 CHECKS_LOCK = 0x68756231
 

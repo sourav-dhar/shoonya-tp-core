@@ -1,10 +1,15 @@
-"""Tasks hub-io runs: `ping`, `inspect` and `preview`; `fetch` comes with card P4-2b.
+"""Tasks hub-io runs: `ping`, `inspect`, `preview` and `fetch`.
 
 A job task answers with a heartbeat when it starts and every minute while it works, then with its result or
 `hub.tasks.job_failed(job_id, code, message)`. The message is one of `viewer.MESSAGES`: the text of an error never
-leaves this container.
+leaves this container. The cancel flag of the job is looked at before every call to Hugging Face.
+
+A fetch keeps its last answer in Redis for a day. Its message can be handed out again (the Django side sends a silent
+job once more, and Redis restores a message whose worker died): the answer is then repeated and nothing is read again,
+also after Django has removed the job's folder.
 """
 
+import json
 import logging
 import threading
 import time
@@ -13,13 +18,17 @@ from contextlib import contextmanager
 import redis
 from celery.exceptions import SoftTimeLimitExceeded
 
-from hubio import contract, egress, viewer
+from hubio import contract, egress, fetch, jobs, viewer
 from hubio.app import app, send_back
 
 logger = logging.getLogger(__name__)
 
 #: the Django side takes a job without a heartbeat for 10 minutes for lost
 HEARTBEAT_SECONDS = 60
+
+# hub-io's own key: Django does not read it
+ANSWER_KEY = "hubjob:{job_key}:answer"
+ANSWER_SECONDS = 24 * 3600
 
 
 def redis_client():
@@ -29,6 +38,10 @@ def redis_client():
 def new_http():
     """No token: only public datasets can be read (card P4-4 adds the read token)."""
     return egress.HubHttp()
+
+
+def new_job_dirs():
+    return jobs.JobDirs()
 
 
 @app.task(name="hubio.ping")
@@ -42,6 +55,8 @@ def _code(error):
         return error.code
     if isinstance(error, SoftTimeLimitExceeded):
         return "timeout"
+    if isinstance(error, (jobs.BudgetExceeded, jobs.NotEnoughDisk)):
+        return "storage"
     if isinstance(error, egress.ResponseTooLarge):
         return "too_large"
     if isinstance(error, egress.HubCallError):
@@ -73,23 +88,55 @@ def heartbeats(job_id):
         thread.join()
 
 
-def _answer(name, spec, work, reply):
+def _cancel_check(job_key):
+    """Raises when the cancel flag of the job is set."""
+    flag = jobs.CancelFlag(redis_client())
+
+    def check():
+        try:
+            cancelled = flag.is_set(job_key)
+        except redis.RedisError as error:  # the work goes on; Django still records the job as cancelled
+            logger.warning("hub job: cancel flag not read (%s)", type(error).__name__)
+            return
+        if cancelled:
+            raise viewer.Failure("cancelled")
+
+    return check
+
+
+def _answer(name, spec, work, reply, keep=False):
+    """Run `work(http, spec)` and send `reply` with what it returns, or `job_failed`. With `keep`, the answer is
+    remembered and repeated when the same job is handed out again."""
     contract.validate(name, [spec])
-    job_id = spec["job_id"]
+    job_id, key = spec["job_id"], ANSWER_KEY.format(job_key=spec["job_key"])
+    if keep:
+        kept = redis_client().get(key)
+        if kept:
+            send_back(*json.loads(kept))
+            return
     send_back("hub.tasks.heartbeat", [job_id])
     try:
         http = new_http()
         try:
+            http.check = _cancel_check(spec["job_key"])
             with heartbeats(job_id):
                 result = work(http, spec)
         finally:
             http.close()
-        send_back(reply, [job_id, result])
+        answer = [reply, [job_id, result]]
+        send_back(*answer)
     except Exception as error:  # SoftTimeLimitExceeded is one too
         code = _code(error)
         # only the kind of an unforeseen error: its text can quote what was read
         logger.warning("hub job %s failed: %s (%s)", job_id, code, type(error).__name__)
-        send_back("hub.tasks.job_failed", [job_id, code, viewer.MESSAGES[code]])
+        answer = ["hub.tasks.job_failed", [job_id, code, viewer.MESSAGES[code]]]
+        send_back(*answer)
+    if keep:
+        redis_client().set(key, json.dumps(answer), ex=ANSWER_SECONDS)
+
+
+def _fetch(http, spec):
+    return fetch.Fetch(http, spec, new_job_dirs(), send_back).run()
 
 
 @app.task(name="hubio.inspect")
@@ -100,3 +147,8 @@ def inspect(spec):
 @app.task(name="hubio.preview")
 def preview(spec):
     _answer("hubio.preview", spec, viewer.preview, "hub.tasks.preview_ready")
+
+
+@app.task(name="hubio.fetch")
+def fetch_rows(spec):
+    _answer("hubio.fetch", spec, _fetch, "hub.tasks.fetch_finished", keep=True)

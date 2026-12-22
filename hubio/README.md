@@ -3,7 +3,7 @@
 The only part of the platform that talks to Hugging Face: a small Celery worker (queue `hubio`, one job at a time) in
 its own image, with no database credentials. The service is off by default on the server (profile `hub`; switching it
 on, limits and tokens: `docs/DEPLOY_LINODE.md`, "hub-io"). No token exists yet, so only public datasets can be read.
-Tasks: `ping`, `inspect`, `preview`.
+Tasks: `ping`, `inspect`, `preview`, `fetch`.
 
 | File | What it holds |
 |---|---|
@@ -13,6 +13,8 @@ Tasks: `ping`, `inspect`, `preview`.
 | `hubio/contract.py` | checks messages against `../hub-contract.json`, which the Django side shares |
 | `hubio/viewer.py` | `inspect` (commit, licence, gated, splits) and `preview` (first 20 rows) through the Hub API and the dataset viewer; an answer from another commit than the pinned one is not used |
 | `hubio/columns.py` | the columns of a dataset from its `features`: label numbers as names, one level of nested columns flattened (`translation.en` to `translation_en`), name clashes suffixed; a row that would grow too large raises `RowTooLarge`. A fetch of rows must use it too |
+| `hubio/sampling.py` | which rows a fetch asks for: `head`, `spread` (random blocks) or `random`, from the seed and the row count alone |
+| `hubio/fetch.py` | the fetch of an import: paced calls within a budget, filters, chunk files, resume |
 | `hubio/app.py`, `hubio/tasks.py` | the Celery app and its tasks |
 
 Settings: `CELERY_BROKER_URL` (in compose: `hubredis`, the worker's own Redis), `HUB_JOBS_DIR` (default
@@ -51,23 +53,30 @@ The Django side validates with JSON Schema draft 7: a test there refuses newer k
 
 ## Chunk files and messages of an import
 
-What the Django side (`backend/hub/import_tasks.py`) expects of `hubio.fetch`:
+Written by `hubio/fetch.py`, read by `backend/hub/import_tasks.py`:
 
-- `chunk-<n>.jsonl`, numbered from 0, at most 500 lines, one `chunk_row` of the contract a line:
-  `{"row_index": <number of the row in the split>, "cells": {<source column>: <value>}}`, the columns being those of
-  `mapping.columns` and `mapping.external_id_column`. Django maps, cleans and de-duplicates; a row index is how it
-  knows a row it has saved before, so it must not depend on the run.
-- After each file, `hub.tasks.ingest_chunk(job_id, n, counts)`; the counts (`rows`, `fetched`, `filtered_out`) are
-  those of that chunk. At the end `hub.tasks.fetch_finished` with `chunks` = the number of chunk files; a number with
-  neither a message nor a file makes the job fail.
-- `hub.tasks.heartbeat` when a job starts and then at least every few minutes, also while waiting out a rate limit
-  (`hubio.tasks.heartbeats` does this around a piece of work): a job without one for 10 minutes is sent again once and
+- `<HUB_JOBS_DIR>/<job_key>/chunk-<n>.jsonl`, numbered from 0, at most 500 lines, UTF-8, one `chunk_row` of the
+  contract a line: `{"row_index": <number of the row in the split>, "cells": {<source column>: <value>}}`, the columns
+  being those of `mapping.columns` and `mapping.external_id_column`. A cell is null, a boolean, a number or a string;
+  NUL and lone surrogates are replaced by U+FFFD; a string is cut at 100,001 characters (Django keeps 100,000 and counts
+  the cut). Django maps, cleans and de-duplicates; a row index is how it knows a row it has saved before.
+- After each file, `hub.tasks.ingest_chunk(job_id, n, counts)`; the counts are those of that chunk: `rows` (lines),
+  `fetched` (rows looked at), `filtered_out`, and when not zero `errors` (rows left out: too many values, a line over
+  8 MiB or 200,000 values, or too large to be read at all) and `replaced_characters`. A chunk may have no line and
+  only counts. A chunk is closed at 500 rows, at 16 MiB or after 100 calls.
+- At the end `hub.tasks.fetch_finished(job_id, {requested, found, chunks, partial?})`; `partial` when the viewer can
+  read only a part of the split. The call budget (3,000 `/rows` calls) and the time budget (1 h 50 min) also end a job
+  this way, with `found` below `requested`.
+- `plan.json` and `progress.json` lie beside the chunks. A job that starts again takes the plan, goes on where the last
+  chunk ended and writes the same chunks; it keeps its call count.
+- The message of a finished or failed fetch is kept in Redis (`hubjob:<job_key>:answer`, a day) and repeated when the
+  job is handed out again.
+- Calls are 2.5 s apart. The cancel flag is looked at before every call, of a check and a preview too; after it:
+  `hub.tasks.job_failed(job_id, "cancelled", ...)`, which ends the job as cancelled.
+- `hub.tasks.heartbeat` when a job starts and every minute: a job without one for 10 minutes is sent again once and
   then failed, and every job ends 24 hours after it was asked for.
 - One job at a time, in the order they arrive (concurrency 1, one queue): Django takes a queued job for lost when it
   hears about one sent after it.
-- A line may hold at most 8 MiB, 200,000 values (commas and brackets are counted) and whole numbers of at most 100
-  digits; a longer or larger one is counted as an error.
-- After a cancel flag: `hub.tasks.job_failed(job_id, "cancelled", ...)`, which ends the job as cancelled.
 
 ## Tests
 
@@ -80,10 +89,17 @@ docker run --rm --network none --read-only --tmpfs /tmp:size=64m shoonya-hubio-t
 
 Or through the test stack: `docker compose -f docker-compose-test.yml run --rm hubio python -m pytest -q`.
 
+A whole import on the test stack, with only Hugging Face made up (`tests/fake_hub_worker.py`): `sh
+scripts/ci/hub_roundtrip.sh`, then `docker compose -f docker-compose-test.yml down -v`. CI runs it.
+
 Dependencies are locked with hashes; the commands are at the top of `requirements.in`.
 
 ## Known limits
 
+- A fetch takes a `/rows` answer of at most 16 MiB and asks again in halves for a larger one; a single row over that
+  is left out and counted.
+- Rows are read through the viewer, one call for up to 100 neighbouring rows: `random` mode costs about one call a
+  row, so more than about 2,600 rows of it do not fit into the time of one job. `spread` is the cheap mode.
 - `inspect` and `preview` take an answer of at most 4 MiB (`/splits`, `/size`, repository information) or 8 MiB
   (rows), with at most a million values; one row may grow to 200,000 values or 8 MiB of text (`hubio/columns.py`).
   Past that the job fails with `too_large`, so a preview of very long documents can fail.

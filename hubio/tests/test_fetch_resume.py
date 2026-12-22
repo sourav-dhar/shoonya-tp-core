@@ -424,6 +424,16 @@ def test_a_broken_connection_is_tried_again(run):
     assert summary(run(FakeHf(on_rows=on_rows), row_cap=5))["found"] == 5
 
 
+def test_a_lost_connection_keeps_the_rows_read(run):
+    def on_rows(offset, length):
+        if offset >= 100:
+            raise httpx2.ConnectError("boom")
+
+    messages = run(FakeHf(num_rows=1000, on_rows=on_rows), row_cap=300)
+    assert failure(messages) == "network"
+    assert chunk_messages(messages) == [(0, {"rows": 100, "fetched": 100, "filtered_out": 0})]
+
+
 def test_a_connection_that_stays_broken_fails_the_job(run):
     def on_rows(offset, length):
         raise httpx2.ConnectError("boom")

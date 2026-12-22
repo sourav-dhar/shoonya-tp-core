@@ -149,9 +149,11 @@ def load(job, handle):
     near = None
     if dedupe.get("near"):
         # read for every chunk, not kept by the worker: rows of a chunk that was rolled back must not count
+        # bounded also when the dataset grew while the job ran: then only the newest records are compared
+        newest = mine.exclude(simhash=None).order_by("-pk").values_list("simhash", flat=True)
         near = NearIndex(
             dedupe.get("near_distance", DEFAULT_NEAR_DISTANCE),
-            mine.exclude(simhash=None).values_list("simhash", flat=True).iterator(),
+            newest[: limits.NEAR_INDEX_MAX_ROWS].iterator(),
         )
     done = dict.fromkeys(
         (

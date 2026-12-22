@@ -44,13 +44,16 @@ def _load_chunk(job, number, counts):
         first_time = ("already_imported", "duplicates_exact", "duplicates_near", "errors")
         _add(progress, **{key: done[key] for key in first_time})
         if counts is None:
-            # the message was lost: what was filtered out is not known, the lines of the file are what was fetched
+            # the message was lost: what hub-io filtered out or left out is not known, the lines are what was fetched
             _add(progress, fetched=done["lines"])
         else:
             _add(
                 progress,
                 fetched=min(counts["fetched"], MAX_COUNT),
                 filtered=min(counts["filtered_out"], MAX_COUNT),
+                # what hub-io could not put into a line, and the characters it replaced before writing
+                errors=min(counts.get("errors", 0), MAX_COUNT),
+                replaced_characters=min(counts.get("replaced_characters", 0), MAX_COUNT),
             )
         numbers = numbers + [number]
     _add(progress, cut_long=done["cut_long"], replaced_characters=done["replaced_characters"])
@@ -151,6 +154,9 @@ def fetch_finished(job_id, summary):
             progress.update(
                 requested=int(min(summary["requested"], MAX_COUNT)), found=int(min(summary["found"], MAX_COUNT))
             )
+            if summary.get("partial"):
+                # the viewer could read only a part of the split, and the sample is from that part
+                progress["partial"] = True
             job.progress_json = progress
             job.heartbeat_at = timezone.now()
             done = set(progress.get("chunk_numbers", []))

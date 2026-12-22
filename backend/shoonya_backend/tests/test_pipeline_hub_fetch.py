@@ -78,7 +78,7 @@ class NearDuplicateBoundTests(ingest_tests.JobCase):
         old, new = ingest_tests.words(1, 200), ingest_tests.words(2, 200)
         self.fill([old, new])
         job = self.import_job(options=NEAR)
-        with mock.patch.object(limits, "NEAR_DEDUP_MAX_ROWS", 1), mock.patch.object(limits, "ROWS_PER_IMPORT", 0):
+        with mock.patch.object(limits, "NEAR_INDEX_MAX_ROWS", 1):
             self.ingest(job, 0, [ingest_tests.row(0, old + " x"), ingest_tests.row(1, new + " y")])
         self.assertEqual(job.progress_json["duplicates_near"], 1)
         self.assertEqual(self.texts(), [old, new, old + " x"])

@@ -5,6 +5,7 @@
 Never run it against a real database: it makes an organisation, an owner and datasets.
 """
 
+import datetime
 import os
 import sys
 import time
@@ -134,7 +135,8 @@ def start_resume():
 def finish_resume():
     job = HubImportJob.objects.get(dataset_instance=dataset("resume"), kind="import")
     # as after ten minutes without a sign of life: the reaper sends the job again
-    HubImportJob.objects.filter(pk=job.pk).update(heartbeat_at=timezone.now() - timezone.timedelta(minutes=11))
+    then = timezone.now() - datetime.timedelta(minutes=11)
+    HubImportJob.objects.filter(pk=job.pk).update(created_at=then, heartbeat_at=then)
     import_tasks.reap_stale_jobs()
     done = ended(job.pk, "done")
     progress = done["progress"]

@@ -1,5 +1,6 @@
 """Job directories on the volume hub-io shares with the Django worker: `<HUB_JOBS_DIR>/<job_key>/chunk-<n>.jsonl`,
-within disk budgets, plus the cancel flag. Rows travel in these files, never through Redis."""
+within disk budgets, plus the plan and progress of a fetch and the cancel flag. Rows travel in these files, never
+through Redis."""
 
 import json
 import os
@@ -58,7 +59,7 @@ def _free_bytes(path):
     return shutil.disk_usage(path).free
 
 
-def _line(row):
+def line(row):
     if not isinstance(row, dict):
         raise TypeError("a row must be an object")
     line = json.dumps(row, ensure_ascii=False, allow_nan=False)
@@ -109,7 +110,7 @@ class JobDirs:
             raise ValueError("the chunk number must be a non-negative integer")
         if len(rows) > contract.MAX_ROWS_PER_CHUNK:
             raise ValueError(f"a chunk holds at most {contract.MAX_ROWS_PER_CHUNK} rows")
-        data = "".join(_line(row) for row in rows).encode("utf-8")
+        data = "".join(line(row) for row in rows).encode("utf-8")
         target = directory / contract.CHUNK_NAME.format(number=number)
         replaced = target.stat().st_size if target.exists() else 0
         if _size(directory) - replaced + len(data) > self.job_budget:
@@ -118,6 +119,23 @@ class JobDirs:
             raise BudgetExceeded("the disk budget of all jobs is used up")
         if self._free_bytes(self.root) - len(data) < self.min_free:
             raise NotEnoughDisk("too little free disk space")
+        self._replace(directory, target, data)
+        return target
+
+    def write_state(self, job_key, name, state):
+        """Write `<name>.json` of the job (the plan and the progress of a fetch) in one step."""
+        directory = self._directory(job_key)
+        self._replace(directory, directory / f"{name}.json", json.dumps(state).encode("utf-8"))
+
+    def read_state(self, job_key, name):
+        """What `write_state` saved, or None when there is nothing."""
+        try:
+            return json.loads((self._directory(job_key) / f"{name}.json").read_bytes())
+        except FileNotFoundError:
+            return None
+
+    @staticmethod
+    def _replace(directory, target, data):
         handle, temporary = tempfile.mkstemp(dir=directory, prefix=".tmp-")
         try:
             with os.fdopen(handle, "wb") as stream:
@@ -128,7 +146,6 @@ class JobDirs:
         except BaseException:
             Path(temporary).unlink(missing_ok=True)
             raise
-        return target
 
     def remove(self, job_key):
         path = self._directory(job_key)

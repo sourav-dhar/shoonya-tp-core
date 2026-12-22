@@ -96,6 +96,9 @@ class FakeRedis:
         self.data[key] = value
         self.expiry[key] = ex
 
+    def get(self, key):
+        return self.data.get(key)
+
     def exists(self, key):
         return 1 if key in self.data else 0
 
