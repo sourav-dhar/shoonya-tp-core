@@ -13,9 +13,12 @@ values says nothing about agreement and is skipped.
 ``single_choice``  ``percent_agreement``, ``alpha`` (nominal)
 ``multi_choice``   ``jaccard`` (mean over pairs), ``alpha_by_option`` (chosen or not, per option)
 ``rating``         ``alpha_ordinal``, ``alpha_interval``, ``mean_absolute_difference`` (over pairs)
-``text``           ``mean_edit_distance`` over pairs, only with ``prefill_field``
+``text``           ``mean_edit_distance`` over pairs, only with ``prefill_field`` (limits below)
 ``number``, spans  no agreement measure
 =================  ================================================================================
+
+One ``question_stats`` call has a fixed allowance for comparing texts (``MAX_DISTANCE_WORK``), and two texts may
+differ over at most ``MAX_DISTANCE_CHARS`` characters; past either, ``mean_edit_distance`` is ``None`` with the reason.
 
 Its input is what ``normalise.normalise_result`` returns, one dict per annotator. Choosing the annotations (annotator
 stage, submitted, projects with two or more annotators per task) is the caller's work.
@@ -27,12 +30,22 @@ import unicodedata
 from collections import Counter
 from itertools import combinations
 
+from .generator import has_nothing_to_show
 from .spec import CHOICE_TYPES, Schema
 
 LEVELS = ("nominal", "ordinal", "interval")
 MIN_TASKS = 30  # agreement is not shown for fewer tasks with two or more answers
 _TOO_FEW = f"fewer than {MIN_TASKS} tasks with two or more answers"
 _NO_VARIATION = "no variation"
+
+# Limits of the edit distance. They count characters, not seconds, so the same answers always give the same result.
+MAX_DISTANCE_CHARS = 10000  # the shorter of the two differing stretches; bounds the memory to about 12 MB
+# one unit is about 0.35 ns on a developer's machine, so the allowance is one to two seconds there
+MAX_DISTANCE_WORK = 4 * 10**9
+_STEP_WORK = 2700  # the fixed part of one character of the bit-parallel loop
+_READ_WORK = 100  # normalising and trimming one character
+_TOO_LONG = "texts too long to compare"
+_TOO_MUCH = "too much text to compare"
 
 
 # ---- Krippendorff's alpha ----
@@ -67,7 +80,10 @@ def _difference(level, frequencies):
     if not all(isinstance(value, (int, float)) for value in frequencies):
         raise TypeError(f"{level} values must be numbers")
     if level == "interval":
-        return lambda c, k: (c - k) ** 2
+        # in units of the range, which does not change alpha (the paper, page 6) and keeps tiny differences from
+        # squaring to zero
+        span = max(frequencies) - min(frequencies)
+        return lambda c, k: ((c - k) / span) ** 2
     # ordinal: (n_c + ... + n_k - (n_c + n_k) / 2) squared, which is the squared distance between the mid-ranks
     ranks, below = {}, 0
     for value in sorted(frequencies):
@@ -83,9 +99,9 @@ def krippendorff_alpha(units, level="nominal"):
         raise ValueError(f"level must be one of {', '.join(LEVELS)}")
     units = list(_pairable(units))
     frequencies = Counter(value for unit in units for value in unit)
-    delta = _difference(level, frequencies)
     if len(frequencies) < 2:
         return None
+    delta = _difference(level, frequencies)
     n = sum(frequencies.values())
     observed = sum(
         count * delta(c, k)
@@ -117,10 +133,10 @@ def percent_agreement(units):
 
 
 def jaccard(a, b):
-    """Shared codes over all codes of two selections; ``None`` when both are empty."""
+    """Shared codes over all codes of two selections; 1 when both are empty, being the same selection."""
     a, b = set(a), set(b)
     union = a | b
-    return len(a & b) / len(union) if union else None
+    return len(a & b) / len(union) if union else 1.0
 
 
 def _comparable(text):
@@ -128,20 +144,33 @@ def _comparable(text):
     return unicodedata.normalize("NFC", text.replace("\r\n", "\n"))
 
 
+def _shared_start(a, b):
+    """The length of the common prefix, by halving: each step is one comparison of slices."""
+    low, high = 0, min(len(a), len(b))
+    while low < high:
+        middle = (low + high + 1) // 2
+        if a[low:middle] == b[low:middle]:
+            low = middle
+        else:
+            high = middle - 1
+    return low
+
+
+def _differing(a, b):
+    """``a`` and ``b`` without their common start and end, the shorter first. Two annotators correcting the same text
+    share most of it."""
+    start = _shared_start(a, b)
+    a, b = a[start:], b[start:]
+    end = _shared_start(a[::-1], b[::-1])
+    return sorted((a[: len(a) - end], b[: len(b) - end]), key=len)
+
+
 def _levenshtein(a, b):
     """Edit distance in code points, by the bit-parallel method of G. Myers (JACM 46, 1999) in H. Hyyrö's form (2003):
     one column of the table is a pair of bit vectors, so one character of ``b`` costs a few big-integer operations.
-    """
-    # two annotators correcting the same text share most of its start and end
-    start, shortest = 0, min(len(a), len(b))
-    while start < shortest and a[start] == b[start]:
-        start += 1
-    end = 0
-    while end < shortest - start and a[-1 - end] == b[-1 - end]:
-        end += 1
-    a, b = a[start : len(a) - end], b[start : len(b) - end]
-    if not a or not b:
-        return len(a) or len(b)
+    The vectors are as long as ``a``, which should be the shorter."""
+    if not a:
+        return len(b)
     positions = {}
     for index, char in enumerate(a):
         positions[char] = positions.get(char, 0) | (1 << index)
@@ -163,19 +192,49 @@ def _levenshtein(a, b):
     return distance
 
 
-def normalised_edit_distance(a, b):
-    """Edit distance over the length of the longer text, from 0 (the same) to 1."""
+class _Skipped(Exception):
+    """A metric that is not computed; the argument is the reason."""
+
+
+class _Allowance:
+    """What is left of one call's ``MAX_DISTANCE_WORK``."""
+
+    def __init__(self):
+        self.left = MAX_DISTANCE_WORK
+
+    def spend(self, work):
+        if work > self.left:
+            raise _Skipped(_TOO_MUCH)
+        self.left -= work
+
+
+def _distance(a, b, allowance=None):
+    if a == b:
+        return 0.0
+    if allowance:
+        allowance.spend((len(a) + len(b)) * _READ_WORK)
     a, b = _comparable(a), _comparable(b)
     longest = max(len(a), len(b))
-    return _levenshtein(a, b) / longest if longest else 0.0
+    short, long = _differing(a, b)
+    if allowance and short:
+        if len(short) > MAX_DISTANCE_CHARS:
+            raise _Skipped(_TOO_LONG)
+        allowance.spend(len(long) * (len(short) + _STEP_WORK))
+    return _levenshtein(short, long) / longest if longest else 0.0
+
+
+def normalised_edit_distance(a, b):
+    """Edit distance over the length of the longer text, from 0 (the same) to 1. It has no limit of its own."""
+    return _distance(a, b)
 
 
 # ---- per question ----
 
 
-def _shows_prefill(question, answers):
-    """Whether this annotator saw a pre-filled box for the question, going by their other answers."""
-    if not question.prefill_field or question.retired:
+def _was_shown(question, answers):
+    """Whether this annotator's form showed the question, going by their other answers. A retired question, and one
+    with no option left, is taken as not shown: only what is stored counts for it."""
+    if question.retired or has_nothing_to_show(question):
         return False
     condition = question.visible_when
     if condition is None:
@@ -186,16 +245,22 @@ def _shows_prefill(question, answers):
 
 
 def _answer_of(question, answers, field_texts):
-    """One annotator's answer, ``None`` when missing. ``normalise_result`` gives ``None`` for a pre-filled box nobody
-    changed, but that annotator did answer: with the pre-filled text. It gives ``None`` for an emptied box too, and for
-    an annotation saved before the question was added, so both also count as the pre-filled text. A retired question
-    is read as answered only where a changed text is stored."""
+    """One annotator's answer, ``None`` when missing.
+
+    ``normalise_result`` also gives ``None`` in two cases where the annotator who was shown the question did answer:
+    an optional multiple choice with nothing selected (``[]``), and a pre-filled box nobody changed (the pre-filled
+    text, unless that is blank). It cannot tell these from an emptied box, or from an annotation saved before the
+    question was added, so those read the same way."""
     answer = answers.get(question.name)
-    if answer is None and _shows_prefill(question, answers):
+    if answer is not None or not _was_shown(question, answers):
+        return answer
+    if question.type == "multi_choice" and not question.required:
+        return []
+    if question.prefill_field:
         prefill = field_texts.get("f_" + question.prefill_field)
         if prefill and prefill.strip():
             return prefill
-    return answer
+    return None
 
 
 def _counts(question, values):
@@ -219,13 +284,16 @@ def _mean_over_pairs(units, distance):
     return sum(found) / len(found) if found else None
 
 
-def _agreement(question, units):
+def _agreement(question, units, allowance):
     """Metric name to ``{"value", "reason"}``; ``alpha_by_option`` holds one such pair per option code."""
 
     def metric(compute):
         if len(units) < MIN_TASKS:
             return {"value": None, "reason": _TOO_FEW}
-        found = compute()
+        try:
+            found = compute()
+        except _Skipped as skipped:
+            return {"value": None, "reason": skipped.args[0]}
         return {"value": found, "reason": _NO_VARIATION if found is None else None}
 
     if question.type == "single_choice":
@@ -256,7 +324,7 @@ def _agreement(question, units):
     if question.type == "text" and question.prefill_field:
         return {
             "mean_edit_distance": metric(
-                lambda: _mean_over_pairs(units, normalised_edit_distance)
+                lambda: _mean_over_pairs(units, lambda a, b: _distance(a, b, allowance))
             )
         }
     return {}
@@ -274,6 +342,7 @@ def question_stats(schema, annotations_by_task, field_texts_by_task=None):
     if not isinstance(schema, Schema):
         raise TypeError("question_stats takes a parsed Schema, not raw owner JSON")
     field_texts_by_task = field_texts_by_task or {}
+    allowance = _Allowance()
     stats = {}
     for question in schema.questions:
         values, units = [], []
@@ -290,36 +359,40 @@ def question_stats(schema, annotations_by_task, field_texts_by_task=None):
             "tasks": len(units),
             "pairs": sum(len(unit) * (len(unit) - 1) // 2 for unit in units),
             "counts": _counts(question, values),
-            "agreement": _agreement(question, units),
+            "agreement": _agreement(question, units, allowance),
         }
     return stats
 
 
 def _changed(question, before, after):
+    if before == after:
+        return False
     if question.type == "text" and before is not None and after is not None:
         return _comparable(before) != _comparable(after)
-    return before != after
+    return True
 
 
 def reviewer_change_rates(schema, pairs):
     """Question name to ``{type, compared, changed, rate}``: how often the final answer differs from the annotator's.
 
-    ``pairs`` holds ``(annotator_answers, final_answers)``, both from ``normalise_result``. A question is compared when
-    either of the two answered it (a pre-filled box also when it was shown to either, so that leaving it as it was
-    counts as agreement); ``rate`` is ``None`` when none was.
+    ``pairs`` holds ``(annotator_answers, final_answers, field_texts)``: the first two from ``normalise_result``, the
+    third the task data, as for ``question_stats``. It may be left out; an unchanged pre-filled box is then missing.
+    A question is compared when either side answered it, by the same rule as ``question_stats``: nothing selected in a
+    shown optional multiple choice and a pre-filled box left alone are answers. ``rate`` is ``None`` when none was.
     """
     if not isinstance(schema, Schema):
         raise TypeError("reviewer_change_rates takes a parsed Schema")
-    pairs = list(pairs)
+    pairs = [
+        (before, after, (texts[0] if texts else None) or {})
+        for before, after, *texts in pairs
+    ]
     rates = {}
     for question in schema.questions:
         compared = changed = 0
-        for before, after in pairs:
-            first, last = before.get(question.name), after.get(question.name)
-            saw_prefill = _shows_prefill(question, before) or _shows_prefill(
-                question, after
-            )
-            if first is None and last is None and not saw_prefill:
+        for before, after, texts in pairs:
+            first = _answer_of(question, before, texts)
+            last = _answer_of(question, after, texts)
+            if first is None and last is None:
                 continue
             compared += 1
             changed += _changed(question, first, last)
