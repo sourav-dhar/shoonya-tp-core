@@ -194,3 +194,25 @@ class ResultTests(HubCase):
         self.assertEqual(shown["preview"], PREVIEW)
         self.assertEqual(shown["source_license"], "odc-by")
         self.assertEqual(broker.send.call_count, 2)
+
+    def test_a_commit_asked_for_in_capitals_is_kept_in_small_letters(self):
+        body = {
+            "dataset_instance_id": self.ds.pk,
+            "kind": "inspect",
+            "repo_id": REPO,
+            "revision": SHA.upper(),
+        }
+        made = self.client_for(self.owner).post(URL, body, format="json")
+        self.assertEqual(made.status_code, 201, made.content)
+        self.assertEqual(made.json()["revision"], SHA)
+        self.assertEqual(broker.send.call_args[0][1][0]["revision"], SHA)
+        run("hub.tasks.inspect_ready", made.json()["id"], INSPECT)
+        job = HubImportJob.objects.get(pk=made.json()["id"])
+        self.assertEqual((job.state, job.revision_sha), ("done", SHA))
+
+    def test_partial_splits_are_stored_as_flagged(self):
+        splits = [dict(SPLITS[0], partial=True, estimated_num_rows=5000)]
+        job = self.make_job(kind="inspect")
+        run("hub.tasks.inspect_ready", job.pk, dict(INSPECT, splits=splits))
+        job.refresh_from_db()
+        self.assertEqual(job.inspect_json["splits"], splits)

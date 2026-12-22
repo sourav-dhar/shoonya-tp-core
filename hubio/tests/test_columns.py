@@ -3,6 +3,9 @@ flattened. The feature descriptions are written by hand in the shape `datasets` 
 (`datasets/features`: Value, ClassLabel, List, Sequence, Translation, a struct is a plain object)."""
 
 import json
+import tracemalloc
+
+import pytest
 
 from hubio import columns
 
@@ -172,3 +175,77 @@ def test_nested_json_keeps_non_latin_text_readable():
     text = columns.flatten(columns.plan(described), {"list": ["কক বরক"]})["list"]
     assert text == '["কক বরক"]'
     assert json.loads(text) == ["কক বরক"]
+
+
+# ---- what a hostile description or row may cost ----
+
+
+def peak_of(work):
+    tracemalloc.start()
+    try:
+        work()
+        return tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+def test_label_names_are_cut():
+    described = features(("label", labels("n" * 1_000_000, "two\nlines")))
+    assert run(described, {"label": 0})[1] == {"label": "n" * 200}
+    assert run(described, {"label": 1})[1] == {"label": "two_lines"}
+
+
+def test_a_huge_column_name_is_cut_before_it_is_copied_into_every_child():
+    name = "c" * 1_000_000
+    described = features((name, {"k%d" % i: value() for i in range(199)}))
+    planned = []
+    assert peak_of(lambda: planned.extend(columns.plan(described))) < 2_000_000
+    assert planned[0].source == name and len(planned[0].name) == 200
+    assert columns.flatten(planned, {name: {"k0": 1}})[planned[0].name] == 1
+
+
+def test_a_row_with_very_many_labels_stops_early():
+    planned = columns.plan(features(("tags", {"feature": labels("n" * 200), "_type": "List"})))
+    row = {"tags": [0] * 1_000_000}
+
+    def work():
+        with pytest.raises(columns.RowTooLarge):
+            columns.flatten(planned, row)
+
+    assert peak_of(work) < 5_000_000
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        {"a": [0] * 300_000},
+        {"a": "x" * (9 * 1024**2)},
+        {"a": ["x" * 1_000_000] * 9},
+        {"a": [{"k" * 1_000_000: 1}] * 9},
+    ],
+)
+def test_the_budget_of_a_row(row):
+    planned = columns.plan(features(("a", value())))
+    with pytest.raises(columns.RowTooLarge):
+        columns.flatten(planned, row)
+
+
+def test_the_budget_is_per_row():
+    planned = columns.plan(features(("a", value())))
+    for _ in range(3):
+        assert len(columns.flatten(planned, {"a": "x" * (5 * 1024**2)})["a"]) == 5 * 1024**2
+
+
+def test_the_fields_of_a_feature_are_worked_out_once(monkeypatch):
+    item = {"k": labels("a", "b")}
+    planned = columns.plan(features(("many", {"feature": item, "_type": "List"}), ("meta", {"deeper": item})))
+    monkeypatch.setattr(columns, "_children", lambda feature: pytest.fail("worked out again for a row"))
+    flat = columns.flatten(planned, {"many": [{"k": 1}] * 3, "meta": {"deeper": {"k": 0}}})
+    assert flat == {"many": '[{"k":"b"},{"k":"b"},{"k":"b"}]', "meta_deeper": '{"k":"a"}'}
+
+
+def test_sequences_of_structs_nested_deep_do_not_take_exponential_time():
+    feature = value()
+    for _ in range(60):
+        feature = {"feature": {"a": feature}, "_type": "Sequence"}
+    assert [column.name for column in columns.plan(features(("deep", feature)))] == ["deep_a"]

@@ -174,10 +174,54 @@ def test_a_revision_the_viewer_does_not_serve_has_no_viewer(run):
     assert (inspect["revision_sha"], inspect["viewer"], inspect["splits"]) == (OTHER_SHA, False, [])
 
 
-def test_an_answer_of_the_viewer_without_its_revision_is_not_used(run):
-    hub = Hub(info=info(), splits=answer({"splits": [{"config": "d", "split": "train"}]}, revision=None), size=size())
+@pytest.mark.parametrize("changes", [{}, {"revision": "main"}, {"revision": "refs/heads/main"}])
+@pytest.mark.parametrize("behind", ["splits", "size"])
+@pytest.mark.parametrize("revision", [OTHER_SHA, None])
+def test_a_viewer_behind_main_fails_the_job_and_is_not_recorded_as_no_viewer(run, changes, behind, revision):
+    answers = {"info": info(), "splits": splits(("d", "train")), "size": size(("d", "train", 1))}
+    answers[behind] = answer({"splits": [{"config": "d", "split": "train"}], "size": {"splits": []}}, revision=revision)
+    task, (code, _) = run("hubio.inspect", inspect_spec(**changes), Hub(**answers))
+    assert (task, code) == ("hub.tasks.job_failed", "viewer_behind")
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_refusal_of_the_viewer_for_an_open_dataset_fails_the_job(run, status):
+    hub = Hub(info=info(), splits=answer({"error": "no"}, status, revision=None))
+    task, (code, _) = run("hubio.inspect", inspect_spec(), hub)
+    assert (task, code) == ("hub.tasks.job_failed", "not_accessible")
+
+
+@pytest.mark.parametrize("changes", [{"gated": "manual"}, {"private": True}])
+def test_a_refusal_of_the_viewer_for_a_closed_dataset_is_no_viewer(run, changes):
+    hub = Hub(info=info(**changes), splits=answer({"error": "no"}, 401, revision=None))
     _, (inspect,) = run("hubio.inspect", inspect_spec(), hub)
     assert (inspect["viewer"], inspect["splits"]) == (False, [])
+
+
+def partial_size(partial, *rows):
+    listed = [
+        {"dataset": REPO, "config": c, "split": s, "num_rows": n, "estimated_num_rows": e} for c, s, n, e in rows
+    ]
+    return answer({"size": {"splits": listed}, "partial": partial})
+
+
+def test_a_partly_converted_split_is_flagged_with_the_estimate(run):
+    hub = Hub(
+        info=info(),
+        splits=splits(("d", "train"), ("d", "test")),
+        size=partial_size(True, ("d", "train", 100, 5000), ("d", "test", 7, None)),
+    )
+    _, (inspect,) = run("hubio.inspect", inspect_spec(), hub)
+    assert inspect["splits"] == [
+        {"config": "d", "split": "train", "num_rows": 100, "partial": True, "estimated_num_rows": 5000},
+        {"config": "d", "split": "test", "num_rows": 7},
+    ]
+
+
+def test_a_partial_size_without_an_estimate_flags_every_split(run):
+    hub = Hub(info=info(), splits=splits(("d", "train")), size=partial_size(True, ("d", "train", 100, None)))
+    _, (inspect,) = run("hubio.inspect", inspect_spec(), hub)
+    assert inspect["splits"] == [{"config": "d", "split": "train", "num_rows": 100, "partial": True}]
 
 
 def test_inspect_of_a_gated_dataset_without_a_token(run):
@@ -408,3 +452,34 @@ def test_the_real_client_has_no_token():
         assert http._token is None
     finally:
         http.close()
+
+
+# ---- hostile sizes ----
+
+
+def test_the_answers_are_capped_below_what_the_container_holds():
+    from hubio import viewer
+
+    assert viewer.MAX_ROWS_BYTES == 8 * 1024**2
+    assert viewer.MAX_JSON_BYTES == 4 * 1024**2
+
+
+def test_an_answer_of_very_many_tiny_values_is_refused_before_it_is_parsed(run, monkeypatch):
+    from hubio import viewer
+
+    content = b'{"features":[],"rows":[' + b"{}," * 1_100_000 + b"{}]}"
+    response = httpx2.Response(200, headers={"x-revision": SHA}, content=content)
+    monkeypatch.setattr(viewer.json, "loads", lambda *a, **k: pytest.fail("parsed"))
+    hub = Hub(rows=response)
+    monkeypatch.setattr(tasks, "new_http", hub.http)
+    sent = []
+    monkeypatch.setattr(app, "send_task", lambda task, args, queue: sent.append((task, args)))
+    app.tasks["hubio.preview"](preview_spec())
+    monkeypatch.undo()
+    assert sent[-1][0] == "hub.tasks.job_failed" and sent[-1][1][1] == "too_large"
+
+
+def test_a_row_that_would_grow_without_bound_fails_the_preview(run):
+    features = [("tags", {"feature": {"names": ["n" * 1_000_000], "_type": "ClassLabel"}, "_type": "List"})]
+    task, (code, _) = run("hubio.preview", preview_spec(), Hub(rows=rows(features, {"tags": [0] * 100_000})))
+    assert (task, code) == ("hub.tasks.job_failed", "too_large")

@@ -150,7 +150,7 @@ def test_odd_revisions_are_refused(revision):
 
 def test_the_contract_parses_and_has_a_version():
     data = contract.load()
-    assert data["version"] == contract.VERSION == 1
+    assert data["version"] == contract.VERSION == 2
     assert data["queues"] == {"to_hubio": "hubio", "to_django": "default"}
     assert data["redis_keys"] == {"heartbeat": "hubio:heartbeat", "cancel": "hubjob:{job_key}:cancel"}
     assert data["job_files"]["chunk"] == "chunk-{number}.jsonl"
