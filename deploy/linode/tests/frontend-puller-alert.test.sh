@@ -344,7 +344,10 @@ for i in range(n):
     open(os.path.join(p, "inner"), "wb").close()
     os.chmod(p, 0o500)
 ' "$T/s/outbox" $((WINDOW + 100))
+  # a low limit on open files: moving many directories out must not keep a handle for each one
+  local fds; fds=$(ulimit -Sn); ulimit -Sn 64
   helper
+  ulimit -Sn "$fds"
   assert_rc 0
   assert_eq "$(outbox_entries)" 100 "entries left (one window is moved out per run)"
   assert_eq "$(find "$T/s/outbox-failed" -mindepth 2 -maxdepth 2 -name inner -printf x | wc -c | tr -d ' ')" "$WINDOW" "directories moved out with their content"
@@ -355,6 +358,39 @@ test_a_read_only_non_empty_directory_with_an_alert_name_is_moved_out() {
   helper
   assert_rc 0; assert_eq "$(sent_count)" 0 "mails"
   assert_absent "$T/s/outbox/$N1"; assert_exists "$T/s/outbox-failed/$N1/inner"
+}
+
+test_making_a_directory_movable_never_follows_a_link() {
+  # the helper's own function, with the entry already a link, and with the entry swapped for a link right after it was
+  # looked at (a race that cannot be timed from outside, so the look itself does the swap here)
+  sed -n "/^PY=\$(cat <<'PY'\$/,/^PY\$/p" "$ALERT_SCRIPT" | sed '1d;$d' > "$T/helper.py"; chmod 644 "$T/helper.py"
+  as_user bash -c 'mkdir "$1/victim" "$1/outbox/entry" && : > "$1/outbox/entry/inner" && chmod 500 "$1/victim" "$1/outbox/entry" && ln -s "$1/victim" "$1/outbox/link"' _ "$T/s"
+  OUT=$(as_user python3 -I -c '
+import os, stat, sys
+src, d = sys.argv[1], sys.argv[2]
+sys.argv = ["-", "none", d]
+code = open(src).read()
+exec(code[:code.index("\ntry:\n    {")])
+fd = os.open(d, DIRFLAGS)
+
+to_failed(fd, "link", "moved-link")
+print("link-at-first", oct(stat.S_IMODE(os.stat(os.path.join(d, "..", "victim")).st_mode)))
+
+swapped = []
+def swapping(look):
+    def looked(*a, **kw):
+        st = look(*a, **kw)
+        if not swapped and stat.S_ISDIR(st.st_mode):
+            swapped.append(1)
+            os.rename("entry", "entry-aside", src_dir_fd=fd, dst_dir_fd=fd)
+            os.symlink(os.path.join(d, "..", "victim"), "entry", dir_fd=fd)
+        return st
+    return looked
+os.stat, os.fstat = swapping(os.stat), swapping(os.fstat)
+to_failed(fd, "entry", "moved-entry")
+print("swapped", len(swapped), oct(stat.S_IMODE(os.lstat(os.path.join(d, "..", "victim")).st_mode)))
+' "$T/helper.py" "$T/s/outbox" 2>&1)
+  assert_eq "$(printf '%s' "$OUT" | tr '\n' ' ')" "link-at-first 0o500 swapped 1 0o500" "mode of the directory behind the link"
 }
 
 plant_tmp() {   # plant_tmp <count> <seconds from now for the mtime, alternating list>: the puller's temporary file names

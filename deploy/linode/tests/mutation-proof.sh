@@ -227,6 +227,8 @@ run_mut al-clear-always  unknown_names_are_ignored,a_huge_outbox_is_handled '/# 
 run_mut al-tmp-fresh     an_overfull_outbox_keeps_the_fresh_temporary_files_of_the_puller '/# mut:al-tmp-fresh$/s/if TMPNAME.*:   #/if False:   #/'
 run_mut al-tmp-stale     old_and_future_dated_temporary_files_do_not_hold_the_scan_window '/# mut:al-tmp-fresh$/s/ and abs(time.time() - st.st_mtime) < TMPFRESH//'
 mut_py al-dir-writable   non_empty_read_only_directories_cannot_hold_the_scan_window,a_read_only_non_empty_directory_with_an_alert_name_is_moved_out
+run_mut al-chmod-nofollow making_a_directory_movable_never_follows_a_link '/# mut:al-chmod-nofollow$/s/ | os.O_NOFOLLOW//'
+mut_py al-failed-close   non_empty_read_only_directories_cannot_hold_the_scan_window
 # root as the "puller's user" is refused twice (the id check, and a root without capabilities cannot read a 0700 directory)
 OFF_ROOT_CHECK=(-e '/# mut:al-user-not-root$/s/.*/:/')
 OFF_CAPS=(-e '/# mut:al-drop-user$/s/ --inh-caps=-all --bounding-set=-all//')

@@ -37,7 +37,9 @@
 # more, an alert could stay behind the other entries for ever, so the entries looked at that do not have an alert's name
 # are removed (as the user, by name, inside the outbox): a file or link is deleted, never followed; an empty directory
 # is removed; a directory with content is moved to outbox-failed/, never walked. The puller's temporary files
-# (.tmp.<pid>) changed less than 10 minutes ago are kept. So a later run reaches further, until the alert is found.
+# (.tmp.<pid>) changed less than 10 minutes ago are kept. So a later run usually reaches further. That is no guarantee
+# against the puller's user: if outbox-failed/ cannot be used, directories with content stay, and temporary files kept
+# fresh stay; 20000 of either can still hide an alert (that user owns the outbox and can delete an alert anyway).
 set -uo pipefail
 export LC_ALL=C
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -236,19 +238,35 @@ def do_delete():
     os.unlink(name, dir_fd=fd)
 
 
+def make_movable(fd, name):
+    # Moving a directory to another parent needs write permission on it. The mode is changed through a handle that does
+    # not follow links, so what is changed is the entry that was checked: this helper runs outside the puller's sandbox
+    # (ExecStartPost=+), and a link swapped in must not steer it to something the sandboxed puller could not change.
+    h = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=fd)   # mut:al-chmod-nofollow
+    try:
+        st = os.fstat(h)
+        if stat.S_ISDIR(st.st_mode) and st.st_mode & 0o700 != 0o700:
+            os.chmod('/proc/self/fd/%d' % h, stat.S_IMODE(st.st_mode) | 0o700)   # mut:al-dir-writable
+    finally:
+        os.close(h)
+
+
 def to_failed(fd, name, dest=None):
-    st = os.stat(name, dir_fd=fd, follow_symlinks=False)
-    if stat.S_ISDIR(st.st_mode) and st.st_mode & 0o700 != 0o700:
-        # moving a directory to another parent needs write permission on it (this runs as the puller's user: a swapped
-        # link could only change the mode of something that user could change anyway)
-        os.chmod(name, stat.S_IMODE(st.st_mode) | 0o700, dir_fd=fd)   # mut:al-dir-writable
+    # every handle is closed again: an overfull outbox moves thousands of directories out in one run
+    make_movable(fd, name)
     pfd = os.open(os.path.dirname(OUTBOX.rstrip('/')) or '/', os.O_RDONLY | os.O_DIRECTORY)
     try:
-        os.mkdir('outbox-failed', 0o700, dir_fd=pfd)
-    except FileExistsError:
-        pass
-    ffd = os.open('outbox-failed', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=pfd)   # mut:al-failed-nofollow
-    os.rename(name, dest or name, src_dir_fd=fd, dst_dir_fd=ffd)
+        try:
+            os.mkdir('outbox-failed', 0o700, dir_fd=pfd)
+        except FileExistsError:
+            pass
+        ffd = os.open('outbox-failed', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=pfd)   # mut:al-failed-nofollow
+        try:
+            os.rename(name, dest or name, src_dir_fd=fd, dst_dir_fd=ffd)
+        finally:
+            os.close(ffd)   # mut:al-failed-close
+    finally:
+        os.close(pfd)
 
 
 def do_park():
