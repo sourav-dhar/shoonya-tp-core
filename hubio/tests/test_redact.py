@@ -3,11 +3,11 @@
 import logging
 import traceback
 
+import httpx2
 import huggingface_hub
 import pytest
-from huggingface_hub.utils import http_backoff, hf_raise_for_status
-
-import httpx2
+from celery.exceptions import SoftTimeLimitExceeded
+from huggingface_hub.utils import hf_raise_for_status, http_backoff
 
 from conftest import FakeHub, Resolver
 from hubio import egress, redact
@@ -44,6 +44,7 @@ def test_redact_leaves_ordinary_text_alone():
         "Is this a question? see https://huggingface.co/a/b"
     )
     assert redact.redact(text).startswith("Is this a question? Yes: https://huggingface.co/datasets/a/b")
+    assert redact.redact("redis://:password@redis:6379//") == "redis://<redacted>@redis:6379//"
 
 
 def test_the_library_does_not_log_signed_addresses(default_guard, caplog):
@@ -91,3 +92,9 @@ def test_hub_errors_keeps_the_guard_errors_and_cuts_long_messages():
     assert error.value.status is None
     assert len(str(error.value)) <= 500
     assert "SIGNED-SECRET" not in str(error.value)
+
+
+def test_hub_errors_lets_the_time_limit_of_the_job_through():
+    with pytest.raises(SoftTimeLimitExceeded):
+        with egress.hub_errors():
+            raise SoftTimeLimitExceeded()

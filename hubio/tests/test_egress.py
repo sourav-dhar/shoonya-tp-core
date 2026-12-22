@@ -282,6 +282,7 @@ def test_query_strings_and_headers_are_never_logged(caplog):
     client(FakeHub([ok()])).get("https://huggingface.co/x?dataset=QUERY-SECRET")
     for secret in ("QUERY-SECRET", "SIGNED-SECRET", TOKEN, "authorization"):
         assert secret not in caplog.text
+    assert "HTTP Request" not in caplog.text  # the HTTP library's own lines are off, not only redacted
 
 
 def test_errors_do_not_carry_query_strings_or_the_token():

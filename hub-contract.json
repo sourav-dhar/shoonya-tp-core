@@ -171,7 +171,8 @@
     },
     "revision": {
       "type": "string",
-      "pattern": "^(?![\\s\\S]*\\.\\.)[A-Za-z0-9._/-]{1,100}(?![\\s\\S])"
+      "maxLength": 100,
+      "pattern": "^(?![\\s\\S]*\\.\\.)[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9_][A-Za-z0-9._-]*)*(?![\\s\\S])"
     },
     "sha": {
       "type": "string",
@@ -237,10 +238,10 @@
           "$ref": "#/$defs/sha"
         },
         "config": {
-          "$ref": "#/$defs/name"
+          "$ref": "#/$defs/config"
         },
         "split": {
-          "$ref": "#/$defs/name"
+          "$ref": "#/$defs/split"
         }
       }
     },
@@ -271,10 +272,10 @@
           "$ref": "#/$defs/sha"
         },
         "config": {
-          "$ref": "#/$defs/name"
+          "$ref": "#/$defs/config"
         },
         "split": {
-          "$ref": "#/$defs/name"
+          "$ref": "#/$defs/split"
         },
         "mapping": {
           "$ref": "#/$defs/mapping"
@@ -532,6 +533,15 @@
           "$ref": "#/$defs/count"
         }
       }
+    },
+    "config": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9._+=-]{0,199}(?![\\s\\S])"
+    },
+    "split": {
+      "type": "string",
+      "maxLength": 100,
+      "pattern": "^[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)*(?![\\s\\S])"
     }
   }
 }

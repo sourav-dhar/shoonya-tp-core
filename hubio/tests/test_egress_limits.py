@@ -197,6 +197,17 @@ def test_a_trickling_library_response_hits_the_deadline():
     assert len(produced) <= egress.REQUEST_DEADLINE_SECONDS / 50 + 1
 
 
+def test_an_answer_that_comes_after_the_deadline_is_refused():
+    clock = Clock()
+
+    def late(request):
+        clock.now += egress.REQUEST_DEADLINE_SECONDS + 1
+        return httpx2.Response(200, content=stream(1, 0))
+
+    with pytest.raises(egress.DeadlineExceeded):
+        client(FakeHub(late), clock=clock).get("https://huggingface.co/x")
+
+
 def test_each_library_request_has_its_own_deadline():
     clock = Clock()
     hub = FakeHub([ok()])
@@ -228,14 +239,14 @@ def test_hubhttp_does_not_sleep_past_the_deadline():
 
 def test_the_timeouts_never_reach_past_the_deadline():
     clock = Clock()
-    hub = FakeHub([httpx2.Response(302, headers={"location": "/a"}), ok()])
+    answers = [httpx2.Response(302, headers={"location": "/a"}), ok()]
 
-    def tick(request):
-        clock.now += egress.REQUEST_DEADLINE_SECONDS - 5 if not hub.requests[1:] else 0
-        return hub_answers.pop(0)
+    def slow_first(request):
+        if len(answers) == 2:
+            clock.now += egress.REQUEST_DEADLINE_SECONDS - 5
+        return answers.pop(0)
 
-    hub_answers = [httpx2.Response(302, headers={"location": "/a"}), ok()]
-    hub = FakeHub(tick)
+    hub = FakeHub(slow_first)
     hub_http(hub, clock=clock).get(egress.HUB, ["x"], max_bytes=100)
     assert hub.requests[1].extensions["timeout"] == {"connect": 5, "read": 5, "write": 5, "pool": 5}
 

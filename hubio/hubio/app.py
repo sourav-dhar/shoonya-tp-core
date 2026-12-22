@@ -7,7 +7,9 @@ from celery import Celery
 
 from hubio import contract
 
-# above the longest job (2 hours, the soft limit of an import)
+# A job is told to stop after 2 hours and killed 10 minutes later, both well before Redis would hand it out again.
+SOFT_TIME_LIMIT = 2 * 3600
+HARD_TIME_LIMIT = SOFT_TIME_LIMIT + 600
 VISIBILITY_TIMEOUT = 3 * 3600
 
 
@@ -29,6 +31,8 @@ app.conf.update(
     },
     task_default_queue=contract.QUEUES["to_hubio"],
     task_acks_late=True,
+    task_soft_time_limit=SOFT_TIME_LIMIT,
+    task_time_limit=HARD_TIME_LIMIT,
     worker_prefetch_multiplier=1,
     worker_concurrency=1,
     task_ignore_result=True,
