@@ -60,6 +60,7 @@ from tasks.models import Annotation as Annotation_model
 from tasks.models import *
 from tasks.models import Task
 from tasks.serializers import TaskSerializer
+from tasks.views import tasks_with_annotations_in
 from .models import *
 from .label_config_source import (
     CUSTOM_PROJECT_TYPE,
@@ -1319,6 +1320,19 @@ def custom_sampling_problem(data, dataset_ids):
     return None
 
 
+def annotations_of_task_ids(task_ids):
+    """The annotations of the tasks ``task_ids``, for the review and super check pulls.
+
+    ``task_id__in=task_ids`` searches the list id by id for every row of a seq scan, which Postgres picks when it
+    knows nothing about ``tasks_annotation``: rows x ids, seconds with 10,000 eligible tasks. As a subquery of
+    ``unnest`` the ids are hashed once. ``OR FALSE`` keeps Postgres from turning that subquery into a join, whose
+    plan would depend on the statistics again. The price: the index on ``task_id`` is not used, the table is read."""
+    return Annotation_model.objects.extra(
+        where=["(tasks_annotation.task_id IN (SELECT unnest(%s::int[])) OR FALSE)"],
+        params=[list(task_ids)],
+    )
+
+
 class ProjectViewSet(SchemaRoutesMixin, ScopedViewSetMixin, viewsets.ModelViewSet):
     """
     Project ViewSet
@@ -2168,18 +2182,15 @@ class ProjectViewSet(SchemaRoutesMixin, ScopedViewSetMixin, viewsets.ModelViewSe
                         annotation_type=SUPER_CHECKER_ANNOTATION,
                     )
 
-            tasks = Task.objects.filter(annotations__in=annotations)
-            tasks = tasks.distinct()
+            # no DISTINCT inside IN inside IN here (see ``tasks_with_annotations_in``)
+            tasks = tasks_with_annotations_in(annotations)
             if len(tasks):
                 tasks = tasks.filter(
                     **process_search_query(
                         request.GET, "data", list(tasks.first().data.keys())
                     )
                 )
-            ann_filter1 = annotations.filter(task__in=tasks)
-            task_ids = [an.task_id for an in ann_filter1]
-
-            queryset = Task.objects.filter(id__in=task_ids).order_by("id")
+            queryset = tasks.order_by("id")
 
             if current_task_id != None:
                 queryset = queryset.filter(id__gt=current_task_id)
@@ -3075,11 +3086,13 @@ class ProjectViewSet(SchemaRoutesMixin, ScopedViewSetMixin, viewsets.ModelViewSe
         if "num_tasks" in dict(request.data):
             task_pull_count = parse_num_tasks(request.data["num_tasks"])
         # Sort by most recently updated annotation; temporary change
+        # The ids are given as values, not as the ``tasks`` subquery: a DISTINCT inside IN was run again for every row
+        # when the statistics of Postgres did not match the tables. Equal times are ordered by task id.
         task_ids = (
-            Annotation_model.objects.filter(task__in=tasks)
+            annotations_of_task_ids([task.pk for task in tasks])
             .filter(annotation_type=ANNOTATOR_ANNOTATION)
             .distinct()
-            .order_by("-updated_at")
+            .order_by("-updated_at", "task_id")
             .values_list("task", flat=True)
         )
         # tasks = tasks.order_by("id")
@@ -3317,11 +3330,12 @@ class ProjectViewSet(SchemaRoutesMixin, ScopedViewSetMixin, viewsets.ModelViewSe
             task_pull_count, max_super_check_tasks_count - sup_exp_tasks_count
         )
         # Sort by most recently updated annotation; temporary change
+        # ids as values and equal times ordered by task id, as in the review pull
         task_ids = (
-            Annotation_model.objects.filter(task__in=tasks)
+            annotations_of_task_ids([task.pk for task in tasks])
             .filter(annotation_type=REVIEWER_ANNOTATION)
             .distinct()
-            .order_by("-updated_at")
+            .order_by("-updated_at", "task_id")
             .values_list("task", flat=True)
         )
         # tasks = tasks.order_by("id")
