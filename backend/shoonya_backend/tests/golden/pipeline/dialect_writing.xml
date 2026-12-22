@@ -1,0 +1,28 @@
+<View>
+  <Style>.ant-input { font-size: large; }</Style>
+  <View>
+    <Header value="Source sentence" size="4"/>
+    <Text name="f_source" value="$f_source"/>
+    <Header value="Dialect to write - $f_target_dialect" size="6"/>
+  </View>
+  <View>
+    <Header value="Can this sentence be written in the dialect?" size="4"/>
+    <Choices name="q_can_write" toName="f_source" choice="single-radio" showInline="true" required="true" requiredMessage="Please answer: Can this sentence be written in the dialect?">
+      <Choice value="I can write it" alias="written" hotkey="w"/>
+      <Choice value="Cannot be translated" alias="cannot_translate" hotkey="c"/>
+    </Choices>
+  </View>
+  <View visibleWhen="choice-selected" whenTagName="q_can_write" whenChoiceValue="written">
+    <Header value="Write the sentence in the dialect" size="4"/>
+    <Header value="Your text may be published: leave out names, phone numbers and other personal details." size="6"/>
+    <TextArea name="q_dialect_text" toName="f_source" rows="3" maxSubmissions="1" editable="true" transcription="true" required="true" requiredMessage="Please answer: Write the sentence in the dialect"/>
+  </View>
+  <View visibleWhen="choice-selected" whenTagName="q_can_write" whenChoiceValue="written">
+    <Header value="Which script did you use?" size="4"/>
+    <Choices name="q_script" toName="f_source" choice="single-radio" showInline="true" required="true" requiredMessage="Please answer: Which script did you use?">
+      <Choice value="Bengali script" alias="bengali_script"/>
+      <Choice value="Roman script (Latin letters)" alias="romanised"/>
+      <Choice value="Mixed" alias="mixed"/>
+    </Choices>
+  </View>
+</View>
