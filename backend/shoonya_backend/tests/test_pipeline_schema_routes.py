@@ -155,6 +155,10 @@ class PresetRouteTests(SchemaRoutesCase):
             if code != 200:
                 self.assertNotIn("questions", response.content.decode())
 
+    def test_a_superuser_may_whatever_their_role(self):
+        root = self.make_user("root2@a.test", User.ANNOTATOR, is_superuser=True)
+        self.assertEqual(self.client_for(root).get(PRESETS_URL).status_code, 200)
+
     def test_only_get(self):
         self.assertEqual(self.post_json(self.owner, PRESETS_URL, {}).status_code, 405)
 
@@ -775,6 +779,28 @@ class PublishRouteTests(SchemaRoutesCase):
             )
             self.assertNotIn("f_url", task.data)
             self.assertEqual(task.data["f_extra"], "never shown to annotators")
+
+    def test_a_changed_source_or_display_length_reaches_the_tasks(self):
+        second = keep_drop()
+        second["fields"][0]["source"] = "secret_note"
+        self.assertEqual(
+            self.publish(self.owner, self.project, second).status_code, 201
+        )
+        data = Task.objects.filter(project_id=self.project).first().data
+        self.assertEqual(data["f_text"], "never shown to annotators")
+        second["fields"][0]["max_display_chars"] = 5
+        self.assertEqual(
+            self.publish(self.owner, self.project, second, expected=2).status_code, 201
+        )
+        data = Task.objects.filter(project_id=self.project).first().data
+        self.assertEqual(data["f_text"], "never [truncated]")
+
+    def test_the_server_marks_are_not_taken_from_an_owner(self):
+        schema = keep_drop()
+        schema["questions"][3]["retired"] = True
+        response = self.publish(self.owner, self.project, schema)
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertEqual(self.versions(self.project), [1])
 
     def test_other_projects_tasks_are_not_rebuilt(self):
         other = self.make_project(title="second custom project")
