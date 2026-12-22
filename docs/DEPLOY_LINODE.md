@@ -272,6 +272,17 @@ curl -sI https://<app-host>/ | head -1
 Rollback: rsync the previous working tree (or check out the previous commit and rsync) and run `up -d --build`
 again. Migrations are forward-only; restore a backup if a migration must be undone.
 
+**One exception, the Hugging Face import jobs.** If the tree you go back to has no
+`backend/hub/migrations/0001_initial.py`, drop their table first, while the new code is still running:
+
+```
+deploy/linode/compose.sh exec web python manage.py migrate hub zero
+```
+
+This deletes the history of import jobs, and nothing else. The old code does not know the table, so as long as it is
+there, deleting a dataset or a user that has an import job fails. If you have rolled back already: deploy the new tree
+again, run the command, then go back.
+
 **If hub-io is switched on and the tree you go back to has no `hubio` service**, switch it off first, while the new
 compose file is still on the server, and delete the `COMPOSE_PROFILES=hub` line from `.env.prod`:
 
