@@ -323,6 +323,20 @@ class IngestTests(JobCase):
         record = self.records().get()
         self.assertEqual(record.external_id, str(2 ** 53))
 
+    def test_a_deeply_nested_line_is_not_parsed(self):
+        """Python 3.7 cannot always come back from the recursion a deeply nested line takes: a finalizer that happens to
+        run down there ends the whole process (seen in CI, pull request 44)."""
+        job = self.import_job()
+        deep = [b"[" * 100000, b'{"row_index": 0, "cells": {"text": ' + b"[" * 200 + b"]" * 200 + b"}}"]
+        with mock.patch("hub.ingest.json", wraps=json) as seen_by_ingest:
+            self.ingest(job, 0, deep)
+        seen_by_ingest.loads.assert_not_called()
+        self.assertEqual(job.progress_json["errors"], 2)
+        # brackets inside a text are not nesting, also after an escaped quote
+        self.ingest(job, 1, [row(1, 'a "quoted \\" ' + "[{" * 500)])
+        self.assertEqual(job.progress_json["errors"], 2)
+        self.assertEqual(self.records().count(), 1)
+
     def test_no_more_than_the_row_cap_is_ever_saved(self):
         job = self.import_job(options={"row_cap": 3})
         self.ingest(job, 0, [row(n, words(n)) for n in range(2)])

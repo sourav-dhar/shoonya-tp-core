@@ -30,6 +30,12 @@ MAX_EXTERNAL_ID = 255
 #: parsed JSON takes many times its size, so the values of a line are bounded before it is parsed (as hubio/viewer.py
 #: does). Commas and brackets inside texts count too: a cell of 100,000 characters has a few thousand
 MAX_LINE_VALUES = 200000
+#: a row is an object of cells; far below Python's recursion limit. Python 3.7 cannot always come back from the
+#: recursion a deeply nested line takes: a finalizer that happens to run down there ends the process
+MAX_DEPTH = 100
+#: a JSON string, also one that is not closed (else the search would start again at every quote inside it)
+_STRING = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*(?:"|\\?\Z)', re.DOTALL)
+_BRACKET = re.compile(rb"[\[\]{}]")
 #: reading a number takes time that grows with the square of its length; no real one has this many digits
 MAX_DIGITS = 100
 MASK = (1 << 64) - 1
@@ -71,9 +77,21 @@ def _whole_number(digits):
     return int(digits)
 
 
+def _too_deep(line):
+    """Whether objects and lists are nested deeper than ``MAX_DEPTH``, or close more often than they open."""
+    depth = 0
+    for match in _BRACKET.finditer(_STRING.sub(b"", line)):
+        depth += 1 if match.group() in (b"[", b"{") else -1
+        if not 0 <= depth <= MAX_DEPTH:
+            return True
+    return False
+
+
 def _parse(line):
     """The row of a line, or None when it is not one."""
     if line is None or line.count(b",") + line.count(b"[") + line.count(b"{") > MAX_LINE_VALUES:
+        return None
+    if _too_deep(line):
         return None
     try:
         row = json.loads(line.decode("utf-8"), parse_int=_whole_number)
