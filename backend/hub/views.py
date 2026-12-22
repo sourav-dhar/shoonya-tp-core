@@ -13,7 +13,8 @@ import needs a finished inspect of the same repository (and revision) for the sa
 job is pinned to, the licence and the configs and splits that exist.
 
 201 the job; 400 the body; 404 the dataset or job; 409 another import is running, or the job is already finished;
-413 body over 64 KB; 415 not JSON; 429 the daily limit (``retry_at``, ``Retry-After``) or too many requests;
+413 body over 64 KB; 415 not JSON; 429 the daily limit (``retry_at``, ``Retry-After``), too many checks and previews of
+the organisation, or too many requests;
 503 the job could not be handed to hub-io, or the job could not be cancelled (also when hub-io is switched off).
 """
 
@@ -186,6 +187,10 @@ class HubImportJobViewSet(ScopedViewSetMixin, viewsets.GenericViewSet):
                 return refusal
         try:
             with transaction.atomic():
+                if job.kind != HubImportJob.IMPORT:
+                    refusal = limits.over_check_limit(job.organization_id, timezone.now())
+                    if refusal is not None:
+                        return _refuse(refusal, status.HTTP_429_TOO_MANY_REQUESTS)
                 job.save()
         except IntegrityError as error:
             if "hub_one_active_import" not in str(error):

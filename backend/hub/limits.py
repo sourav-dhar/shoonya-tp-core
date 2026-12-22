@@ -5,6 +5,9 @@
   until 24 hours after it ended (none of them was saved later), and as long as it has not ended;
 * an organisation has one import at a time (checks and previews of a repository are not imports).
 
+Checks and previews of a repository are not imports and have caps of their own: an organisation has at most
+``OPEN_CHECKS`` unfinished ones and asks for at most ``DAILY_CHECKS`` in 24 hours.
+
 Who the caller is does not matter: a superuser's import counts for the organisation that owns the dataset. Everything
 is counted by the job's organisation, so deleting a dataset gives nothing back.
 """
@@ -12,6 +15,7 @@ is counted by the job's organisation, so deleting a dataset gives nothing back.
 import datetime
 
 from django.conf import settings
+from django.db import connection
 from django.db.models import Q
 
 from .models import HubImportJob
@@ -20,6 +24,10 @@ from .models import HubImportJob
 ROWS_PER_IMPORT = 20000
 DEFAULT_ROWS = 1000
 DAY = datetime.timedelta(hours=24)
+OPEN_CHECKS = 20
+DAILY_CHECKS = 200
+#: the first key of the advisory locks of this module; the second is the organisation
+CHECKS_LOCK = 0x68756231
 
 
 def max_rows():
@@ -61,3 +69,18 @@ def over_daily_limit(organization_id, rows, now):
         if used + rows <= limit:
             return left, ended_at + DAY
     return left, None
+
+
+def over_check_limit(organization_id, now):
+    """Why one more check or preview may not be asked for, or None. Call it in the transaction that saves the job:
+    requests of one organisation take turns here until that transaction ends, so simultaneous ones cannot all pass."""
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_xact_lock(%s, %s)", [CHECKS_LOCK, organization_id])
+    checks = HubImportJob.objects.filter(
+        organization_id=organization_id, kind__in=(HubImportJob.INSPECT, HubImportJob.PREVIEW)
+    )
+    if checks.filter(state__in=HubImportJob.ACTIVE_STATES).count() >= OPEN_CHECKS:
+        return "Your organisation has too many unfinished checks and previews. Wait for them to finish."
+    if checks.filter(created_at__gt=now - DAY).count() >= DAILY_CHECKS:
+        return "The daily limit of checks and previews of your organisation is reached."
+    return None
