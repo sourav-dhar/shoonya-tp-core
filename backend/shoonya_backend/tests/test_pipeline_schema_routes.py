@@ -18,9 +18,11 @@ No body is parsed when it is over 64 KiB; JSON nested over 20 levels is refused.
 
 import copy
 import json
+import threading
 from unittest import mock
 
-from django.db import connection
+from django.db import connection, connections
+from django.db.models.signals import m2m_changed
 from django.test import SimpleTestCase
 from django.test.utils import CaptureQueriesContext
 from rest_framework.test import APIClient
@@ -844,13 +846,30 @@ class PublishRouteTests(SchemaRoutesCase):
             lambda s: 'FROM "projects_project"' in s and "FOR UPDATE" in s
         )
         task_lock = position(lambda s: 'FROM "tasks_task"' in s and "FOR UPDATE" in s)
-        check = position(lambda s: 'FROM "tasks_annotation"' in s)
+        checks = [i for i, s in enumerate(sql) if 'FROM "tasks_annotation"' in s]
         insert = position(
             lambda s: s.startswith('INSERT INTO "projects_projectschemaversion"')
         )
-        self.assertLess(project_lock, check)
-        self.assertLess(task_lock, check)
-        self.assertLess(check, insert)
+        # once before the tasks are locked (to refuse cheaply) and once more under the lock
+        self.assertEqual(len(checks), 2)
+        self.assertLess(project_lock, checks[0])
+        self.assertLess(checks[0], task_lock)
+        self.assertLess(task_lock, checks[1])
+        self.assertLess(checks[1], insert)
+
+    def test_an_annotated_project_is_refused_without_locking_its_tasks(self):
+        task = Task.objects.filter(project_id=self.project).first()
+        Annotation.objects.create(task=task, result=[], completed_by=self.annotator)
+        with CaptureQueriesContext(connection) as queries:
+            response = self.publish(self.owner, self.project, keep_drop())
+        self.assertEqual(response.status_code, 409)
+        self.assertFalse(
+            [
+                q
+                for q in queries
+                if 'FROM "tasks_task"' in q["sql"] and "FOR UPDATE" in q["sql"]
+            ]
+        )
 
     def test_task_creation_takes_the_same_project_lock(self):
         from projects.tasks import create_custom_tasks
@@ -1196,3 +1215,379 @@ class RouteTableTests(SimpleTestCase):
                 }.items()
             ),
         )
+
+
+class RebuildTests(SchemaRoutesCase):
+    """What a rebuild reads (review of pull request 30: F2, F3, F4, F6)."""
+
+    def setUp(self):
+        super().setUp()
+        self.project = self.make_project()
+
+    def extra_publish(self, **extra):
+        response = self.publish(
+            self.manager, self.project, with_field(keep_drop(), **extra)
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+
+    def task_for(self, record):
+        return Task.objects.get(project_id=self.project, input_data_id=record.pk)
+
+    def assert_rebuilt(self, record, extra="never shown to annotators"):
+        data = self.task_for(record).data
+        self.assertEqual(data["f_extra"], extra)
+        self.assertIn("f_url", data)
+
+    def test_a_record_outside_the_datasets_of_the_project_is_not_read(self):
+        owner_only = DatasetInstance.objects.create(
+            instance_name="owner only",
+            organisation_id=self.org,
+            dataset_type="DocumentRecord",
+        )
+        owner_only.users.add(self.owner)
+        secret = DocumentRecord.objects.create(
+            instance_id=owner_only,
+            language="Bengali",
+            fields_json={"text": "OWNER ONLY list", "url": "u"},
+        )
+        # a task made around the routes (the admin site, an old row)
+        stray = Task.objects.create(
+            project_id=self.project,
+            input_data=secret,
+            data={"record_id": secret.pk, "f_url": "kept"},
+        )
+        self.extra_publish(source="text")
+        stray.refresh_from_db()
+        self.assertEqual(
+            stray.data,
+            {
+                "record_id": secret.pk,
+                "f_url": "kept",
+                "f_text": "",
+                "f_extra": "",
+                "f_language_score": "",
+            },
+        )
+        self.assert_rebuilt(self.records[0], extra="document number 0")
+
+    def test_a_withdrawn_record_is_not_read_again(self):
+        record = self.records[0]
+        before = self.task_for(record).data
+        DocumentRecord.objects.filter(pk=record.pk).update(
+            withdrawn_at="2026-01-01T00:00:00Z"
+        )
+        self.extra_publish()
+        self.assertEqual(self.task_for(record).data, dict(before, f_extra=""))
+        self.assert_rebuilt(self.records[1])
+
+    def test_an_unreadable_record_keeps_its_task_and_the_others_are_rebuilt(self):
+        record = self.records[1]
+        before = self.task_for(record).data
+        DocumentRecord.objects.filter(pk=record.pk).update(fields_json=["not", "flat"])
+        self.extra_publish()
+        self.assertEqual(self.task_for(record).data, dict(before, f_extra=""))
+        self.assert_rebuilt(self.records[0])
+        self.assert_rebuilt(self.records[2])
+
+    def test_a_task_without_a_record_gets_the_new_keys(self):
+        stray = Task.objects.create(project_id=self.project, data=None)
+        self.extra_publish()
+        stray.refresh_from_db()
+        self.assertEqual(
+            stray.data,
+            {"f_text": "", "f_url": "", "f_language_score": "", "f_extra": ""},
+        )
+
+    def test_more_tasks_than_one_batch_are_all_rebuilt(self):
+        with mock.patch("projects.label_config_source.REBUILD_BATCH", 1):
+            self.extra_publish()
+        for record in self.records:
+            self.assert_rebuilt(record)
+
+    def updates(self, **limits):
+        patchers = [
+            mock.patch("projects.label_config_source." + name, value)
+            for name, value in limits.items()
+        ]
+        for patcher in patchers:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        with CaptureQueriesContext(connection) as queries:
+            self.extra_publish()
+        return [q for q in queries if q["sql"].startswith('UPDATE "tasks_task"')]
+
+    def test_tasks_are_written_as_soon_as_the_texts_add_up(self):
+        self.assertEqual(len(self.updates(REBUILD_FLUSH_CHARS=1)), 3)
+        for record in self.records:
+            self.assert_rebuilt(record)
+
+    def test_small_tasks_are_written_together(self):
+        self.assertEqual(len(self.updates()), 1)
+
+    def test_the_limits_of_a_rebuild(self):
+        from projects import label_config_source
+
+        self.assertEqual(label_config_source.REBUILD_BATCH, 50)
+        self.assertEqual(label_config_source.REBUILD_FLUSH_CHARS, 2000000)
+
+
+def with_display_total(total):
+    """A keep/drop schema whose fields may show ``total`` characters in all."""
+    schema = keep_drop()
+    count = (total + 99999) // 100000
+    while len(schema["fields"]) < max(count, 3):
+        schema["fields"].append(
+            {
+                "name": "x%d" % len(schema["fields"]),
+                "title": "X",
+                "type": "text",
+                "source": "text",
+            }
+        )
+    left = total
+    for number, field in enumerate(schema["fields"]):
+        after = len(schema["fields"]) - number - 1
+        field["max_display_chars"] = min(100000, left - after)
+        left -= field["max_display_chars"]
+    assert left == 0
+    return schema
+
+
+class DisplayTotalTests(SchemaRoutesCase):
+    def test_the_fields_of_an_owner_schema_may_show_400000_characters_in_all(self):
+        response = self.post_json(
+            self.owner, PREVIEW_URL, {"schema": with_display_total(400000)}
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        response = self.post_json(
+            self.owner, PREVIEW_URL, {"schema": with_display_total(400001)}
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            [(p["path"], p["code"]) for p in response.json()["problems"]],
+            [("fields", "display_total_too_large")],
+        )
+
+    def test_publish_and_create_refuse_it_too(self):
+        project = self.make_project()
+        big = with_display_total(400001)
+        self.assertEqual(self.publish(self.owner, project, big).status_code, 400)
+        self.assertEqual(self.versions(project), [1])
+        response = self.create(self.owner, self.body(schema=big, title="too big"))
+        self.assertEqual(response.status_code, 400)
+
+    def test_a_stored_schema_is_still_read(self):
+        stored = canonical_dict(
+            parse_schema(with_display_total(1000000), server_managed=True)
+        )
+        self.assertEqual(len(parse_schema(stored, server_managed=True).fields), 10)
+
+    def test_twenty_fields_with_the_default_length_are_allowed(self):
+        schema = keep_drop()
+        while len(schema["fields"]) < 20:
+            schema["fields"].append(
+                {"name": "x%d" % len(schema["fields"]), "title": "X", "type": "text"}
+            )
+        parse_schema(schema)
+
+
+class ManualTaskTests(SchemaRoutesCase):
+    def test_a_task_cannot_be_added_by_hand_to_a_project_with_custom_questions(self):
+        project = self.make_project()
+        before = Task.objects.filter(project_id=project).count()
+        for user in (self.manager, self.owner):
+            response = self.post_json(
+                user,
+                "/task/",
+                {
+                    "project_id": project.pk,
+                    "input_data": self.records[0].pk,
+                    "data": {"f_text": "typed by hand"},
+                },
+            )
+            self.assertEqual(response.status_code, 400, response.content)
+            self.assertIn("datasets", response.json()["message"])
+        self.assertEqual(Task.objects.filter(project_id=project).count(), before)
+
+    def test_other_project_types_still_take_one(self):
+        response = self.post_json(
+            self.owner, "/task/", {"project_id": self.project_a.pk, "data": {}}
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+
+    def test_who_may_not_edit_is_still_refused_first(self):
+        project = self.make_project()
+        project.annotators.add(self.annotator)
+        response = self.post_json(
+            self.annotator, "/task/", {"project_id": project.pk, "data": {}}
+        )
+        self.assertEqual(response.status_code, 403)
+        response = self.post_json(
+            self.other_owner, "/task/", {"project_id": project.pk, "data": {}}
+        )
+        self.assertEqual(response.status_code, 404)
+
+
+class TaskRowWriteTests(SchemaRoutesCase):
+    """Assigning and unassigning write only what they change: a whole-row save puts back the task data as it was
+    read, over what a publish wrote in between (review of pull request 30: F1). The write of the publish is stood in
+    for by a change of the row from a signal that fires while the request is between its read and its write."""
+
+    MARK = {"record_id": 0, "written": "in between"}
+
+    def setUp(self):
+        super().setUp()
+        self.project = self.make_project()
+        Project.objects.filter(pk=self.project.pk).update(
+            is_published=True,
+            max_pending_tasks_per_user=10,
+            tasks_pull_count_per_batch=10,
+        )
+        self.project.annotators.add(self.annotator)
+
+    def rewrite_on(self, action):
+        def rewrite(sender, instance, action: str, **kwargs):
+            if action == wanted:
+                Task.objects.filter(pk=instance.pk).update(data=self.MARK)
+
+        wanted = action
+        m2m_changed.connect(rewrite, sender=Task.annotation_users.through, weak=False)
+        self.addCleanup(
+            m2m_changed.disconnect, rewrite, sender=Task.annotation_users.through
+        )
+
+    def assign(self):
+        response = self.post_json(
+            self.annotator, "/projects/%d/assign_new_tasks/" % self.project.pk, {}
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+
+    def data_of_the_tasks(self):
+        return [t.data for t in Task.objects.filter(project_id=self.project)]
+
+    def test_assigning_does_not_write_the_data(self):
+        self.rewrite_on("pre_add")
+        self.assign()
+        self.assertEqual(self.data_of_the_tasks(), [self.MARK] * 3)
+        self.assertEqual(
+            Annotation.objects.filter(task__project_id=self.project).count(), 3
+        )
+
+    def test_unassigning_does_not_write_the_data(self):
+        self.assign()
+        self.rewrite_on("pre_clear")
+        response = self.post_json(
+            self.annotator,
+            "/projects/%d/unassign_tasks/?annotation_status=['unlabeled']"
+            % self.project.pk,
+            {},
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(self.data_of_the_tasks(), [self.MARK] * 3)
+        for task in Task.objects.filter(project_id=self.project):
+            self.assertEqual(task.task_status, "incomplete")
+            self.assertEqual(list(task.annotation_users.all()), [])
+
+    def test_removing_an_annotator_does_not_write_the_data(self):
+        self.assign()
+        self.rewrite_on("pre_remove")
+        response = self.post_json(
+            self.owner,
+            "/projects/%d/remove/" % self.project.pk,
+            {"ids": [self.annotator.pk]},
+        )
+        self.assertIn(response.status_code, (200, 201), response.content)
+        self.assertEqual(self.data_of_the_tasks(), [self.MARK] * 3)
+        for task in Task.objects.filter(project_id=self.project):
+            self.assertEqual(task.task_status, "incomplete")
+            self.assertEqual(list(task.annotation_users.all()), [])
+
+    def project_locks(self, project):
+        with CaptureQueriesContext(connection) as queries:
+            self.post_json(
+                self.annotator, "/projects/%d/assign_new_tasks/" % project.pk, {}
+            )
+        sql = [q["sql"] for q in queries]
+        locks = [
+            i
+            for i, s in enumerate(sql)
+            if 'FROM "projects_project"' in s and "FOR UPDATE" in s
+        ]
+        reads = [i for i, s in enumerate(sql) if "annotator_count" in s]
+        return locks, reads
+
+    def test_assigning_a_custom_project_reads_the_tasks_under_its_row_lock(self):
+        locks, reads = self.project_locks(self.project)
+        self.assertEqual(len(locks), 1)
+        self.assertLess(locks[0], reads[0])
+
+    def test_other_project_types_are_not_locked(self):
+        Project.objects.filter(pk=self.project_a.pk).update(
+            max_pending_tasks_per_user=10
+        )
+        locks, reads = self.project_locks(self.project_a)
+        self.assertEqual(locks, [])
+        self.assertTrue(reads)
+
+
+class AssignDuringPublishTests(SchemaRoutesCase):
+    """Two real database connections: a publish that arrives while tasks are being assigned waits for them, and then
+    finds their annotations."""
+
+    @classmethod
+    def _databases_support_transactions(cls):
+        return False  # commit for real, as TransactionTestCase does, so the threads see the rows
+
+    def test_a_publish_waits_for_an_assignment_in_progress(self):
+        project = self.make_project()
+        Project.objects.filter(pk=project.pk).update(
+            is_published=True,
+            max_pending_tasks_per_user=10,
+            tasks_pull_count_per_batch=10,
+        )
+        project.annotators.add(self.annotator)
+        paused, published = threading.Event(), threading.Event()
+        answers = {}
+
+        def pause(sender, action, **kwargs):
+            if action == "pre_add" and not paused.is_set():
+                paused.set()  # the assignment has read its tasks and written nothing yet
+                published.wait(3)  # times out when the publish is (rightly) waiting
+
+        def in_thread(name, call):
+            def run():
+                try:
+                    answers[name] = call()
+                finally:
+                    connections.close_all()
+
+            thread = threading.Thread(target=run)
+            thread.start()
+            return thread
+
+        def assign():
+            return self.client_for(self.annotator).post(
+                "/projects/%d/assign_new_tasks/" % project.pk, {}, format="json"
+            )
+
+        def publish():
+            response = self.publish(self.manager, project, with_field(keep_drop()))
+            published.set()
+            return response
+
+        m2m_changed.connect(pause, sender=Task.annotation_users.through, weak=False)
+        try:
+            first = in_thread("assign", assign)
+            self.assertTrue(paused.wait(30))
+            second = in_thread("publish", publish)
+            first.join(60)
+            second.join(60)
+        finally:
+            m2m_changed.disconnect(pause, sender=Task.annotation_users.through)
+        self.assertEqual(answers["assign"].status_code, 200)
+        self.assertEqual(
+            answers["publish"].status_code, 409, answers["publish"].content
+        )
+        self.assertEqual(self.versions(project), [1])
+        for task in Task.objects.filter(project_id=project):
+            self.assertNotIn("f_extra", task.data)
