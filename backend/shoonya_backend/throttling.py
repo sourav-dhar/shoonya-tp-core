@@ -173,6 +173,26 @@ class InviteHourThrottle(_UserRateThrottle):
     rate = os.getenv("INVITE_THROTTLE_HOUR", "40/hour")
 
 
+class SchemaPreviewThrottle(_UserRateThrottle):
+    """The question builder generates a form from the draft on every pause in typing."""
+
+    scope = "schema_preview"
+    rate = os.getenv("SCHEMA_PREVIEW_THROTTLE", "30/min")
+
+
+class SchemaPublishThrottle(_UserRateThrottle):
+    """A new schema version rewrites the project's form (and its tasks). Reading the schema shares the URL with
+    publishing and is not counted here."""
+
+    scope = "schema_publish"
+    rate = os.getenv("SCHEMA_PUBLISH_THROTTLE", "10/min")
+
+    def get_cache_key(self, request, view):
+        if request.method != "POST":
+            return None
+        return super().get_cache_key(request, view)
+
+
 class GlobalUserThrottle(_UserRateThrottle):
     """Default for every API route (``DEFAULT_THROTTLE_CLASSES``): one logged-in account may not use up the three
     gunicorn workers on its own (review 5, I7). The limit is per account, high enough for the annotation screens

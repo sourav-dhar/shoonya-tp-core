@@ -31,6 +31,7 @@ from django.core.paginator import Paginator
 from drf_yasg.utils import swagger_auto_schema
 from shoonya_backend.pagination import CustomPagination, clamp_page, clamp_records
 from projects.decorators import is_org_owner
+from projects.label_config_source import is_custom_project_type, schema_write_lock
 from shoonya_backend.scope import (
     ScopedViewSetMixin,
     bounded_id_filter,
@@ -161,6 +162,14 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
                 {"message": "Project does not exist!"}, status=status.HTTP_404_NOT_FOUND
             )
         require_project_edit(request.user, project)
+        if is_custom_project_type(project.project_type):
+            # its tasks are built from the records of its datasets only, with only the fields of its questions
+            return Response(
+                {
+                    "message": "Tasks of a project with custom questions are made from its datasets."
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         return super().create(request, *args, **kwargs)
 
     def update(self, request, *args, **kwargs):
@@ -1162,7 +1171,9 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
                 request.data.get("task_status") != SKIPPED
             ):
                 raise PermissionDenied("You may only skip a task.")
-        task_response = super().partial_update(request)
+        # the whole row is saved, data included: read it again and save it while no publish can rebuild it
+        with schema_write_lock(task.project_id):
+            task_response = super().partial_update(request)
         task_id = task_response.data["id"]
         task = Task.objects.get(pk=task_id)
         return task_response
@@ -1794,7 +1805,8 @@ class AnnotationViewSet(
                 else:
                     task.correct_annotation = None
 
-            task.save()
+            # not the whole row: a publish that was waiting for this annotation's commit has rewritten ``data``
+            task.save(update_fields=["task_status", "correct_annotation"])
         return annotation_response
 
     def create_review_annotation(self, request):
