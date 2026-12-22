@@ -391,6 +391,8 @@ CELERY_BEAT_SCHEDULER = "django_celery_beat.schedulers:DatabaseScheduler"
 
 # The Redis between Django and hub-io (hub/worker.py), never the platform's broker: empty means hub-io is off.
 HUB_BROKER_URL = os.getenv("HUB_BROKER_URL", "")
+# the volume hub-io writes rows into; celery-hub mounts it here (docker-compose-linode.yml)
+HUB_JOBS_DIR = os.getenv("HUB_JOBS_DIR") or "/var/lib/shoonya-hub"
 
 
 # Project lock TTL for task pulling(in seconds)
