@@ -12,6 +12,7 @@ import datetime
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 import uuid
 from pathlib import Path
@@ -25,6 +26,7 @@ from django.utils import timezone
 
 from dataset.models import DatasetInstance, DocumentRecord
 from hub import contract, jobfiles, limits, worker
+from hub import tasks as answers
 from hub import import_tasks as tasks
 from hub.models import HubImportJob
 
@@ -206,8 +208,9 @@ class IngestTests(JobCase):
         second = self.import_job(options={"dedupe": {"exact": False, "near": False, "near_distance": 3}})
         self.ingest(second, 0, [row(0, words(1)), row(1, words(2))])
         self.assertEqual(self.records().count(), 2)
-        # not a duplicate of content: the same row of the same source
+        # not a duplicate of content: the same row of the same source, counted as such
         self.assertEqual(second.progress_json["duplicates_exact"], 0)
+        self.assertEqual(second.progress_json["already_imported"], 1)
         self.assertEqual(second.rows_accepted, 1)
 
     def test_exact_and_near_duplicates_skipped_and_counted(self):
@@ -302,6 +305,23 @@ class IngestTests(JobCase):
         self.assertEqual(self.texts(), ["12.5", "good"])
         self.assertEqual(job.progress_json["errors"], len(bad) + 1)
         self.assertEqual(job.state, "running")
+
+    def test_a_line_built_to_use_up_the_memory_is_not_parsed(self):
+        """A few MB of empty lists or dicts become hundreds of MB of objects; a long number takes minutes to read."""
+        job = self.import_job()
+        hostile = [
+            b'{"row_index": 0, "cells": {"text": [' + b",".join([b"[]"] * 250000) + b"]}}",
+            b'{"row_index": 1, "cells": {"text": [' + b",".join([b"{}"] * 250000) + b"]}}",
+            b'{"row_index": 2, "cells": {"text": ' + b"7" * 1000 + b"}}",
+            b'{"row_index": ' + b"7" * 1000 + b', "cells": {"text": "t"}}',
+        ]
+        with mock.patch("hub.ingest.json.loads", side_effect=json.loads) as loads:
+            self.ingest(job, 0, hostile[:2])
+        loads.assert_not_called()
+        self.ingest(job, 1, hostile[2:] + [row(4, "a, " * 30000, id=2 ** 53)])
+        self.assertEqual(job.progress_json["errors"], 4)
+        record = self.records().get()
+        self.assertEqual(record.external_id, str(2 ** 53))
 
     def test_no_more_than_the_row_cap_is_ever_saved(self):
         job = self.import_job(options={"row_cap": 3})
@@ -529,6 +549,62 @@ class EndingTests(JobCase):
         # without the message the lines of the file are all that is known of what was fetched
         self.assertEqual(job.progress_json["fetched"], 2)
 
+    def test_a_chunk_written_again_whose_message_was_lost_is_loaded(self):
+        """hub-io sent a job again may write other rows under a number that was loaded before."""
+        job = self.import_job()
+        self.ingest(job, 0, [row(0, words(1))])
+        self.ingest(job, 1, [row(1, words(2))])
+        self.write_chunk(job, 0, [row(0, words(1)), row(5, words(3))])
+        tasks.fetch_finished(job.pk, summary(2))
+        self.assert_ended(job, "done")
+        self.assertEqual(self.records().count(), 3)
+        self.assertEqual(job.progress_json["chunks_done"], 2)
+
+    def test_whole_numbers_written_with_a_point(self):
+        """The contract calls 1.0 an integer."""
+        job = self.import_job()
+        self.write_chunk(job, 0, [row(0, "one")])
+        tasks.ingest_chunk(job.pk, 0.0, {"rows": 1.0, "fetched": 1.0, "filtered_out": 0.0})
+        self.write_chunk(job, 1, [row(1, "two")])
+        tasks.fetch_finished(job.pk, {"requested": 2.0, "found": 2.0, "chunks": 2.0})
+        self.assert_ended(job, "done")
+        self.assertEqual(self.records().count(), 2)
+        progress = job.progress_json
+        self.assertEqual(progress["chunk_numbers"], [0, 1])
+        for key in ("fetched", "filtered", "requested", "found"):
+            self.assertIs(type(progress[key]), int, key)
+
+    def test_every_message_of_hubio_about_a_job_is_a_sign_of_life(self):
+        inspect = {
+            "revision_sha": SHA,
+            "private": False,
+            "gated": False,
+            "license": None,
+            "viewer": True,
+            "splits": [],
+        }
+        cases = (
+            ("inspect", lambda pk: answers.inspect_ready(pk, inspect)),
+            ("preview", lambda pk: answers.preview_ready(pk, {"columns": [], "rows": []})),
+            ("inspect", lambda pk: tasks.job_failed(pk, "boom", "boom")),
+            ("import", lambda pk: tasks.fetch_finished(pk, summary(0, found=0))),
+        )
+        for kind, send in cases:
+            with self.subTest(kind=kind):
+                job = self.import_job() if kind == "import" else self.make_job(kind=kind)
+                send(job.pk)
+                job.refresh_from_db()
+                self.assertNotIn(job.state, HubImportJob.ACTIVE_STATES)
+                self.assertIsNotNone(job.heartbeat_at)
+                HubImportJob.objects.all().delete()
+
+    def test_an_answer_for_a_dataset_that_moved_keeps_nothing(self):
+        job = self.make_job(kind="preview", state="running")
+        DatasetInstance.objects.filter(pk=self.ds.pk).update(organisation_id=self.other_org)
+        answers.preview_ready(job.pk, {"columns": [], "rows": []})
+        self.assert_ended(job, "cancelled")
+        self.assertIsNone(job.preview_json)
+
     def test_a_chunk_that_is_nowhere_fails_the_job(self):
         job = self.import_job()
         self.ingest(job, 0, [row(0, words(1))])
@@ -679,17 +755,71 @@ class ReaperTests(JobCase):
 
     def test_a_job_waiting_its_turn_is_not_stale(self):
         """hub-io does one job at a time: while it shows life on another, a queued job waits."""
-        busy = self.import_job(state="running", heartbeat_at=timezone.now())
+        busy = self.import_job(state="running")
         waiting = self.make_job(kind="inspect", ds=self.ds_b)
+        HubImportJob.objects.filter(pk=busy.pk).update(
+            created_at=timezone.now() - datetime.timedelta(hours=2), heartbeat_at=timezone.now()
+        )
         self.age(waiting, 60)
         self.reap()
         waiting.refresh_from_db()
         self.assertEqual((waiting.state, waiting.progress_json), ("queued", {}))
         # the other one has just been answered: hub-io is alive, and may not have started the next yet
-        HubImportJob.objects.filter(pk=busy.pk).update(state="done", finished_at=timezone.now(), heartbeat_at=None)
+        HubImportJob.objects.filter(pk=busy.pk).update(state="done", finished_at=timezone.now())
         self.reap()
         waiting.refresh_from_db()
         self.assertEqual(waiting.progress_json, {})
+
+    def test_a_lost_job_is_found_although_hubio_is_busy_with_a_later_one(self):
+        """hub-io takes one job at a time, in the order they were sent: once it is heard about a job sent after
+        this one, this one is no longer waiting."""
+        for answered in (False, True):
+            with self.subTest(answered=answered):
+                self.send.reset_mock()
+                lost = self.import_job()
+                self.age(lost, 600)
+                later = self.make_job(kind="inspect", ds=self.ds_b)
+                HubImportJob.objects.filter(pk=later.pk).update(
+                    created_at=timezone.now() - datetime.timedelta(minutes=5)
+                )
+                if answered:
+                    tasks.job_failed(later.pk, "not_found", "No such dataset.")
+                else:
+                    tasks.heartbeat(later.pk)
+                self.reap()
+                lost.refresh_from_db()
+                self.assertEqual(lost.progress_json.get("requeued"), 1)
+                self.assertEqual(self.sent_jobs(), [lost.pk])
+                # sent again, it is behind that one in the queue and waits its turn
+                self.age(lost, 30)
+                HubImportJob.objects.filter(pk=later.pk).update(heartbeat_at=timezone.now())
+                HubImportJob.objects.filter(pk=later.pk).update(
+                    created_at=timezone.now() - datetime.timedelta(minutes=40)
+                )
+                self.reap()
+                lost.refresh_from_db()
+                self.assertEqual(lost.state, "queued")
+                # lost again: something sent after it is heard from
+                newest = self.make_job(kind="inspect", ds=self.ds_b)
+                HubImportJob.objects.filter(pk=newest.pk).update(
+                    created_at=timezone.now() - datetime.timedelta(minutes=5)
+                )
+                tasks.heartbeat(newest.pk)
+                self.reap()
+                self.assert_ended(lost, "failed")
+                HubImportJob.objects.all().delete()
+
+    def test_a_job_sent_at_almost_the_same_moment_may_have_gone_first(self):
+        waiting = self.make_job(kind="inspect", ds=self.ds_b)
+        other = self.import_job(state="running")
+        then = timezone.now() - datetime.timedelta(minutes=30)
+        HubImportJob.objects.filter(pk=waiting.pk).update(created_at=then)
+        HubImportJob.objects.filter(pk=other.pk).update(
+            created_at=then + datetime.timedelta(seconds=5), heartbeat_at=timezone.now()
+        )
+        self.reap()
+        waiting.refresh_from_db()
+        self.assertEqual((waiting.state, waiting.progress_json), ("queued", {}))
 
     def test_a_job_that_ended_by_the_reaper_is_not_a_sign_of_life(self):
         self.make_job(kind="inspect", state="failed", ds=self.ds_b)
@@ -806,6 +936,38 @@ class CleanupTests(JobCase):
         os.utime(odd, (then, then))
         tasks.cleanup_job_dirs()
         self.assertFalse(os.path.lexists(odd))
+
+    def test_a_tree_too_deep_to_walk_by_name_is_over_budget_and_still_removed(self):
+        """Deeper than Python can recurse and than a path can be long."""
+        top = self.jobs_root / uuid.uuid4().hex
+        top.mkdir()
+        self.addCleanup(subprocess.call, ["rm", "-rf", str(top)])
+        folder = os.open(str(top), os.O_RDONLY)
+        for _ in range(1500):
+            os.mkdir("dddd", dir_fd=folder)
+            below = os.open("dddd", os.O_RDONLY, dir_fd=folder)
+            os.close(folder)
+            folder = below
+        os.close(os.open("junk", os.O_WRONLY | os.O_CREAT, dir_fd=folder))
+        os.symlink("/usr/src/backend/manage.py", "link", dir_fd=folder)
+        os.close(folder)
+        self.assertTrue(jobfiles.over_budget())
+        jobfiles.remove(top.name)
+        self.assertFalse(os.path.lexists(str(top)))
+        self.assertTrue(os.path.exists("/usr/src/backend/manage.py"))
+
+    def test_links_and_folders_inside_a_folder_are_removed_without_being_followed(self):
+        outside = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, str(outside), True)
+        (outside / "keep").write_text("keep")
+        top = self.jobs_root / uuid.uuid4().hex
+        for each in ("a/b/c", "a/d", "e"):
+            (top / each).mkdir(parents=True)
+            (top / each / "file").write_text("x")
+            os.symlink(str(outside), str(top / each / "link"))
+        jobfiles.remove(top.name)
+        self.assertFalse(os.path.lexists(str(top)))
+        self.assertEqual((outside / "keep").read_text(), "keep")
 
     def test_without_the_volume(self):
         with override_settings(HUB_JOBS_DIR=str(self.jobs_root / "absent")):
