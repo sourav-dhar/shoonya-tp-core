@@ -219,9 +219,7 @@ class ResultCheckCase(CustomProjectCase):
     def assert_refused(self, send, message=None, label=""):
         before = self.state()
         response = send()
-        self.assertEqual(
-            response.status_code, 400, (label, response.content[:300])
-        )
+        self.assertEqual(response.status_code, 400, (label, response.content[:300]))
         self.assertEqual(list(response.json()), ["message"], label)
         if message is not None:
             self.assertEqual(response.json()["message"], message, label)
@@ -229,9 +227,7 @@ class ResultCheckCase(CustomProjectCase):
         return response.json()["message"]
 
     def assert_saved(self, response, label=""):
-        self.assertIn(
-            response.status_code, (200, 201), (label, response.content[:300])
-        )
+        self.assertIn(response.status_code, (200, 201), (label, response.content[:300]))
         return Annotation.objects.get(pk=response.json()["id"])
 
 
@@ -370,9 +366,7 @@ class RuleTests(ResultCheckCase):
             ("number", [item("count", "number", {"number": 101})]),
             ("span", [mark("word", 5, 500)]),
         ):
-            self.assert_refused(
-                lambda: self.patch(row, result, "draft"), label=label
-            )
+            self.assert_refused(lambda: self.patch(row, result, "draft"), label=label)
         self.assert_refused(
             lambda: self.client_for(self.annotator).patch(
                 "/annotation/%d/" % row.pk,
@@ -503,29 +497,33 @@ class RuleTests(ResultCheckCase):
             )
         task = self.assigned(self.tasks[1])
         parsers = [JSONParser, FormParser, MultiPartParser]
+        as_json = "Send the answers as JSON."
+        first = {
+            "task": task.pk,
+            "completed_by": self.annotator.pk,
+            "annotation_status": "draft",
+            "result": "[]",
+        }
+        # the second update hands in the stored result: there is nothing to clean in a body that cannot be changed
+        updates = (
+            {"task_id": row.task_id, "result": "[]", "auto_save": "1"},
+            {"task_id": row.task_id, "annotation_status": "labeled", "lead_time": 1},
+        )
         with mock.patch.object(AnnotationViewSet, "parser_classes", parsers):
             client = self.client_for(self.annotator)
             self.assert_refused(
-                lambda: client.post(
-                    "/annotation/",
-                    {
-                        "task": task.pk,
-                        "completed_by": self.annotator.pk,
-                        "annotation_status": "draft",
-                        "result": "[]",
-                    },
-                    format="multipart",
-                ),
-                label="multipart POST",
+                lambda: client.post("/annotation/", first, format="multipart"),
+                as_json,
+                "multipart POST",
             )
-            self.assert_refused(
-                lambda: client.patch(
-                    "/annotation/%d/" % row.pk,
-                    {"task_id": row.task_id, "result": "[]", "auto_save": "1"},
-                    format="multipart",
-                ),
-                label="multipart PATCH",
-            )
+            for body in updates:
+                self.assert_refused(
+                    lambda: client.patch(
+                        "/annotation/%d/" % row.pk, body, format="multipart"
+                    ),
+                    as_json,
+                    "multipart PATCH",
+                )
 
     def test_a_custom_project_without_questions_stores_nothing(self):
         row = self.annotator_row()
@@ -565,6 +563,60 @@ class OlderScreenRowTests(ResultCheckCase):
         )
         self.assert_saved(self.patch(row, KEEP, "labeled"))
         self.assertEqual(Annotation.objects.get(pk=row.pk).result, KEEP)
+
+
+class PulledTaskTests(ResultCheckCase):
+    """The rows as the pull routes make them: empty, then saved and handed in stage by stage."""
+
+    def pull(self, user, route):
+        response = self.client_for(user).post(
+            "/projects/%d/%s/" % (self.project.pk, route),
+            {"num_tasks": 1},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, (route, response.content[:300]))
+
+    def row(self, kind):
+        row = Annotation.objects.get(
+            task__project_id=self.project, annotation_type=kind
+        )
+        return row
+
+    def test_a_task_goes_through_all_three_stages(self):
+        answers = KEEP + [mark("word")]
+        for user, route, kind, status, done in (
+            (
+                self.annotator,
+                "assign_new_tasks",
+                ANNOTATOR_ANNOTATION,
+                "labeled",
+                "annotated",
+            ),
+            (
+                self.reviewer,
+                "assign_new_review_tasks",
+                REVIEWER_ANNOTATION,
+                "accepted",
+                "reviewed",
+            ),
+            (
+                self.checker,
+                "assign_new_supercheck_tasks",
+                SUPER_CHECKER_ANNOTATION,
+                "validated",
+                "super_checked",
+            ),
+        ):
+            self.pull(user, route)
+            row = self.row(kind)
+            self.assertEqual(row.result, [])
+            self.assert_refused(
+                lambda: self.patch(row, UNKNOWN, status), UNKNOWN_MESSAGE, route
+            )
+            self.assert_saved(self.patch(row, answers, None), route)
+            saved = self.assert_saved(self.patch(row, answers, status), route)
+            self.assertEqual(saved.result, answers, route)
+            self.assertEqual(Task.objects.get(pk=row.task_id).task_status, done)
 
 
 class FindAndReplaceTests(ResultCheckCase):
@@ -654,7 +706,10 @@ class AdminTests(ResultCheckCase):
 
     def test_the_admin_checks_the_result_of_a_custom_project(self):
         row = self.annotator_row(status="draft", result=KEEP)
-        for result, status in ((UNKNOWN, "draft"), ([choice("quality", "1")], "labeled")):
+        for result, status in (
+            (UNKNOWN, "draft"),
+            ([choice("quality", "1")], "labeled"),
+        ):
             before = self.state()
             response = self.submit(row, result, status)
             self.assertEqual(response.status_code, 200, "the form is shown again")

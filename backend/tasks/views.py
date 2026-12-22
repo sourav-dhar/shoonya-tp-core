@@ -58,6 +58,7 @@ from tasks.serializers import (
     TaskAnnotationSerializer,
 )
 from tasks.utils import query_flower
+from tasks.result_checks import refuse_or_clean_result
 from notifications.views import createNotification
 from notifications.utils import get_userids_from_project_id
 
@@ -1518,6 +1519,14 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
     def find_and_replace_words_in_annotation(self, request, pk=None):
         try:
             project = visible_projects(request.user).get(pk=pk)
+            # it rewrites the first text of each result, unchecked: not for forms made from a schema
+            if is_custom_project_type(project.project_type):
+                return Response(
+                    {
+                        "message": "Find and replace is not available for projects with custom questions."
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
             task_status = request.data.get("task_status")
             project_tasks = Task.objects.filter(project_id=project).filter(
                 task_status=task_status
@@ -1789,6 +1798,9 @@ class AnnotationViewSet(
             ret_dict = {"message": "Cannot add more than one annotation per user!"}
             ret_status = status.HTTP_403_FORBIDDEN
             return Response(ret_dict, status=ret_status)
+        refusal = refuse_or_clean_result(request, task)
+        if refusal is not None:
+            return refusal
         annotation_response = super().create(request)
         annotation_id = annotation_response.data["id"]
         annotation = Annotation.objects.get(pk=annotation_id)
@@ -1866,6 +1878,9 @@ class AnnotationViewSet(
             ret_status = status.HTTP_404_NOT_FOUND
             return Response(ret_dict, status=ret_status)
 
+        refusal = refuse_or_clean_result(request, task)
+        if refusal is not None:
+            return refusal
         annotation_response = super().create(request)
         annotation_id = annotation_response.data["id"]
         annotation = Annotation.objects.get(pk=annotation_id)
@@ -1977,6 +1992,10 @@ class AnnotationViewSet(
         refusal = refuse_rewriting_finished_work(
             request, task.project_id, annotation_obj, task
         )
+        if refusal is not None:
+            return refusal
+        # before anything is written: every branch below stores the result this leaves in the request
+        refusal = refuse_or_clean_result(request, annotation_obj.task, annotation_obj)
         if refusal is not None:
             return refusal
         if is_revised:

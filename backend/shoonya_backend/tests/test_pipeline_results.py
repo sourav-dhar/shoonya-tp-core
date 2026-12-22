@@ -818,7 +818,8 @@ class SpanTests(Base):
     def test_the_text_must_match(self):
         self.span_refused(TEXT, 0, 5, "Dhaka")
         self.span_refused(TEXT, 0, 5, "Kar")
-        for text in (None, ["K"], 5):
+        # one string in a list is what the older screens stored: see the test of that shape
+        for text in (None, ["K", "a"], 5):
             self.span_refused(TEXT, 0, 5, text, code="bad_value")
 
     def test_a_span_beyond_the_displayed_cut(self):
