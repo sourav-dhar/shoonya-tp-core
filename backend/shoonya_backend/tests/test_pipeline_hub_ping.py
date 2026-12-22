@@ -44,7 +44,7 @@ class HubPingTests(SimpleTestCase):
     def test_a_ping_nobody_took_expires(self):
         with mock.patch(SEND) as send, self.assertRaises(CommandError):
             self.ping("--timeout", "0.3")
-        self.assertEqual(send.call_args.kwargs["expires"], 0.3)
+        self.assertEqual(send.call_args[1]["expires"], 0.3)
 
     def test_a_broker_that_is_down_is_an_error_not_a_traceback(self):
         with self.settings(CELERY_BROKER_URL="redis://127.0.0.1:1"), mock.patch(SEND):
