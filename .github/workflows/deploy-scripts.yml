@@ -1,7 +1,9 @@
 name: deploy-scripts
 
-# The server-side scripts under deploy/linode/: shellcheck, the frontend puller's and its alert helper's tests in Ubuntu
-# 24.04 (the server's OS), the mutation proof of both, and the allowed-signers file check. No secret is used.
+# The server-side scripts under deploy/linode/: shellcheck, the frontend puller's, its alert helper's and its install
+# script's tests in Ubuntu 24.04 (the server's OS), the mutation proof of the three, the systemd units (statically, and
+# end to end under a systemd booted in a privileged throwaway container without network), the real Caddyfile and caddy
+# service serving a swapped release, and the allowed-signers file check. No secret is used.
 # No `paths:` filter on purpose: this is meant to become a required status check (3.0-9), and a required check that
 # does not run on a pull request is never reported and blocks it forever. The job takes a few minutes.
 on:
@@ -20,7 +22,7 @@ jobs:
   deploy-scripts:
     name: deploy-scripts
     runs-on: ubuntu-26.04
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -38,8 +40,23 @@ jobs:
       - name: Frontend puller alert helper tests (Ubuntu 24.04 container)
         run: deploy/linode/tests/run-in-ubuntu.sh deploy/linode/tests/frontend-puller-alert.test.sh
 
-      - name: Mutation proof of the puller and the alert helper (every check switched off must fail a test)
+      - name: Frontend puller install script tests (Ubuntu 24.04 container)
+        run: deploy/linode/tests/run-in-ubuntu.sh deploy/linode/tests/install.test.sh
+
+      - name: Mutation proof of the puller, the alert helper and the install script (every check switched off must fail a test)
         run: deploy/linode/tests/run-in-ubuntu.sh deploy/linode/tests/mutation-proof.sh
+
+      - name: Frontend puller units (Ubuntu 24.04 container)
+        run: deploy/linode/tests/run-in-ubuntu.sh deploy/linode/tests/units.test.sh
+
+      - name: Install and units end to end under a booted systemd
+        run: deploy/linode/tests/run-in-systemd.sh deploy/linode/tests/units-boot.test.sh
+
+      - name: compose.sh refuses up and create while the frontend releases are not there
+        run: deploy/linode/tests/compose-guard.test.sh
+
+      - name: Caddy serves the current frontend release (real Caddyfile and compose service)
+        run: deploy/linode/tests/caddy-swap.test.sh
 
       - name: Allowed-signers checker tests
         run: bash deploy/linode/tests/check-allowed-signers.test.sh

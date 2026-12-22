@@ -1,0 +1,13 @@
+# Enabled once, after the web server serves /opt/shoonya/frontend-releases/current (see docs/DEPLOY_LINODE.md).
+# Every five minutes: 12 requests an hour against GitHub's 60 an hour for unauthenticated callers.
+[Unit]
+Description=Check for a new signed Shoonya frontend release every five minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+RandomizedDelaySec=30
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

@@ -4,7 +4,8 @@
 # Layout on the server (everything under /opt/shoonya):
 #   /opt/shoonya/.env.prod      secrets and the two hostnames (mode 600, never in git; template: .env.prod.example)
 #   /opt/shoonya/smtp.env       SMTP settings (mode 600; template: smtp.env.example), optional
-#   /opt/shoonya/frontend/      built frontend (CRA `build/` output), served by Caddy
+#   /opt/shoonya/frontend-releases/  pulled frontend releases; Caddy serves the one `current` points at
+#   /opt/shoonya/frontend-state/     the frontend puller's state (history, markers, alert outbox)
 #   /opt/shoonya/backend/       this repository's working tree
 #
 # Always run through deploy/linode/compose.sh, which passes --env-file for ${VAR} interpolation:
@@ -211,9 +212,18 @@ services:
     environment:
       APP_HOST: "${APP_HOST:?set APP_HOST in .env.prod}"
       API_HOST: "${API_HOST:?set API_HOST in .env.prod}"
+      FRONTEND_ROOT: /srv/frontend-releases/current
     volumes:
       - ./deploy/linode/Caddyfile:/etc/caddy/Caddyfile:ro
-      - ${FRONTEND_DIR:-../frontend}:/srv/frontend:ro
+      # The releases the frontend puller installs (docs/DEPLOY_LINODE.md "Frontend releases"). create_host_path is
+      # off on purpose: before the install has made the directory, compose refuses to (re)create Caddy and the running
+      # container stays, instead of Docker creating an empty directory and Caddy answering 404 for the whole site.
+      - type: bind
+        source: ${FRONTEND_RELEASES_DIR:-../frontend-releases}
+        target: /srv/frontend-releases
+        read_only: true
+        bind:
+          create_host_path: false
       - djangostatic:/srv/django-static:ro
       - caddy_data:/data
       - caddy_config:/config

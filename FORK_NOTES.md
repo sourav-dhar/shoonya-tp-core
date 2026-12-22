@@ -66,6 +66,7 @@ Shoonya's `TranslationPair` / `SentenceText` fields, writes an import CSV, and c
 - `deploy/linode/frontend-puller.sh` pulls signed frontend releases (verify, atomic switch, post-swap check, rollback, retention);
   `deploy/linode/frontend-puller-alert.sh` is the root helper that mails the puller's alert files. Runbook:
   `docs/DEPLOY_LINODE.md`, "Frontend releases (pulled)" (3.0-8b1); tests: `deploy/linode/tests/` (Ubuntu 24.04 in Docker, CI job `deploy-scripts`).
+  `deploy/linode/frontend-puller-install.sh` installs it with its three systemd units; Caddy serves `frontend-releases/current`.
 - `scripts/hf_to_shoonya.py` also converts `QuestionAnswer` (`--question-col/--answer-col/--context-col`, `--strip-prefix`)
   and `Summarization` (`--text-col/--summary-col`) data. Deduplicates on upload.
 - `scripts/create_language_projects.py` creates one project per language from a mixed-language dataset using the

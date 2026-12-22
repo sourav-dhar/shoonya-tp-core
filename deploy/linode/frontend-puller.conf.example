@@ -1,0 +1,6 @@
+# /etc/shoonya/frontend-puller.conf (root, mode 644), read by both frontend-puller units with EnvironmentFile=.
+# frontend-puller-install.sh writes it from APP_HOST / API_HOST of /opt/shoonya/.env.prod; it holds no secret.
+# Re-running the install script rewrites it, so any line added by hand (for example FRONTEND_KEEP=10) must be added again.
+# FRONTEND_ALLOW_PREPULLER_ROLLBACK is deliberately absent (off): the install records a digest for the pre-puller build.
+FRONTEND_APP_HOST=app.example.invalid
+FRONTEND_API_HOST=api.example.invalid
