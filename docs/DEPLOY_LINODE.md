@@ -17,7 +17,7 @@ Internet --80/443--> Caddy (TLS, compression, security headers)
                      celery-low       worker, queue "functions" (low priority)
                      celery-beat      scheduler (DatabaseScheduler, schedule lives in Postgres)
                      migrate          one-shot: migrate + collectstatic on every `up`
-                     hubio            Hugging Face connection, OFF by default (see "hub-io"); reaches redis only
+                     hubio, hubredis, celery-hub   Hugging Face connection, OFF by default (see "hub-io")
 
 GitHub Release (signed) <-- frontend-puller.timer (systemd on the host, every 5 minutes) --> frontend-releases/
 ```
@@ -187,7 +187,8 @@ frontend-puller.timer`. The app host answers 404 until the first release has bee
 rsync -az --delete -e "ssh -i <ssh-key>" \
   --include='.env*.example' --exclude='.env*' --exclude='.git/' --exclude='.github/' \
   --exclude='postgres_data/' --exclude='node_modules/' --exclude='__pycache__/' --exclude='*.pyc' \
-  --exclude='logs/' --exclude='*.log' --exclude='*.sql' --exclude='smtp.env' --exclude='*credentials*' \
+  --exclude='logs/' --exclude='*.log' --exclude='*.sql' --exclude='smtp.env' --exclude='hub.env' \
+  --exclude='*credentials*' \
   ./ <deploy-user>@<server-ip>:/opt/shoonya/backend/
 ssh <deploy-user>@<server-ip>
 cd /opt/shoonya/backend && deploy/linode/compose.sh up -d --build
@@ -270,6 +271,17 @@ curl -sI https://<app-host>/ | head -1
 
 Rollback: rsync the previous working tree (or check out the previous commit and rsync) and run `up -d --build`
 again. Migrations are forward-only; restore a backup if a migration must be undone.
+
+**If hub-io is switched on and the tree you go back to has no `hubio` service**, switch it off first, while the new
+compose file is still on the server, and delete the `COMPOSE_PROFILES=hub` line from `.env.prod`:
+
+```
+deploy/linode/compose.sh --profile hub rm -sf hubio celery-hub hubredis
+```
+
+The old compose file does not know these services: its `up` leaves their containers running, and the command above
+then answers "no such service". If you have rolled back already, remove them by name:
+`docker rm -f shoonya-hubio-1 shoonya-celery-hub-1 shoonya-hubredis-1`.
 
 ### Deploying a changed Caddyfile
 
@@ -462,35 +474,48 @@ Then revert the change in the repository, or keep the two excludes on every `rsy
 ## hub-io (Hugging Face connection)
 
 `hubio` is the only container that talks to Hugging Face (`hubio/README.md`): a small Celery worker on the queue
-`hubio`, one job at a time, in its own image (`hubio/Dockerfile`). So far its only task is `ping`; imports and exports
-come later, and nothing in the app uses it yet.
+`hubio`, one job at a time, in its own image (`hubio/Dockerfile`). Two more services belong to it: `hubredis`, a Redis
+of its own, and `celery-hub`, the Django worker that receives its messages. So far the only task is `ping`; imports and
+exports come later, and nothing in the app uses it yet.
 
-- **Off by default.** It is in the compose profile `hub`: without it, `up` neither builds nor starts it and needs no
-  `hub.env`.
-- **Limits:** 512 MB memory (about 65 MB idle, measured on a test machine), 128 processes, read-only image,
-  64 MB `/tmp`, uid 10001, all capabilities dropped, `no-new-privileges`, no published port.
-- **What it can reach:** the internet and Redis. It has no database credentials, gets nothing from `.env.prod` or
-  `smtp.env`, and is on a network of its own (`hub`) with Redis only, so it cannot connect to Postgres or `web`. Redis
-  has no password and is the task broker, so this separation does not stop a taken-over hub-io from queueing tasks.
-- **Files:** job folders are on the volume `hubjobs` (`/var/lib/shoonya-hub`), shared with the `celery` worker. They are
-  working files and are not backed up.
-- The first `up` with this compose file recreates `redis` once (it joins the `hub` network), also while hub-io is off.
-  Its data is on the `redisdata` volume and stays.
+- **Off by default.** All three are in the compose profile `hub`: without it, `up` neither builds nor starts them and
+  needs no `hub.env`.
+- **hub-io is treated as possibly taken over** (it reads files from strangers). The only container it shares a network
+  with is `hubredis`: it cannot connect to the platform's `redis`, to Postgres or to `web`. It has no database
+  credentials and gets nothing from `.env.prod` except the password of `hubredis`.
+- **What a taken-over hub-io can still do:** read and change everything on `hubredis`, send the messages of
+  `hub-contract.json` with any values the contract allows, write anything into its job folders, and use the internet.
+  `celery-hub` runs nothing but the handlers of those messages (and its own periodic tasks), checks the arguments
+  against the contract, accepts JSON only and takes no remote control. `hubredis` refuses the commands that would
+  reconfigure it or connect it elsewhere.
+- **Limits:** `hubio` 512 MB memory (about 65 MB idle, measured on a test machine) and 128 processes; `hubredis`
+  128 MB (64 MB of data); `celery-hub` 768 MB. `hubio` and `hubredis` have a read-only image, all capabilities dropped,
+  `no-new-privileges`; no published port.
+- **Files:** job folders are on the volume `hubjobs` (`/var/lib/shoonya-hub`), shared by `hubio` and `celery-hub`. They
+  are working files, as is `hubredisdata`: neither is backed up. A Docker volume has no size limit: hub-io's own disk
+  budget holds only while hub-io behaves.
 
 ### Switch it on
 
-1. In `/opt/shoonya/.env.prod` add the line `COMPOSE_PROFILES=hub`.
+1. In `/opt/shoonya/.env.prod` add two lines: `HUB_REDIS_PASSWORD=` with the output of `openssl rand -hex 32`
+   (hex: it goes into an address), and `COMPOSE_PROFILES=hub`.
 2. `cd /opt/shoonya/backend && deploy/linode/compose.sh up -d --build`
-3. `deploy/linode/compose.sh ps` lists `hubio` as healthy (after about a minute), and
+3. `deploy/linode/compose.sh ps` lists `hubio`, `hubredis` and `celery-hub` as healthy (after about a minute), and
    `deploy/linode/compose.sh exec web python manage.py hub_ping` prints `hub-io answered in N ms`.
+
+**Short outage:** every Django container reads `.env.prod`, so the `up` after a change to it recreates `web` and the
+workers (the API is away for under a minute). `db` and `redis` are not recreated.
 
 While hub-io runs a job, `hub_ping` can report no answer: the ping waits behind the job. A `COMPOSE_PROFILES` variable in
 your shell overrides the one in `.env.prod`.
 
 ### Switch it off
 
-`deploy/linode/compose.sh --profile hub rm -sf hubio`, then delete the `COMPOSE_PROFILES=hub` line. Deleting the line
-alone leaves the running container as it is.
+1. `deploy/linode/compose.sh --profile hub rm -sf hubio celery-hub hubredis`
+2. Delete the `COMPOSE_PROFILES=hub` line from `.env.prod`. Deleting the line alone leaves the containers running.
+
+The next `up` recreates `web` and the workers (short outage, as above). Before rolling the tree back, see "Deploy and
+update".
 
 ### Tokens
 
@@ -507,10 +532,13 @@ To rotate a token: create the new one on Hugging Face, put it in `hub.env`, run
 `deploy/linode/compose.sh up -d --force-recreate --no-deps hubio`, check `hub_ping`, then revoke the old one on Hugging
 Face. If a token may have leaked, revoke it first.
 
+To rotate `HUB_REDIS_PASSWORD`: edit `.env.prod`, then `deploy/linode/compose.sh up -d` (short outage, as above).
+
 ### Logs
 
-`deploy/linode/compose.sh logs --tail 100 hubio`. Query strings and tokens are removed from its log records
-(`hubio/hubio/redact.py`).
+`deploy/linode/compose.sh logs --tail 100 hubio celery-hub hubredis`. Query strings and tokens are removed from
+`hubio`'s log records (`hubio/hubio/redact.py`). A line "Received unregistered task" or "ContractError" in `celery-hub`
+means hub-io sent something it must not: treat it as taken over (switch it off, revoke its tokens).
 
 ## Loading data
 
@@ -561,7 +589,7 @@ file key `dataset`).
 deploy/linode/compose.sh logs --tail 100 web          # gunicorn access and error log
 deploy/linode/compose.sh logs --tail 100 celery celery-low celery-beat
 deploy/linode/compose.sh logs --tail 100 caddy        # TLS issuance, proxy errors
-deploy/linode/compose.sh logs --tail 100 hubio        # Hugging Face connection, when switched on
+deploy/linode/compose.sh logs --tail 100 hubio celery-hub hubredis   # Hugging Face connection, when switched on
 journalctl -u shoonya-backup.service                  # nightly backup runs
 journalctl -u frontend-puller.service                 # frontend releases (see "Frontend releases (pulled)")
 sudo journalctl -u ssh -u fail2ban                    # SSH and bans
