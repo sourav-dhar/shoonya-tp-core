@@ -125,16 +125,11 @@ class Fetch:
     def _size(self):
         """`(rows that can be read, whether that is only a part of the split)`."""
         query = [("dataset", self.spec["repo_id"]), ("config", self.spec["config"])]
-        body = self._viewer("size", query, viewer.MAX_JSON_BYTES)
-        sizes = body.get("size")
-        for pair, entry in viewer._listed(sizes.get("splits") if isinstance(sizes, dict) else None):
-            if pair == (self.spec["config"], self.spec["split"]):
-                number = entry.get("num_rows")
-                if type(number) is not int or number < 0:
-                    break
-                estimated = type(entry.get("estimated_num_rows")) is int
-                return number, estimated or body.get("partial") is True
-        raise viewer.Failure("viewer_unavailable")
+        counts, estimates, partial = viewer._sizes(self._viewer("size", query, viewer.MAX_JSON_BYTES))
+        pair = (self.spec["config"], self.spec["split"])
+        if pair not in counts:
+            raise viewer.Failure("viewer_unavailable")
+        return counts[pair], viewer._partly_read(pair, estimates, partial)
 
     def _page(self, offset, length):
         """The entries of one `/rows` answer."""

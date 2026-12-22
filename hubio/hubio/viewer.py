@@ -121,6 +121,25 @@ def _listed(entries):
             yield names, entry
 
 
+def _sizes(body):
+    """`(rows that can be read, estimated rows, partial)` of a `/size` answer, the first two by (config, split). Only a
+    split the viewer reads in part has an estimate; `partial` is said of the answer as a whole."""
+    counts, estimates = {}, {}
+    sizes = body.get("size")
+    for pair, entry in _listed(sizes.get("splits") if isinstance(sizes, dict) else None):
+        for found, key in ((counts, "num_rows"), (estimates, "estimated_num_rows")):
+            number = entry.get(key)
+            if type(number) is int and number >= 0:
+                found[pair] = number
+    return counts, estimates, body.get("partial") is True
+
+
+def _partly_read(pair, estimates, partial):
+    """Whether only a part of this split can be read. `partial` counts for it when no split has an estimate to say which
+    ones are cut."""
+    return pair in estimates or (partial and not estimates)
+
+
 def _splits(http, repo_id, sha, closed, main):
     """The configs and splits the viewer can read at commit `sha`, with their row counts; none if it cannot.
 
@@ -148,23 +167,15 @@ def _splits(http, repo_id, sha, closed, main):
     if not names:
         return []
     size = read("size")
-    counts, estimates, partial = {}, {}, False
-    if size is not None:
-        partial = size.get("partial") is True
-        sizes = size.get("size")
-        for pair, entry in _listed(sizes.get("splits") if isinstance(sizes, dict) else None):
-            for found, key in ((counts, "num_rows"), (estimates, "estimated_num_rows")):
-                number = entry.get(key)
-                if type(number) is int and number >= 0:
-                    found[pair] = number
+    counts, estimates, partial = ({}, {}, False) if size is None else _sizes(size)
     splits = []
     for pair in names:
         split = {"config": pair[0], "split": pair[1], "num_rows": counts.get(pair)}
         # `num_rows` is what can be read. The viewer converts only the start of a large split and estimates the rest
-        if pair in estimates:
-            split.update(partial=True, estimated_num_rows=estimates[pair])
-        elif partial and not estimates:
+        if _partly_read(pair, estimates, partial):
             split["partial"] = True
+            if pair in estimates:
+                split["estimated_num_rows"] = estimates[pair]
         splits.append(split)
     return splits
 
