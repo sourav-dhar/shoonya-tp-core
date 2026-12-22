@@ -405,17 +405,17 @@ GOLDEN_PULL = {
     "assign_new_supercheck_tasks/annotator/num=4": "403 You are not assigned to supercheck this project | new= | held=p10:reviewer:None p11:reviewer:None p5:rev2:None p8:reviewer:None p9:reviewer:None",
     "assign_new_supercheck_tasks/annotator/num=None": "403 You are not assigned to supercheck this project | new= | held=p10:reviewer:None p11:reviewer:None p5:rev2:None p8:reviewer:None p9:reviewer:None",
     "assign_new_supercheck_tasks/checker/k=0": "403 Maximum supercheck tasks limit reached! | new= | held=p10:reviewer:None p11:reviewer:None p5:rev2:None p8:reviewer:None p9:reviewer:None",
-    "assign_new_supercheck_tasks/checker/k=30": "200 Tasks assigned successfully | new=p9:checker:on-reviewer,p8:checker:on-reviewer | held=p10:reviewer:None p11:reviewer:None p5:rev2:None p8:reviewer:checker p9:reviewer:checker",
+    "assign_new_supercheck_tasks/checker/k=30": "200 Tasks assigned successfully | new=p9:checker:on-reviewer | held=p10:reviewer:None p11:reviewer:None p5:rev2:None p8:reviewer:chk2 p9:reviewer:checker",
     "assign_new_supercheck_tasks/checker/num=1": "200 Tasks assigned successfully | new=p9:checker:on-reviewer | held=p10:reviewer:None p11:reviewer:None p5:rev2:None p8:reviewer:None p9:reviewer:checker",
-    "assign_new_supercheck_tasks/checker/num=100": "200 Tasks assigned successfully | new=p9:checker:on-reviewer,p8:checker:on-reviewer,p10:checker:on-reviewer,p11:checker:on-reviewer | held=p10:reviewer:checker p11:reviewer:checker p5:rev2:None p8:reviewer:checker p9:reviewer:checker",
-    "assign_new_supercheck_tasks/checker/num=3": "200 Tasks assigned successfully | new=p9:checker:on-reviewer,p8:checker:on-reviewer,p10:checker:on-reviewer | held=p10:reviewer:checker p11:reviewer:None p5:rev2:None p8:reviewer:checker p9:reviewer:checker",
-    "assign_new_supercheck_tasks/checker/num=4": "200 Tasks assigned successfully | new=p9:checker:on-reviewer,p8:checker:on-reviewer,p10:checker:on-reviewer,p11:checker:on-reviewer | held=p10:reviewer:checker p11:reviewer:checker p5:rev2:None p8:reviewer:checker p9:reviewer:checker",
-    "assign_new_supercheck_tasks/checker/num=None": "200 Tasks assigned successfully | new=p9:checker:on-reviewer,p8:checker:on-reviewer,p10:checker:on-reviewer,p11:checker:on-reviewer | held=p10:reviewer:checker p11:reviewer:checker p5:rev2:None p8:reviewer:checker p9:reviewer:checker",
+    "assign_new_supercheck_tasks/checker/num=100": "200 Tasks assigned successfully | new=p9:checker:on-reviewer,p10:checker:on-reviewer,p11:checker:on-reviewer | held=p10:reviewer:checker p11:reviewer:checker p5:rev2:None p8:reviewer:chk2 p9:reviewer:checker",
+    "assign_new_supercheck_tasks/checker/num=3": "200 Tasks assigned successfully | new=p9:checker:on-reviewer,p10:checker:on-reviewer | held=p10:reviewer:checker p11:reviewer:None p5:rev2:None p8:reviewer:chk2 p9:reviewer:checker",
+    "assign_new_supercheck_tasks/checker/num=4": "200 Tasks assigned successfully | new=p9:checker:on-reviewer,p10:checker:on-reviewer,p11:checker:on-reviewer | held=p10:reviewer:checker p11:reviewer:checker p5:rev2:None p8:reviewer:chk2 p9:reviewer:checker",
+    "assign_new_supercheck_tasks/checker/num=None": "200 Tasks assigned successfully | new=p9:checker:on-reviewer,p10:checker:on-reviewer,p11:checker:on-reviewer | held=p10:reviewer:checker p11:reviewer:checker p5:rev2:None p8:reviewer:chk2 p9:reviewer:checker",
     "assign_new_supercheck_tasks/chk2/num=1": "200 Tasks assigned successfully | new=p9:chk2:on-reviewer | held=p10:reviewer:None p11:reviewer:None p5:rev2:None p8:reviewer:None p9:reviewer:chk2",
-    "assign_new_supercheck_tasks/chk2/num=100": "200 Tasks assigned successfully | new=p9:chk2:on-reviewer,p8:chk2:on-reviewer,p10:chk2:on-reviewer | held=p10:reviewer:chk2 p11:reviewer:None p5:rev2:None p8:reviewer:chk2 p9:reviewer:chk2",
-    "assign_new_supercheck_tasks/chk2/num=3": "200 Tasks assigned successfully | new=p9:chk2:on-reviewer,p8:chk2:on-reviewer,p10:chk2:on-reviewer | held=p10:reviewer:chk2 p11:reviewer:None p5:rev2:None p8:reviewer:chk2 p9:reviewer:chk2",
-    "assign_new_supercheck_tasks/chk2/num=4": "200 Tasks assigned successfully | new=p9:chk2:on-reviewer,p8:chk2:on-reviewer,p10:chk2:on-reviewer | held=p10:reviewer:chk2 p11:reviewer:None p5:rev2:None p8:reviewer:chk2 p9:reviewer:chk2",
-    "assign_new_supercheck_tasks/chk2/num=None": "200 Tasks assigned successfully | new=p9:chk2:on-reviewer,p8:chk2:on-reviewer,p10:chk2:on-reviewer | held=p10:reviewer:chk2 p11:reviewer:None p5:rev2:None p8:reviewer:chk2 p9:reviewer:chk2",
+    "assign_new_supercheck_tasks/chk2/num=100": "200 Tasks assigned successfully | new=p9:chk2:on-reviewer,p10:chk2:on-reviewer | held=p10:reviewer:chk2 p11:reviewer:None p5:rev2:None p8:reviewer:chk2 p9:reviewer:chk2",
+    "assign_new_supercheck_tasks/chk2/num=3": "200 Tasks assigned successfully | new=p9:chk2:on-reviewer,p10:chk2:on-reviewer | held=p10:reviewer:chk2 p11:reviewer:None p5:rev2:None p8:reviewer:chk2 p9:reviewer:chk2",
+    "assign_new_supercheck_tasks/chk2/num=4": "200 Tasks assigned successfully | new=p9:chk2:on-reviewer,p10:chk2:on-reviewer | held=p10:reviewer:chk2 p11:reviewer:None p5:rev2:None p8:reviewer:chk2 p9:reviewer:chk2",
+    "assign_new_supercheck_tasks/chk2/num=None": "200 Tasks assigned successfully | new=p9:chk2:on-reviewer,p10:chk2:on-reviewer | held=p10:reviewer:chk2 p11:reviewer:None p5:rev2:None p8:reviewer:chk2 p9:reviewer:chk2",
     "assign_new_supercheck_tasks/manager/num=1": "403 You are not assigned to supercheck this project | new= | held=p10:reviewer:None p11:reviewer:None p5:rev2:None p8:reviewer:None p9:reviewer:None",
     "assign_new_supercheck_tasks/manager/num=100": "403 You are not assigned to supercheck this project | new= | held=p10:reviewer:None p11:reviewer:None p5:rev2:None p8:reviewer:None p9:reviewer:None",
     "assign_new_supercheck_tasks/manager/num=3": "403 You are not assigned to supercheck this project | new= | held=p10:reviewer:None p11:reviewer:None p5:rev2:None p8:reviewer:None p9:reviewer:None",
@@ -556,6 +556,69 @@ class PullWithoutStatistics(TenantTestCase):
 
     def test_the_super_check_pull_does_not_run_away(self):
         self.seed("reviewed", reviewed=True)
+        self.pull(self.chk2, "assign_new_supercheck_tasks", "super_check_user")
+
+
+class PullWithOnlyAnnotationStatisticsStale(TenantTestCase):
+    """Only ``tasks_annotation`` unknown: its seq scan looked for every row in the list of eligible ids one id after
+    the other (rows x ids). A row that is not eligible pays for the whole list, so there are many of those."""
+
+    ELIGIBLE = 10000
+    OTHERS = 100000
+
+    def setUp(self):
+        super().setUp()
+        Project.objects.filter(pk=self.project_a.pk).update(project_stage=3, k_value=100)
+        self.rev2 = self.make_user("rev2@a.test", User.REVIEWER)
+        self.chk2 = self.make_user("chk2@a.test", User.SUPER_CHECKER)
+        self.project_a.annotation_reviewers.add(self.rev2)
+        self.project_a.review_supercheckers.add(self.chk2)
+
+    def seed(self, state, user, kind):
+        """ELIGIBLE tasks in ``state`` and OTHERS tasks nobody can pull, each with one annotation of type ``kind``."""
+        tasks = Task.objects.bulk_create(
+            [Task(project_id=self.project_a, data={"text": f"t{i}"}, task_status=state) for i in range(self.ELIGIBLE)]
+        )
+        annotations = Annotation.objects.bulk_create(
+            [Annotation(task=t, result=[], completed_by=user, annotation_type=kind) for t in tasks]
+        )
+        # the others are copies of the last task and its annotation, made by the database (quicker than the ORM)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "WITH copy AS (INSERT INTO tasks_task SELECT r.* FROM tasks_task t CROSS JOIN generate_series(1, %s) n "
+                "CROSS JOIN LATERAL jsonb_populate_record(t, jsonb_build_object("
+                "'id', nextval(pg_get_serial_sequence('tasks_task', 'id')), 'task_status', 'incomplete', "
+                "'metadata_json', n)) r "
+                "WHERE t.id = %s RETURNING id) "
+                "INSERT INTO tasks_annotation SELECT r.* FROM tasks_annotation a CROSS JOIN copy "
+                "CROSS JOIN LATERAL jsonb_populate_record(a, jsonb_build_object("
+                "'id', nextval(pg_get_serial_sequence('tasks_annotation', 'id')), 'task_id', copy.id)) r "
+                "WHERE a.id = %s",
+                [self.OTHERS, tasks[-1].pk, annotations[-1].pk],
+            )
+            cursor.execute("SHOW is_superuser")
+            if cursor.fetchone()[0] != "on":
+                self.skipTest("the catalog can only be changed by a superuser (the test stack's user is one)")
+            cursor.execute("UPDATE pg_class SET reltuples = 0, relpages = 5 WHERE relname = 'tasks_annotation'")
+            cursor.execute("DELETE FROM pg_statistic WHERE starelid = 'tasks_annotation'::regclass")
+
+    def pull(self, user, route, field):
+        # here the linear search takes about 1.5 s and the hashed ids 0.02 s; on larger projects the first passes the
+        # lock of a pull (PROJECT_LOCK_TTL, 5 s)
+        bound_statements(500)
+        response = self.client_for(user).post(f"/projects/{self.project_a.id}/{route}/", {}, format="json")
+        self.assertEqual(response.status_code, 200, response.content[:200])
+        # only the pull is bounded: the deferred foreign key checks of all those rows run when the test ends
+        bound_statements(0)
+        self.assertEqual(Task.objects.filter(**{field: user}).count(), 10)
+
+    def test_the_review_pull_stays_quick(self):
+        self.seed("annotated", self.annotator, 1)
+        self.pull(self.rev2, "assign_new_review_tasks", "review_user")
+
+    def test_the_super_check_pull_stays_quick(self):
+        # the pull reads the reviewers' annotations
+        self.seed("reviewed", self.reviewer, 2)
         self.pull(self.chk2, "assign_new_supercheck_tasks", "super_check_user")
 
 
@@ -734,18 +797,23 @@ class PullResultsUnchanged(Fixture):
         self.tasks["p7"].annotation_users.add(self.reviewer)
         Task.objects.filter(pk=self.task_b.pk).update(task_status="annotated")
         # p4 has a review annotation already but no reviewer on the task: the pull hands it back to its author
-        self.annotation("p4", self.rev2, 2, "unreviewed", first["p4"])
+        returned = self.annotation("p4", self.rev2, 2, "unreviewed", first["p4"])
         reviews = {}
         for n in names[8:]:
             reviews[n] = self.annotation(n, self.reviewer, 2, "accepted", first[n])
             Task.objects.filter(pk=self.tasks[n].pk).update(review_user=self.reviewer)
         self.tasks["p11"].annotation_users.add(self.chk2)
+        # one stage on: p8 has a super check annotation already but no super checker on the task
+        checked = self.annotation("p8", self.chk2, 3, "unvalidated", reviews["p8"])
         # newest first: p3, then p0 p1 p2 at the SAME time (a tie), then the rest; p1's second annotation is older
         ages = {"p3": 0, "p0": 1, "p1": 1, "p2": 1, "p4": 2, "p5": 3, "p6": 4, "p7": 5, "p9": 6, "p8": 7, "p10": 7,
                 "p11": 8}
         for n, age in ages.items():
             Annotation.objects.filter(task=self.tasks[n]).update(updated_at=self.T0 - timedelta(hours=age))
         Annotation.objects.filter(pk=second.pk).update(updated_at=self.T0 - timedelta(hours=9))
+        # newer than everything else: a pull is ordered by the times of the stage below it only, so neither of these
+        # two moves its task to the front
+        Annotation.objects.filter(pk__in=[returned.pk, checked.pk]).update(updated_at=self.T0 + timedelta(hours=1))
         # rewritten rows move to the end of the table: the heap order is not the id order
         Annotation.objects.filter(task=self.tasks["p0"]).update(annotation_notes="moved")
 
