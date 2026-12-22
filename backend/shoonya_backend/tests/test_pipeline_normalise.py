@@ -319,6 +319,14 @@ class SpanOffsetTests(SimpleTestCase):
         (mark,) = self.marks(text, 20, 25, sent="Karim")
         self.assertEqual((mark["start"], mark["end"], mark["text"]), (20, 25, "Karim"))
 
+    def test_a_mark_stored_by_an_older_screen_is_exported(self):
+        # its text is a list holding the first character, or the whole text
+        for kept in (["K"], ["Karim"]):
+            (mark,) = self.marks("Karim", 0, 5, sent=kept)
+            self.assertEqual(mark["text"], "Karim")
+        self.assertIsNone(self.marks("Karim", 0, 5, sent=["z"]))
+        self.assertIsNone(self.marks("Karim", 0, 5, sent=["K", "a"]))
+
     def test_the_text_is_the_slice_of_the_shown_text(self):
         # a new mark over two lines is sent with a literal backslash-n
         (mark,) = self.marks("ab\ncd", 0, 5, sent="ab\\ncd")
