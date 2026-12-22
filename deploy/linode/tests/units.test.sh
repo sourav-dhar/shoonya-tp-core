@@ -27,10 +27,10 @@ run_case() {
 
 # the lines of one section of a unit, without comments and blank lines
 section() { awk -v want="[$2]" '/^\[/{on = ($0 == want); next} on && !/^[[:space:]]*(#|;|$)/' "$UNITS_DIR/$1"; }
-has() { section "$1" "$2" | grep -qxF -- "$3" || fail "$1 [$2] lacks '$3'"; }
+has() { grep -qxF -- "$3" <<<"$(section "$1" "$2")" || fail "$1 [$2] lacks '$3'"; }
 # every line of a setting, in order (a repeated setting adds to the first one, so the whole list is compared)
 is() { local got; got=$(section "$1" "$2" | grep "^$3=" || true); [ "$got" = "$3=$4" ] || fail "$1 [$2] $3: expected '$3=$4', got '$(printf '%s' "$got" | tr '\n' '|')'"; }
-none() { ! section "$1" "$2" | grep -q "^$3=" || fail "$1 [$2] must not set $3="; }
+none() { ! grep -q "^$3=" <<<"$(section "$1" "$2")" || fail "$1 [$2] must not set $3="; }
 
 units_verify_clean() {
   id shoonya-frontend >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin --user-group shoonya-frontend

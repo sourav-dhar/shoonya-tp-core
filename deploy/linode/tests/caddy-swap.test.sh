@@ -73,9 +73,9 @@ get() {
 header() { printf '%s\n' "$HEAD" | grep -i "^$1:" | head -n 1 | sed 's/^[^:]*: *//'; }
 caddy_id() { compose ps -q caddy; }
 wait_up() {
-  local i
+  local _
   PORT=$(compose port caddy 80 2>/dev/null | sed 's/.*://')
-  for i in $(seq 1 50); do get /; [ "$CODE" != 000 ] && return 0; sleep 0.2; done
+  for _ in $(seq 1 50); do get /; [ "$CODE" != 000 ] && return 0; sleep 0.2; done
   return 1
 }
 
