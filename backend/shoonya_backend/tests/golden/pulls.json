@@ -905,7 +905,7 @@
     [
      "1:manager2:unlabeled:None",
      "1:outsider:unlabeled:manager2",
-     "2:reviewer:unreviewed:outsider"
+     "2:reviewer:unreviewed:either"
     ]
    ],
    "done2": [
@@ -1121,7 +1121,7 @@
     [
      "1:manager2:unlabeled:None",
      "1:outsider:unlabeled:manager2",
-     "2:reviewer:unreviewed:outsider"
+     "2:reviewer:unreviewed:either"
     ]
    ],
    "done2": [
@@ -1132,7 +1132,7 @@
     [
      "1:manager2:unlabeled:None",
      "1:outsider:unlabeled:manager2",
-     "2:rev2:unreviewed:outsider"
+     "2:rev2:unreviewed:either"
     ]
    ],
    "done3": [
@@ -1339,7 +1339,7 @@
     [
      "1:manager2:unlabeled:None",
      "1:outsider:unlabeled:manager2",
-     "2:reviewer:unreviewed:outsider"
+     "2:reviewer:unreviewed:either"
     ]
    ],
    "done2": [
@@ -1350,7 +1350,7 @@
     [
      "1:manager2:unlabeled:None",
      "1:outsider:unlabeled:manager2",
-     "2:rev2:unreviewed:outsider"
+     "2:rev2:unreviewed:either"
     ]
    ],
    "done3": [
@@ -1372,7 +1372,7 @@
     [
      "1:manager2:unlabeled:None",
      "1:outsider:unlabeled:manager2",
-     "2:reviewer:unreviewed:outsider"
+     "2:reviewer:unreviewed:either"
     ]
    ],
    "full": [
@@ -1558,7 +1558,7 @@
     [
      "1:manager2:unlabeled:None",
      "1:outsider:unlabeled:manager2",
-     "2:reviewer:unreviewed:outsider"
+     "2:reviewer:unreviewed:either"
     ]
    ],
    "done2": [
@@ -1569,7 +1569,7 @@
     [
      "1:manager2:unlabeled:None",
      "1:outsider:unlabeled:manager2",
-     "2:rev2:unreviewed:outsider"
+     "2:rev2:unreviewed:either"
     ]
    ],
    "done3": [
@@ -1591,7 +1591,7 @@
     [
      "1:manager2:unlabeled:None",
      "1:outsider:unlabeled:manager2",
-     "2:reviewer:unreviewed:outsider"
+     "2:reviewer:unreviewed:either"
     ]
    ],
    "full": [
@@ -1779,7 +1779,7 @@
     [
      "1:manager2:unlabeled:None",
      "1:outsider:unlabeled:manager2",
-     "2:reviewer:unreviewed:outsider"
+     "2:reviewer:unreviewed:either"
     ]
    ],
    "done2": [
@@ -1790,7 +1790,7 @@
     [
      "1:manager2:unlabeled:None",
      "1:outsider:unlabeled:manager2",
-     "2:rev2:unreviewed:outsider"
+     "2:rev2:unreviewed:either"
     ]
    ],
    "done3": [
@@ -1812,7 +1812,7 @@
     [
      "1:manager2:unlabeled:None",
      "1:outsider:unlabeled:manager2",
-     "2:reviewer:unreviewed:outsider"
+     "2:reviewer:unreviewed:either"
     ]
    ],
    "full": [
@@ -2003,7 +2003,7 @@
     [
      "1:manager2:unlabeled:None",
      "1:outsider:unlabeled:manager2",
-     "2:reviewer:unreviewed:outsider"
+     "2:reviewer:unreviewed:either"
     ]
    ],
    "done2": [
@@ -2014,7 +2014,7 @@
     [
      "1:manager2:unlabeled:None",
      "1:outsider:unlabeled:manager2",
-     "2:rev2:unreviewed:outsider"
+     "2:rev2:unreviewed:either"
     ]
    ],
    "done3": [
@@ -2036,7 +2036,7 @@
     [
      "1:manager2:unlabeled:None",
      "1:outsider:unlabeled:manager2",
-     "2:reviewer:unreviewed:outsider"
+     "2:reviewer:unreviewed:either"
     ]
    ],
    "full": [
@@ -2227,7 +2227,7 @@
     [
      "1:manager2:unlabeled:None",
      "1:outsider:unlabeled:manager2",
-     "2:reviewer:unreviewed:outsider"
+     "2:reviewer:unreviewed:either"
     ]
    ],
    "done2": [
@@ -2238,7 +2238,7 @@
     [
      "1:manager2:unlabeled:None",
      "1:outsider:unlabeled:manager2",
-     "2:rev2:unreviewed:outsider"
+     "2:rev2:unreviewed:either"
     ]
    ],
    "done3": [
@@ -2260,7 +2260,7 @@
     [
      "1:manager2:unlabeled:None",
      "1:outsider:unlabeled:manager2",
-     "2:reviewer:unreviewed:outsider"
+     "2:reviewer:unreviewed:either"
     ]
    ],
    "full": [

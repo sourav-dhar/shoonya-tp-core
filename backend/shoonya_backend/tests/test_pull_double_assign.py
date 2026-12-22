@@ -469,13 +469,30 @@ class PullResultsUnchanged(Pulls):
                 sorted(who(pk) for pk in task.annotation_users.values_list("pk", flat=True)),
                 who(task.review_user_id),
                 who(task.super_check_user_id),
-                sorted(
-                    f"{a.annotation_type}:{who(a.completed_by_id)}:{a.annotation_status}:"
-                    f"{who(a.parent_annotation.completed_by_id) if a.parent_annotation else None}"
-                    for a in Annotation.objects.filter(task=task)
-                ),
+                self.annotations_of(task, who),
             ]
         return out
+
+    def annotations_of(self, task, who):
+        annotations = list(Annotation.objects.filter(task=task))
+
+        def parent_of(annotation):
+            parent = annotation.parent_annotation
+            if parent is None:
+                return None
+            # which of two equally timed annotations a review is built on is up to the query plan of Postgres
+            if annotation.annotation_type > 1 and any(
+                other.pk != parent.pk
+                and other.annotation_type == parent.annotation_type
+                and other.updated_at == parent.updated_at
+                for other in annotations
+            ):
+                return "either"
+            return who(parent.completed_by_id)
+
+        return sorted(
+            f"{a.annotation_type}:{who(a.completed_by_id)}:{a.annotation_status}:{parent_of(a)}" for a in annotations
+        )
 
     def test_a_row_of_pulls(self):
         steps = []
