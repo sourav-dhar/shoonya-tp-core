@@ -26,8 +26,8 @@ logger = logging.getLogger(__name__)
 # the viewer answers 429 after about 30 calls in a burst, and none at one call every 2.5 s (card P0-2)
 PACE_SECONDS = 2.5
 CALL_BUDGET = 3000
-# end normally before the task is stopped
-TIME_BUDGET_SECONDS = SOFT_TIME_LIMIT - 600
+# end normally before the task is stopped: a call that starts just in time may take its whole deadline
+TIME_BUDGET_SECONDS = SOFT_TIME_LIMIT - egress.REQUEST_DEADLINE_SECONDS - 600
 # 100 rows of long documents; a larger answer is asked for again in halves. The container has 512 MB
 MAX_RESPONSE_BYTES = 16 * 1024**2
 # waits between tries when the connection fails (429 and 5xx are tried again inside HubHttp)
@@ -70,7 +70,8 @@ def _clean(value):
 def _passes(value, op, wanted):
     number = type(value) in (int, float)
     if op in ("min", "max"):
-        if not number or not math.isfinite(value):
+        # a whole number can be too large to become a float, which isfinite would try
+        if not number or (type(value) is float and not math.isfinite(value)):
             return False
         return value >= wanted if op == "min" else value <= wanted
     if op in ("len_min", "len_max"):
@@ -111,7 +112,7 @@ class Fetch:
             try:
                 return call()
             except (egress.RequestFailed, egress.DeadlineExceeded):
-                if wait is None:
+                if wait is None or clock() + wait > self.deadline:
                     raise
                 sleep(wait)
 
@@ -149,15 +150,16 @@ class Fetch:
         self.progress["requests"] += 1
         body = self._viewer("rows", query, MAX_RESPONSE_BYTES)
         entries = body.get("rows")
-        if not isinstance(entries, list):
+        # rows that are left out would be missing from the sample without a word
+        if not isinstance(entries, list) or len(entries) != length:
             raise viewer.Failure("bad_response")
         if self.columns is None:
             self._plan_columns(body.get("features"))
-        for index, entry in enumerate(entries[:length], offset):
+        for index, entry in enumerate(entries, offset):
             # the row number is how Django knows a row it has saved before
             if not isinstance(entry, dict) or entry.get("row_idx") != index or not isinstance(entry.get("row"), dict):
                 raise viewer.Failure("bad_response")
-        return entries[:length]
+        return entries
 
     def _rows(self, offset, length):
         """`(row number, row)` of a range, or `(row number, None)` for a row too large to be read even on its own."""

@@ -9,6 +9,7 @@ prints the licence. The hub worker (``celery-hub``) and hub-io must be running.
 """
 
 import json
+import math
 import time
 
 from django.core.management.base import BaseCommand, CommandError
@@ -33,16 +34,21 @@ COUNTS = (
 
 
 def _filter(text):
-    """``column:op:value``; the value of a numeric operation is a number."""
+    """``column:op:value``; the value of a numeric operation is a number. For ``equals`` a number is sent as one, as
+    it is compared with numbers only; in quotes (``code:equals:"2024"``) it stays a text."""
     parts = text.split(":", 2)
     if len(parts) != 3:
         raise CommandError("--filter is written column:op:value")
     column, op, value = parts
-    if op != "equals":
-        try:
-            value = json.loads(value)
-        except ValueError:
+    try:
+        parsed = json.loads(value)
+    except ValueError:
+        parsed = None
+        if op != "equals":
             raise CommandError("--filter %s needs a number" % op)
+    number = type(parsed) in (int, float) and math.isfinite(parsed)
+    if op != "equals" or number or isinstance(parsed, str):
+        value = parsed
     return {"column": column, "op": op, "value": value}
 
 

@@ -338,13 +338,18 @@ class IngestTests(JobCase):
         self.assertEqual(job.progress_json["errors"], 2)
         self.assertEqual(self.records().count(), 1)
 
-    def test_finding_the_depth_of_a_line_of_escapes_takes_little_memory(self):
-        """A pattern that repeats a group keeps a state per repetition: 8 MiB of escapes took over a GB (review of pull
-        request 44)."""
-        for name, inside in (("quotes", b'\\"'), ("backslashes", b"\\\\")):
-            line = b'{"row_index": 0, "cells": {"text": "' + inside * (4 * 1024**2 - 40) + b'"}}'
-            self.assertLessEqual(len(line), jobfiles.MAX_LINE_BYTES)
+    def test_finding_the_depth_of_a_line_takes_little_memory(self):
+        """A pattern that repeats a group keeps a state per repetition (8 MiB of escapes took over a GB), and ``re.sub``
+        keeps a piece between any two strings (review of pull request 44)."""
+        size = jobfiles.MAX_LINE_BYTES - 100
+        start = b'{"row_index": 0, "cells": {"text": "'
+        for name, line in (
+            ("escaped quotes", start + b'\\"' * (size // 2) + b'"}}'),
+            ("escaped backslashes", start + b"\\\\" * (size // 2) + b'"}}'),
+            ("millions of strings", b'x""' * (size // 3)),
+        ):
             with self.subTest(name):
+                self.assertLessEqual(len(line), jobfiles.MAX_LINE_BYTES)
                 tracemalloc.start()
                 try:
                     too_deep = ingest._too_deep(line)

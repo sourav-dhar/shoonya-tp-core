@@ -518,6 +518,13 @@ reaper of card P4-1b is deployed: without it a job whose message is lost stays q
 **Short outage:** every Django container reads `.env.prod`, so the `up` after a change to it recreates `web` and the
 workers (the API is away for under a minute). `db` and `redis` are not recreated.
 
+**Deploy Django and hubio together.** Both images hold a copy of `hub-contract.json`, and each refuses a message the
+other's newer version adds to. `compose.sh up -d --build` builds both; never recreate `hubio` or `celery-hub` alone from
+a tree that changed the contract.
+
+**Limits.** An organisation imports at most 20,000 rows at once and 100,000 in 24 hours, asks for at most 20 imports in
+24 hours (also ones that save nothing) and runs one at a time. hub-io does one job at a time, for all organisations.
+
 **Importing without the screens.** `hub_import` checks a public dataset and imports a sample of it into a
 `DocumentRecord` dataset, as an organisation owner or Admin and within the same limits as the screens:
 

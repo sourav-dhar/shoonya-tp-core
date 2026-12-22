@@ -65,7 +65,7 @@ Written by `hubio/fetch.py`, read by `backend/hub/import_tasks.py`:
   8 MiB or 200,000 values, or too large to be read at all) and `replaced_characters`. A chunk may have no line and
   only counts. A chunk is closed at 500 rows, at 16 MiB or after 100 calls.
 - At the end `hub.tasks.fetch_finished(job_id, {requested, found, chunks, partial?})`; `partial` when the viewer can
-  read only a part of the split. The call budget (3,000 `/rows` calls) and the time budget (1 h 50 min) also end a job
+  read only a part of the split. The call budget (3,000 `/rows` calls) and the time budget (1 h 40 min) also end a job
   this way, with `found` below `requested`.
 - `plan.json` and `progress.json` lie beside the chunks. A job that starts again takes the plan, goes on where the last
   chunk ended and writes the same chunks; it keeps its call count.
@@ -99,7 +99,7 @@ Dependencies are locked with hashes; the commands are at the top of `requirement
 - A fetch takes a `/rows` answer of at most 16 MiB and asks again in halves for a larger one; a single row over that
   is left out and counted.
 - Rows are read through the viewer, one call for up to 100 neighbouring rows: `random` mode costs about one call a
-  row, so more than about 2,600 rows of it do not fit into the time of one job. `spread` is the cheap mode.
+  row, so more than about 2,400 rows of it do not fit into the time of one job. `spread` is the cheap mode.
 - `inspect` and `preview` take an answer of at most 4 MiB (`/splits`, `/size`, repository information) or 8 MiB
   (rows), with at most a million values; one row may grow to 200,000 values or 8 MiB of text (`hubio/columns.py`).
   Past that the job fails with `too_large`, so a preview of very long documents can fail.

@@ -33,8 +33,9 @@ MAX_LINE_VALUES = 200000
 #: a row is an object of cells; far below Python's recursion limit. Python 3.7 cannot always come back from the
 #: recursion a deeply nested line takes: a finalizer that happens to run down there ends the process
 MAX_DEPTH = 100
-#: a JSON string, also one that is not closed (else the search would start again at every quote inside it)
-_STRING = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*(?:"|\\?\Z)', re.DOTALL)
+#: a JSON string, also one that is not closed, once the escapes are taken out of the line. No pattern that repeats a
+#: group here: it keeps a state per repetition, over a GB for 8 MiB of escapes
+_STRING = re.compile(rb'"[^"]*"?')
 _BRACKET = re.compile(rb"[\[\]{}]")
 #: reading a number takes time that grows with the square of its length; no real one has this many digits
 MAX_DIGITS = 100
@@ -80,7 +81,9 @@ def _whole_number(digits):
 def _too_deep(line):
     """Whether objects and lists are nested deeper than ``MAX_DEPTH``, or close more often than they open."""
     depth = 0
-    for match in _BRACKET.finditer(_STRING.sub(b"", line)):
+    # escaped backslashes first: every quote that is then left opens or closes a string
+    bare = line.replace(b"\\\\", b"").replace(b'\\"', b"")
+    for match in _BRACKET.finditer(_STRING.sub(b"", bare)):
         depth += 1 if match.group() in (b"[", b"{") else -1
         if not 0 <= depth <= MAX_DEPTH:
             return True
