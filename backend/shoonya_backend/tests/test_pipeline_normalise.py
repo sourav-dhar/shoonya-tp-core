@@ -17,7 +17,7 @@ from projects.annotation_schema.normalise import (
     record_fields,
     shown_fields,
 )
-from projects.annotation_schema.results import check_result
+from projects.annotation_schema.results import check_result, text_as_shown
 from projects.annotation_schema.spec import canonical_dict, parse_schema
 from projects.annotation_schema.task_data import TRUNCATION_MARKER, task_data_for
 
@@ -239,6 +239,8 @@ class MissingAndHiddenTests(SimpleTestCase):
             item("quality", "rating", {"rating": True}),
             item("count", "number", {"number": float("nan")}),
             item("count", "number", {"number": "3"}),
+            item("count", "number", {"number": float("inf")}),
+            item("count", "number", {"number": 10**400}),  # jsonb can hold it
             span("marks", 0, 500, "Karim", "person"),
             span("marks", 0, 5, "Karim", "nope"),
             span("marks", 5, 0, "Karim", "person"),
@@ -350,9 +352,9 @@ class ShownFieldTests(SimpleTestCase):
     def run_marks(self, record, *marks, **kwargs):
         form = kwargs.get("form") or schema()
         shown = task_data_for(form, record, "Bengali", 1)
+        text = text_as_shown(shown["f_text"])
         result = [
-            span("marks", start, end, shown["f_text"][start:end], "person")
-            for start, end in marks
+            span("marks", start, end, text[start:end], "person") for start, end in marks
         ]
         answers = normalise_result(form, result, shown)
         self.assertEqual(len(answers["marks"] or []), len(marks))
