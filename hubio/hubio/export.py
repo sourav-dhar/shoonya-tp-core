@@ -8,7 +8,8 @@ and size of each. `push` puts them into the dataset repository:
 * the rows as Parquet (`data/train-<n>-of-<m>.parquet`), shards of at most 256 MB with row groups of at most 10,000
   rows, the columns typed by `schema.json`; `rows.jsonl` itself is not uploaded;
 * a repository that is not there is created **private**. One that is there is written into only when it is private,
-  is still under this name, and is ours: empty, or its head is what we last heard of (or a push of ours left it).
+  is still under this name, and is ours: empty, or its head is what we last heard of, or a push of ours left it (its
+  tag, or, when no tag was made, its commit title together with the manifest it wrote).
   A push never changes visibility; for community texts it turns manual gating on **before** any data goes up;
 * **one commit** on top of the head that was checked (`parent_commit`), which also removes the data files of the
   version before, then the tag `shoonya-export-<version>`.
@@ -39,12 +40,13 @@ logger = logging.getLogger(__name__)
 #: the failures of a push, as `hub-contract.json` lists them; Django has the words for each
 CODES = (
     "namespace_refused", "no_token", "files_changed", "bad_rows", "expired", "repo_public", "repo_not_ours",
-    "repo_changed", "gate_failed", "not_accessible", "network", "tag_taken", "storage", "timeout", "internal",
+    "repo_changed", "gate_failed", "not_accessible", "network", "upload_host", "tag_taken", "storage", "timeout",
+    "internal",
 )
 
-ROWS_FILE, CARD_FILE = "rows.jsonl", "README.md"
+ROWS_FILE, CARD_FILE, MANIFEST_FILE = "rows.jsonl", "README.md", "export_manifest.json"
 #: uploaded as they are
-PLAIN_FILES = (CARD_FILE, "schema.json", "export_manifest.json")
+PLAIN_FILES = (CARD_FILE, "schema.json", MANIFEST_FILE)
 #: the folder the Parquet files are made in, inside the job folder
 WORK = "push"
 
@@ -375,10 +377,27 @@ class _Repository:
                 commits = self.api.list_repo_commits(self.repo_id, repo_type="dataset")
             if len(commits) <= 1:  # new, or made again by the owner
                 return
-        ours = {TAG.format(number) for number in self.spec.get("unconfirmed", [])}
-        if any(name in ours and target == info.sha for name, target in self.tags().items()):
+        if self.left_by_us(info):
             return
         raise PushFailed("repo_changed" if parent else "repo_not_ours")
+
+    def left_by_us(self, info):
+        """Whether the head is the commit of a push of ours that was never answered: it carries that version's tag,
+        or, when the tag was never made, that version's commit title and the manifest it sent (both: a commit on top
+        keeps the manifest but not the title)."""
+        unconfirmed = self.spec.get("unconfirmed", [])
+        if not unconfirmed:
+            return False
+        tags = self.tags()
+        if any(tags.get(TAG.format(entry["version"])) == info.sha for entry in unconfirmed):
+            return True
+        manifest = next((each.blob_id for each in info.siblings if each.rfilename == MANIFEST_FILE), None)
+        titles = {TITLE.format(entry["version"]) for entry in unconfirmed if entry["manifest_blob"] == manifest}
+        if not titles:
+            return False
+        with egress.hub_errors():
+            commits = self.api.list_repo_commits(self.repo_id, repo_type="dataset")
+        return bool(commits) and commits[0].commit_id == info.sha and commits[0].title in titles
 
     def gate(self, info):
         """Manual approval on a repository that stays private: should someone open it by hand, the texts of the
@@ -394,6 +413,13 @@ class _Repository:
         self.check_private(info)
         if info.gated != "manual":
             raise PushFailed("gate_failed")
+
+    def gate_what_is_there(self, info):
+        """The gate of a version that is in the repository already: a failure leaves the data there."""
+        try:
+            self.gate(info)
+        except (PushFailed, egress.EgressError) as error:
+            raise PushFailed(failure(error)[0], on_hub=True) from None
 
     def commit(self, head, info, files):
         """One commit on `head`; the sha of it."""
@@ -460,22 +486,32 @@ def _publish(spec, token, files, check):
     """Put `files` into the repository: `(commit sha, tag)`."""
     api = HfApi(endpoint=egress.HUB, token=token, library_name="shoonya-hubio")
     repo = _Repository(api, spec, check)
-    with egress.uploads():
-        info = repo.found()
-        there = {sibling.rfilename: sibling for sibling in info.siblings}
-        new = {file.path for file in files}
-        # the whole version is already at the head: a push that was not heard of
-        if all(file.is_in(there.get(file.path)) for file in files) and not any(
-                _is_data(path) and path not in new for path in there):
-            commit_sha = info.sha
-        else:
-            repo.check_ours(info)
-            if time.time() > spec["not_after"]:
-                raise PushFailed("expired")
-            if spec["community"]:
-                repo.gate(info)
-            commit_sha = repo.commit(info.sha, info, files)
-        return commit_sha, repo.tag(commit_sha)
+    with egress.uploads() as uploading:
+        try:
+            info = repo.found()
+            there = {sibling.rfilename: sibling for sibling in info.siblings}
+            new = {file.path for file in files}
+            # the whole version is already at the head: a push that was not heard of
+            if all(file.is_in(there.get(file.path)) for file in files) and not any(
+                    _is_data(path) and path not in new for path in there):
+                commit_sha = info.sha
+                if spec["community"]:
+                    repo.gate_what_is_there(info)
+            else:
+                repo.check_ours(info)
+                if time.time() > spec["not_after"]:
+                    raise PushFailed("expired")
+                if spec["community"]:
+                    repo.gate(info)
+                commit_sha = repo.commit(info.sha, info, files)
+            return commit_sha, repo.tag(commit_sha)
+        except SoftTimeLimitExceeded:
+            raise
+        except Exception as error:
+            # the library wraps what the guard raised during an upload
+            if uploading.refused is None:
+                raise
+            raise PushFailed("upload_host", on_hub=failure(error)[1]) from None
 
 
 def push(spec, dirs, check=lambda: None):

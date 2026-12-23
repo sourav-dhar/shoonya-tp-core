@@ -1,6 +1,6 @@
 {
   "version": 6,
-  "comment": "Messages between Django and hub-io (Celery, JSON, positional arguments as listed). They carry ids, small specs and counts only: rows travel as files on the shared volume, tokens never. Both containers run as uid 10001. A chunk file holds one JSON object per '\\n'-terminated line, UTF-8, each a chunk_row: the row number in the split and the cells by their source column (the mapped ones and the external id column). Chunks are numbered from 0 to fetch_summary.chunks - 1; the counts of an ingest_chunk message are those of its one chunk: errors are rows hub-io could not pass on, replaced_characters the NUL and lone surrogates it replaced. fetch_summary.partial: the viewer can read only a part of the split, and the sample is from that part. A fetch of files (fetch_spec.files, in place of config and split) says in every chunk_row which of them the row is from (file, its index in fetch_spec.files), and row_index is its number in that file. The sender of hubio.ping deletes the heartbeat key first and waits for it to appear. A push (hubio.push): Django has written schema.json, export_manifest.json, README.md (the dataset card) and rows.jsonl into the job folder and gives the sha256 and size of each; hub-io turns the rows into Parquet and puts them, with the other three, into the private dataset repository in one commit on top of what it found there, and tags it shoonya-export-<version>. parent: the commit Django last heard of; unconfirmed: versions whose push may have reached the repository without an answer; community: texts written by the community are in it, so the repository is gated as well; not_after: a time in seconds since 1970 after which nothing new is committed. hub-io sends export_heartbeat when it starts and every minute. The answer is export_pushed, or export_failed whose last argument says whether the commit may be there. Change the shape of a message: raise the version. Django and hub-io are deployed together.",
+  "comment": "Messages between Django and hub-io (Celery, JSON, positional arguments as listed). They carry ids, small specs and counts only: rows travel as files on the shared volume, tokens never. Both containers run as uid 10001. A chunk file holds one JSON object per '\\n'-terminated line, UTF-8, each a chunk_row: the row number in the split and the cells by their source column (the mapped ones and the external id column). Chunks are numbered from 0 to fetch_summary.chunks - 1; the counts of an ingest_chunk message are those of its one chunk: errors are rows hub-io could not pass on, replaced_characters the NUL and lone surrogates it replaced. fetch_summary.partial: the viewer can read only a part of the split, and the sample is from that part. A fetch of files (fetch_spec.files, in place of config and split) says in every chunk_row which of them the row is from (file, its index in fetch_spec.files), and row_index is its number in that file. The sender of hubio.ping deletes the heartbeat key first and waits for it to appear. A push (hubio.push): Django has written schema.json, export_manifest.json, README.md (the dataset card) and rows.jsonl into the job folder and gives the sha256 and size of each; hub-io turns the rows into Parquet and puts them, with the other three, into the private dataset repository in one commit on top of what it found there, and tags it shoonya-export-<version>. parent: the commit Django last heard of; attempt: counts the times this export was asked to be pushed, and export_failed says which it answers; unconfirmed: versions whose push may have reached the repository without an answer, each with the git blob id of the export_manifest.json that was sent; community: texts written by the community are in it, so the repository is gated as well; not_after: a time in seconds since 1970 after which nothing new is committed. hub-io sends export_heartbeat when it starts and every minute. The answer is export_pushed, or export_failed whose last argument says whether the commit may be there. Change the shape of a message: raise the version. Django and hub-io are deployed together.",
   "queues": {
     "to_hubio": "hubio",
     "to_django": "default"
@@ -197,6 +197,12 @@
           "name": "job_id",
           "schema": {
             "$ref": "#/$defs/job_id"
+          }
+        },
+        {
+          "name": "attempt",
+          "schema": {
+            "$ref": "#/$defs/count"
           }
         },
         {
@@ -711,6 +717,7 @@
         "job_key",
         "repo_id",
         "version",
+        "attempt",
         "community",
         "not_after",
         "files"
@@ -728,6 +735,10 @@
         "version": {
           "$ref": "#/$defs/version"
         },
+        "attempt": {
+          "type": "integer",
+          "minimum": 1
+        },
         "community": {
           "type": "boolean"
         },
@@ -738,7 +749,20 @@
           "type": "array",
           "maxItems": 1000,
           "items": {
-            "$ref": "#/$defs/version"
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "version",
+              "manifest_blob"
+            ],
+            "properties": {
+              "version": {
+                "$ref": "#/$defs/version"
+              },
+              "manifest_blob": {
+                "$ref": "#/$defs/sha"
+              }
+            }
           }
         },
         "not_after": {
@@ -828,6 +852,7 @@
         "gate_failed",
         "not_accessible",
         "network",
+        "upload_host",
         "tag_taken",
         "storage",
         "timeout",

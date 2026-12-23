@@ -9,7 +9,8 @@ The name is resolved here and again by the socket layer. A DNS answer that chang
 without a certificate for the allowed name: TLS verification stays on.
 
 The one exception is the upload of a push (`uploads()`): while it is open, a `PUT` (never another method) may also
-go to the storage the Hub's large file protocol hands out on Amazon S3, without any credential header.
+go to the storage the Hub's large file protocol hands out on Amazon S3, without any credential header. Everything else
+that is not a `GET` or a `HEAD` goes to the two Hub hosts only.
 
 Neither query strings (signed CDN addresses) nor header values (the token) are put into an exception of this module;
 `hubio.redact` removes them from log lines and from the errors of the Hub library (`hub_errors`).
@@ -62,6 +63,8 @@ UPLOAD_DEADLINE_SECONDS = 30 * 60
 # for the calls of huggingface_hub; a HubHttp caller states its own cap
 LIBRARY_MAX_BYTES = 64 * 1024**2
 MAX_ERROR_LENGTH = 500
+
+logger = logging.getLogger(__name__)
 
 # their INFO and DEBUG lines carry whole URLs and headers
 for _name in ("httpx2", "httpcore2", "huggingface_hub"):
@@ -146,24 +149,37 @@ def is_public(address):
     return ip.is_global and not (ip.is_multicast or ip.is_reserved)
 
 
-#: how many `uploads()` are open. Not a context variable: the library may upload from a thread of its own, and the
+class Uploads:
+    """What happened while `uploads()` was open."""
+
+    #: the host an upload was refused for, if one was
+    refused = None
+
+
+#: the open `uploads()`, or None. Not a context variable: the library may upload from a thread of its own, and the
 #: worker runs one job at a time
-_uploading = 0
+_uploading = None
 
 
 @contextmanager
 def uploads():
     """While this is open, files may be PUT to `UPLOAD_HOSTS`. Only the push of an export opens it."""
     global _uploading
-    _uploading += 1
+    before, _uploading = _uploading, Uploads()
     try:
-        yield
+        yield _uploading
     finally:
-        _uploading -= 1
+        _uploading = before
 
 
 def _is_upload(url, method):
-    return bool(_uploading) and method == "PUT" and url.host in UPLOAD_HOSTS
+    return _uploading is not None and method == "PUT" and url.host in UPLOAD_HOSTS
+
+
+def _allowed(url, host, method):
+    if method in ("GET", "HEAD"):
+        return host in TOKEN_HOSTS or host.endswith(SUBDOMAINS)
+    return host in TOKEN_HOSTS or _is_upload(url, method)
 
 
 def check_url(url, resolve=resolve_addresses, method="GET"):
@@ -175,8 +191,11 @@ def check_url(url, resolve=resolve_addresses, method="GET"):
         raise EgressRefused(f"refused: only port 443 is allowed (host {host!r})")
     if url.userinfo:
         raise EgressRefused(f"refused: a user name in the address (host {host!r})")
-    allowed = host in TOKEN_HOSTS or host.endswith(SUBDOMAINS) or _is_upload(url, method)
-    if not HOST_NAME.fullmatch(host) or not allowed:
+    if not HOST_NAME.fullmatch(host) or not _allowed(url, host, method):
+        if _uploading is not None and method not in ("GET", "HEAD"):
+            # the host alone: the address holds a signature
+            _uploading.refused = host
+            logger.warning("upload refused: %s to host %r is not allowed", method, host)
         raise EgressRefused(f"refused: host {host!r} is not allowed")
     try:
         addresses = resolve(host)

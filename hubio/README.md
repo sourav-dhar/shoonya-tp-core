@@ -49,16 +49,19 @@ JSON; columns typed by `schema.json`, a column of mixed values being text) and c
   repository's visibility. For texts written by the community, manual gating is turned on **before** any data goes up
   (and the push fails if the Hub does not turn it on).
 - **Ours.** An existing repository is written into only when it still has this name, and is empty, or its head is the
-  commit of the last push Django heard of, or carries the tag of an earlier push whose answer never came.
+  commit of the last push Django heard of, or was left by an earlier push whose answer never came: it carries that
+  version's tag, or (no tag made yet) that version's commit title and the manifest that was sent.
 - **One commit** with `parent_commit` set to the head that was checked, which also removes the previous version's
   Parquet files, then the tag `shoonya-export-<version>`. Other files of the repository are left alone.
-- **Again.** A push that runs a second time finds its files at the head and only makes the missing tag.
+- **Again.** A push that runs a second time finds its files at the head, turns the gate on again if a community
+  export lost it, and only makes the missing tag.
 - **Not late.** A message is committed only within 30 minutes of Django's checks (`not_after`).
 - **Upload.** Parquet files go by the Git LFS protocol (Xet is off), whose storage is on Amazon S3: while a push runs,
   and only then, `PUT` requests may go to the hosts of `egress.UPLOAD_HOSTS`, without any credential. One upload has 30
-  minutes.
+  minutes. Every other request that is not a `GET` or a `HEAD` goes to `huggingface.co` or the dataset viewer only.
+  An address the guard refuses ends the push with `upload_host`, and the log names the host (never the address).
 - `export_heartbeat` when a push starts and every minute, so that an import waiting behind it is not taken for lost.
-- The answer is `export_pushed` (commit, tag, the files and their hashes) or `export_failed(job_id, code, on_hub)`;
+- The answer is `export_pushed` (commit, tag, the files and their hashes) or `export_failed(job_id, attempt, code, on_hub)`;
   `on_hub` says that the commit may have been made. Django has the words for each code.
 
 ## Raw files

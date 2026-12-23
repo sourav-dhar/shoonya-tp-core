@@ -73,6 +73,7 @@ class PushCase(ExportRouteCase):
     def refused(self, job, user=None, says=None):
         before = HubExportJob.objects.filter(pk=job.pk).values().get()
         self.send.reset_mock()
+        self.to_hubio.reset_mock()
         with self.assertRaises(export_push.PushRefused) as caught:
             export_push.request_push(job.pk, user or self.owner)
         self.assertEqual(HubExportJob.objects.filter(pk=job.pk).values().get(), before)

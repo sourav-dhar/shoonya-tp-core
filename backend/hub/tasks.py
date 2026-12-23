@@ -38,5 +38,5 @@ def export_pushed(job_id, result):
 
 
 @worker.task("hub.tasks.export_failed")
-def export_failed(job_id, code, on_hub):
-    export_push.failed(job_id, code, on_hub)
+def export_failed(job_id, attempt, code, on_hub):
+    export_push.failed(job_id, attempt, code, on_hub)

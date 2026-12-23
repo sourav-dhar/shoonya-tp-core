@@ -212,6 +212,10 @@ class HubExportJob(models.Model):
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
     )
     push_requested_at = models.DateTimeField(null=True, blank=True)
+    #: how often its push was asked for: hub-io's failure names the attempt it answers
+    push_attempt = models.PositiveIntegerField(default=0)
+    #: the git blob id of the manifest that was last sent, to know our own commit when its answer was lost
+    manifest_blob_id = models.CharField(max_length=40, blank=True, default="")
     #: when ``celery-hub`` took it to send it to hub-io
     push_sent_at = models.DateTimeField(null=True, blank=True)
     #: hub-io's last sign of life while it pushes

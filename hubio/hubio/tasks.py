@@ -7,7 +7,7 @@ A job task answers with a heartbeat when it starts and every minute while it wor
 `hub.tasks.job_failed(job_id, code, message)`. The message is one of `viewer.MESSAGES`: the text of an error never
 leaves this container. The cancel flag of the job is looked at before every call to Hugging Face.
 
-A push (`hubio/export.py`) sends `hub.tasks.export_heartbeat` when it starts and every minute, and answers with `export_pushed` or `export_failed(job_id, code, on_hub)`. It uses the write
+A push (`hubio/export.py`) sends `hub.tasks.export_heartbeat` when it starts and every minute, and answers with `export_pushed` or `export_failed(job_id, attempt, code, on_hub)`. It uses the write
 token, `HUB_WRITE_TOKEN`, and no other. It may be handed out again: it then finds its own files in the repository.
 
 A fetch keeps its last answer in Redis for a day. Its message can be handed out again (the Django side sends a silent
@@ -192,5 +192,5 @@ def push(spec):
         code, on_hub = export.failure(error)
         # only the kind of the error: its text can quote what was read or sent
         logger.warning("hub export %s failed: %s (%s)", job_id, code, type(error).__name__)
-        answer = ["hub.tasks.export_failed", [job_id, code, on_hub]]
+        answer = ["hub.tasks.export_failed", [job_id, spec["attempt"], code, on_hub]]
     send_back(*answer)

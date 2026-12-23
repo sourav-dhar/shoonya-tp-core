@@ -47,6 +47,7 @@ NOT_ALLOWED = "Only an organisation owner or Admin can push an export."
 NOT_BUILT = "Only an export that is built and not yet pushed can be pushed."
 FILES_GONE = "The files of this export are no longer there as they were built. Build it again."
 BAD_NAMESPACE = "This server does not export into that namespace."
+NEWER_ON_HUB = "A newer export of this repository has reached Hugging Face, or may have: push that one, or build again."
 ALREADY_RUNNING = "Another export of your organisation is not finished yet."
 NOT_STARTED = "The push could not be started. Try again later."
 NOT_PREPARED = "The export could not be prepared for the push."
@@ -66,6 +67,7 @@ FAILURES = {
     "gate_failed": "Gated access could not be turned on for this repository: nothing was pushed.",
     "not_accessible": "Hugging Face did not accept the write token for this repository.",
     "network": "Hugging Face could not be reached.",
+    "upload_host": "Hugging Face asked for an upload to a host hub-io does not allow. hub-io's log names the host.",
     "tag_taken": "The tag of this version already stands on another commit of the repository.",
     "storage": "The storage for Hugging Face jobs is full.",
     "timeout": "The push took too long.",
@@ -95,6 +97,10 @@ def check(job):
         return [FILES_GONE]
     if job.target.repo_id.split("/")[0] not in settings.HUB_EXPORT_NAMESPACES:
         return [BAD_NAMESPACE]
+    # an older build would put back what a newer one left out: a person who said no since, a withdrawn record
+    newer = HubExportJob.objects.filter(HubExportJob.on_hub(), target_id=job.target_id, pk__gt=job.pk)
+    if newer.exists():
+        return [NEWER_ON_HUB]
     reasons = export_jobs.stale(job)
     licensing = manifest["licensing"]
     # every push goes to a private repository
@@ -127,11 +133,14 @@ def request_push(job_id, user):
             job.state = HubExportJob.PUSHING
             job.push_requested_by = user
             job.push_requested_at = timezone.now()
+            job.push_attempt += 1
             job.push_sent_at = None
+            job.push_heartbeat_at = None
             job.error_message = ""
             job.save(
                 update_fields=[
-                    "version", "state", "push_requested_by", "push_requested_at", "push_sent_at", "error_message"
+                    "version", "state", "push_requested_by", "push_requested_at", "push_attempt", "push_sent_at",
+                    "push_heartbeat_at", "error_message",
                 ]
             )
     except IntegrityError as error:
@@ -239,6 +248,9 @@ def _prepare(job):
         raise PushRefused(FILES_GONE)
     readme = _card(job, json.loads(schema))
     jobfiles.write_new(job.job_key, CARD_FILE, readme)
+    # kept before the message leaves: without the answer, this is how the commit is known again
+    job.manifest_blob_id = hashlib.sha1(b"blob %d\x00" % len(manifest) + manifest).hexdigest()
+    HubExportJob.objects.filter(pk=job.pk).update(manifest_blob_id=job.manifest_blob_id)
     written = {export_bundle.MANIFEST_FILE: manifest, CARD_FILE: readme}
     return dict(
         {name: job.manifest_json["files"][name] for name in (export_bundle.ROWS_FILE, export_bundle.SCHEMA_FILE)},
@@ -253,13 +265,17 @@ def _spec(job, files):
         "job_key": job.job_key,
         "repo_id": job.target.repo_id,
         "version": job.version,
+        "attempt": job.push_attempt,
         # texts of the community: the repository is gated as well as private
         "community": bool(job.manifest_json["licensing"]["community_written"]),
-        "unconfirmed": sorted(
-            earlier.filter(may_be_on_hub=True, version__isnull=False)
+        "unconfirmed": [
+            {"version": version, "manifest_blob": blob}
+            for version, blob in earlier.filter(may_be_on_hub=True, version__isnull=False)
             .exclude(state=HubExportJob.PUSHED)
-            .values_list("version", flat=True)
-        ),
+            .exclude(manifest_blob_id="")
+            .order_by("version")
+            .values_list("version", "manifest_blob_id")
+        ],
         "not_after": int((timezone.now() + PUSH_WITHIN).timestamp()),
         "files": files,
     }
@@ -344,14 +360,20 @@ def pushed(job_id, result):
     jobfiles.remove(job.job_key)
 
 
-def failed(job_id, code, on_hub):
-    if code not in contract.load()["$defs"]["push_failure"]["enum"]:
+def failed(job_id, attempt, code, on_hub):
+    if code not in contract.load()["$defs"]["push_failure"]["enum"] or job_id > _MAX_ID:
         return
     with transaction.atomic():
-        job = _awaited(job_id)
-        if job is not None and job.state == HubExportJob.PUSHING:
-            logger.warning("hub export %s: push failed: %s", job.pk, code)
-            _give_back(job.pk, FAILURES[code], on_hub)
+        job = HubExportJob.objects.select_for_update().filter(pk=int(job_id)).first()
+        if job is None or job.version is None or job.state == HubExportJob.PUSHED:
+            return
+        if attempt != job.push_attempt or job.state != HubExportJob.PUSHING:
+            # an answer nobody waits for ends nothing; what it says about the Hub is kept
+            if on_hub:
+                HubExportJob.objects.filter(pk=job.pk).update(may_be_on_hub=True)
+            return
+        logger.warning("hub export %s: push failed: %s", job.pk, code)
+        _give_back(job.pk, FAILURES[code], on_hub)
 
 
 def reap():

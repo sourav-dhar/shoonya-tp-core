@@ -91,6 +91,7 @@ class HubExportJobAdmin(admin.ModelAdmin):
         "version",
         "push_requested_by",
         "push_requested_at",
+        "push_attempt",
         "commit_sha",
         "pushed_files",
         "pushed_at",
