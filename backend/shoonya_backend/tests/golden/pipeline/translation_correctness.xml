@@ -21,11 +21,11 @@
   <View>
     <Header value="Adequacy: how much of the meaning is kept?" size="4"/>
     <Choices name="q_adequacy" toName="f_translation" choice="single-radio" showInline="true" required="true" requiredMessage="Please answer: Adequacy: how much of the meaning is kept?">
-      <Choice value="1 - Not equivalent, very little in common" alias="1"/>
-      <Choice value="2 - Some details shared, not equivalent" alias="2"/>
-      <Choice value="3 - Mostly equivalent, minor details differ" alias="3"/>
-      <Choice value="4 - Near-equivalent, nothing major missing" alias="4"/>
-      <Choice value="5 - Exactly equivalent in meaning" alias="5"/>
+      <Choice value="1 - Not equivalent, very little in common" alias="1" hotkey="1"/>
+      <Choice value="2 - Some details shared, not equivalent" alias="2" hotkey="2"/>
+      <Choice value="3 - Mostly equivalent, minor details differ" alias="3" hotkey="3"/>
+      <Choice value="4 - Near-equivalent, nothing major missing" alias="4" hotkey="4"/>
+      <Choice value="5 - Exactly equivalent in meaning" alias="5" hotkey="5"/>
     </Choices>
   </View>
   <View>
@@ -39,14 +39,14 @@
   <View visibleWhen="choice-selected" whenTagName="q_is_correct" whenChoiceValue="has_errors,wrong">
     <Header value="Kinds of error" size="4"/>
     <Choices name="q_error_types" toName="f_translation" choice="multiple">
-      <Choice value="Mistranslation" alias="mistranslation"/>
-      <Choice value="Omission" alias="omission"/>
-      <Choice value="Addition" alias="addition"/>
-      <Choice value="Grammar" alias="grammar"/>
-      <Choice value="Spelling" alias="spelling"/>
-      <Choice value="Terminology" alias="terminology"/>
-      <Choice value="Left untranslated" alias="untranslated"/>
-      <Choice value="Wrong script" alias="wrong_script"/>
+      <Choice value="Mistranslation" alias="mistranslation" hotkey="6"/>
+      <Choice value="Omission" alias="omission" hotkey="7"/>
+      <Choice value="Addition" alias="addition" hotkey="8"/>
+      <Choice value="Grammar" alias="grammar" hotkey="9"/>
+      <Choice value="Spelling" alias="spelling" hotkey="0"/>
+      <Choice value="Terminology" alias="terminology" hotkey="q"/>
+      <Choice value="Left untranslated" alias="untranslated" hotkey="t"/>
+      <Choice value="Wrong script" alias="wrong_script" hotkey="a"/>
     </Choices>
   </View>
 </View>

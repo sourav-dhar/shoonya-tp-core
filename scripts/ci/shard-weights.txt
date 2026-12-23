@@ -18,12 +18,14 @@ shoonya_backend.tests.test_pipeline_advice_hooks 20.0
 shoonya_backend.tests.test_pipeline_agreement 1.0
 shoonya_backend.tests.test_pipeline_card 3.0
 shoonya_backend.tests.test_pipeline_carry 8.0
+shoonya_backend.tests.test_pipeline_choice_keys 6.0
 shoonya_backend.tests.test_pipeline_contacts 2.0
 shoonya_backend.tests.test_pipeline_custom_export 0.1
 shoonya_backend.tests.test_pipeline_demo_rows 0.1
 shoonya_backend.tests.test_pipeline_evolution 8.0
 shoonya_backend.tests.test_pipeline_evolution_routes 90.0
 shoonya_backend.tests.test_pipeline_export_bundle 30.0
+shoonya_backend.tests.test_pipeline_export_jobs 40.0
 shoonya_backend.tests.test_pipeline_export_routes 40.0
 shoonya_backend.tests.test_pipeline_generator 7.8
 shoonya_backend.tests.test_pipeline_hub_files 12.0
@@ -31,6 +33,7 @@ shoonya_backend.tests.test_pipeline_hub_import 35.0
 shoonya_backend.tests.test_pipeline_hub_ingest 30.0
 shoonya_backend.tests.test_pipeline_hub_results 10.1
 shoonya_backend.tests.test_pipeline_joins 0.4
+shoonya_backend.tests.test_pipeline_licenses 0.1
 shoonya_backend.tests.test_pipeline_migrations 34.0
 shoonya_backend.tests.test_pipeline_models 90.7
 shoonya_backend.tests.test_pipeline_normalise 0.3
@@ -41,10 +44,12 @@ shoonya_backend.tests.test_pipeline_results 0.2
 shoonya_backend.tests.test_pipeline_schema_routes 65.0
 shoonya_backend.tests.test_pipeline_size 5.6
 shoonya_backend.tests.test_pipeline_spec 2.5
+shoonya_backend.tests.test_pipeline_stats_route 20.0
 shoonya_backend.tests.test_pipeline_strings 11.2
 shoonya_backend.tests.test_pipeline_task_data 0.0
 shoonya_backend.tests.test_pull_double_assign 16.0
 shoonya_backend.tests.test_sampling_seed 28.1
+shoonya_backend.tests.test_supercheck_recheck 6.0
 shoonya_backend.tests.test_task_list_plan 16.0
 shoonya_backend.tests.test_upload_robustness 52.0
 shoonya_backend.tests.test_wave2_flows 12.5

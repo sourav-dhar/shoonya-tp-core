@@ -200,6 +200,13 @@ class SchemaDiffThrottle(_UserRateThrottle):
     rate = os.getenv("SCHEMA_DIFF_THROTTLE", "30/min")
 
 
+class SchemaStatsThrottle(_UserRateThrottle):
+    """The statistics of a custom project read all its annotations when they are not cached."""
+
+    scope = "schema_stats"
+    rate = os.getenv("SCHEMA_STATS_THROTTLE", "30/min")
+
+
 class HubJobThrottle(_UserRateThrottle):
     """Each new hub job makes hub-io call Hugging Face, whose limits the whole server shares."""
 

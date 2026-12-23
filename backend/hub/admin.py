@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import ContributionExclusion, HubImportJob
+from .models import ConsentAttestation, ContributionExclusion, HubExportJob, HubImportJob
 
 
 @admin.register(HubImportJob)
@@ -55,3 +55,57 @@ class ContributionExclusionAdmin(admin.ModelAdmin):
         if not change:
             obj.created_by = request.user
         super().save_model(request, obj, form, change)
+
+
+class ConsentAttestationInline(admin.StackedInline):
+    model = ConsentAttestation
+    fields = ("text_version", "text", "attested_by", "attested_by_user_id", "attested_at")
+    readonly_fields = fields
+    extra = 0
+    can_delete = False
+
+    def has_add_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(HubExportJob)
+class HubExportJobAdmin(admin.ModelAdmin):
+    """For looking, not for changing (card P5-1b): an export, what it counted and who confirmed consent. Not the
+    repository's secret, the job key, internal record ids or the private copy."""
+
+    list_display = ("id", "state", "repository", "organization", "project", "created_by", "created_at")
+    list_filter = ("state",)
+    fields = readonly_fields = (
+        "state",
+        "repository",
+        "organization",
+        "project",
+        "created_by",
+        "created_at",
+        "started_at",
+        "finished_at",
+        "options_json",
+        "report_json",
+        "manifest_json",
+        "error_message",
+    )
+    inlines = [ConsentAttestationInline]
+
+    def repository(self, job):
+        return job.target.repo_id
+
+    def get_queryset(self, request):
+        found = super().get_queryset(request).select_related("target")
+        if request.user.is_superuser:
+            return found
+        return found.filter(organization_id=request.user.organization_id)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    # an export is the record of what was published and who confirmed consent for it
+    def has_delete_permission(self, request, obj=None):
+        return False

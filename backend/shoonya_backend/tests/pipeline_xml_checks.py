@@ -271,7 +271,9 @@ def check_texts(test, schema, root):
 
 
 def check_codes(test, schema, root):
-    """Names, codes, hotkeys, colours and condition values are the schema's, nothing more."""
+    """Names, codes, hotkeys, colours and condition values are the schema's, nothing more; every choice and label
+    has one key of its own (the owner's where given) as long as there are keys."""
+    from projects.annotation_schema.generator import KEY_ORDER
     from projects.annotation_schema.palette import COLOURS
 
     test.assertLessEqual(
@@ -282,22 +284,42 @@ def check_codes(test, schema, root):
     test.assertEqual(
         {n.attrib["name"] for n in root.iter() if "name" in n.attrib}, wanted_names
     )
-    codes, keys = [], []
+    codes, keys = [], {}
     for q in emitted_questions(schema):
         if q.type in ("single_choice", "multi_choice"):
             codes += [o.code for o in active(q.options)]
-            keys += [o.hotkey for o in active(q.options) if o.hotkey]
+            keys.update(
+                {
+                    ("q_" + q.name, o.code): o.hotkey
+                    for o in active(q.options)
+                    if o.hotkey
+                }
+            )
         elif q.type == "rating" and q.widget == "scale":
             codes += [str(n) for n in range(int(q.min), int(q.max) + 1)]
         elif q.type == "span_labels":
             codes += [o.code for o in active(q.labels)]
-            keys += [o.hotkey for o in active(q.labels) if o.hotkey]
+            keys.update(
+                {
+                    ("q_" + q.name, o.code): o.hotkey
+                    for o in active(q.labels)
+                    if o.hotkey
+                }
+            )
     test.assertEqual(
         [n.attrib["alias"] for n in root.iter() if n.tag in ("Choice", "Label")], codes
     )
-    test.assertEqual(
-        [n.attrib["hotkey"] for n in root.iter() if "hotkey" in n.attrib], keys
-    )
+    keyed = {
+        (block.attrib["name"], node.attrib["alias"]): node.attrib.get("hotkey")
+        for block in root.iter()
+        if block.tag in ("Choices", "Labels")
+        for node in block
+    }
+    test.assertEqual({at: keyed[at] for at in keys}, keys)
+    given = [key for key in keyed.values() if key is not None]
+    test.assertEqual(len(given), len(set(given)), "no key twice")
+    if len(given) < len(keyed):
+        test.assertLessEqual(set(KEY_ORDER), set(given), "a key was left unused")
     conditions = [
         ("q_" + q.visible_when.question, ",".join(q.visible_when.any_of))
         for q in emitted_questions(schema)

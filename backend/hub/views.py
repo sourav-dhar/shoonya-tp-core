@@ -43,7 +43,7 @@ from shoonya_backend.scope import (
 )
 from shoonya_backend.throttling import GlobalUserThrottle, HubJobThrottle
 
-from . import limits, messages, payload
+from . import findings, lifecycle, limits, messages, payload
 from .models import HubImportJob
 from .worker import HubOff
 
@@ -241,6 +241,11 @@ class HubImportJobViewSet(ScopedViewSetMixin, viewsets.GenericViewSet):
             job.revision_sha = check.revision_sha
             job.source_license = check.source_license
             job.gated = check.gated
+            job.source_public = (
+                not check.gated
+                and (check.inspect_json or {}).get("private") is False
+                and not findings.since(job.organization_id, job.repo_id, check.created_at).exists()
+            )
             if private:
                 job.options_json = dict(job.options_json, private=True)
         if job.kind == HubImportJob.IMPORT:

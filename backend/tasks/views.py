@@ -2382,6 +2382,9 @@ class AnnotationViewSet(
                             )
                             if supercheck_annotation.annotation_status == REJECTED:
                                 supercheck_annotation.annotation_status = UNVALIDATED
+                                # without its rejected answers, as a pull made it: the super check screens show the
+                                # row's own result when it has one, and the reviewer's correction otherwise
+                                supercheck_annotation.result = []
                                 supercheck_annotation.save()
                         except:
                             pass

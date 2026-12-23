@@ -200,9 +200,21 @@ class FrontMatterTests(SimpleTestCase):
                 render([own_row(1)], license=license_id, community_texts=True)
 
     def test_a_licence_the_card_does_not_know_is_refused(self):
-        for license_id in ("mit", "cc-by-nd-4.0", "cc-by-4.0\ntags: x", None):
+        for license_id in ("mit", "cc-by-nd-4.0", "cc-by-4.0\ntags: x", ""):
             with self.assertRaisesRegex(card.CardError, "licence"):
                 render(license=license_id)
+
+    def test_no_licence_is_granted_on_an_export_that_stays_private(self):
+        rows = [web_row(1, license_id="cc-by-sa-4.0"), web_row(2, license_id=""), own_row(3)]
+        front, body = split_card(render(rows, license=None))
+        self.assertEqual((front["license"], front["license_name"]), ("other", "see-the-dataset-card"))
+        self.assertIn("No licence is granted", body)
+        self.assertIn("must stay private", body)
+        # not one of ours: the only licences named are those of the sources
+        self.assertNotIn("creativecommons.org/licenses", body)
+        self.assertNotIn("**Labels and written answers** added in Shoonya: [", body)
+        with self.assertRaisesRegex(card.CardError, "CC BY-NC"):
+            render(rows, license=None, community_texts=True)
 
     def test_size_categories(self):
         for number, expected in (

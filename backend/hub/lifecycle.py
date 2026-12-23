@@ -13,7 +13,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from redis import RedisError
 
-from . import jobfiles, messages
+from . import export_jobs, jobfiles, messages
 from .models import HubImportJob
 from .worker import HubOff
 
@@ -219,8 +219,9 @@ def _keep_volume_in_budget():
     if not jobfiles.over_budget():
         return
     active = dict(HubImportJob.objects.filter(state__in=HubImportJob.ACTIVE_STATES).values_list("job_key", "pk"))
+    building = export_jobs.folders_in_use()
     for name, _ in list(jobfiles.entries()):
-        if name not in active:
+        if name not in active and name not in building:
             jobfiles.remove(name)
     if not jobfiles.over_budget():
         return
@@ -240,7 +241,10 @@ def clean_folders():
         ).values_list("job_key", "state", "finished_at")
     }
     age = FOLDER_KEPT.total_seconds()
+    exports = export_jobs.folders_to_keep([name for name, _ in found if JOB_KEY.fullmatch(name)])
     for name, changed_at in found:
+        if name in exports:
+            continue
         if name in jobs:
             state, finished_at = jobs[name]
             old = state in ENDED_STATES and finished_at is not None and now - finished_at > FOLDER_KEPT

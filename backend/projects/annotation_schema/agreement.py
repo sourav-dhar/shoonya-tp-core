@@ -19,6 +19,7 @@ values says nothing about agreement and is skipped.
 
 One ``question_stats`` call has a fixed allowance for comparing texts (``MAX_DISTANCE_WORK``), and two texts may
 differ over at most ``MAX_DISTANCE_CHARS`` characters; past either, ``mean_edit_distance`` is ``None`` with the reason.
+A ``deadline`` leaves out, with the reason ``OUT_OF_TIME``, every agreement value not yet started when it passes.
 
 Its input is what ``normalise.normalise_result`` returns, one dict per annotator. Choosing the annotations (annotator
 stage, submitted, projects with two or more annotators per task) is the caller's work.
@@ -26,6 +27,7 @@ stage, submitted, projects with two or more annotators per task) is the caller's
 Pure Python, no Django.
 """
 
+import time
 import unicodedata
 from collections import Counter
 from itertools import combinations
@@ -46,6 +48,7 @@ _STEP_WORK = 2700  # the fixed part of one character of the bit-parallel loop
 _READ_WORK = 100  # normalising and trimming one character
 _TOO_LONG = "texts too long to compare"
 _TOO_MUCH = "too much text to compare"
+OUT_OF_TIME = "too much to compute in time"
 
 
 # ---- Krippendorff's alpha ----
@@ -115,6 +118,25 @@ def krippendorff_alpha(units, level="nominal"):
         if c != k
     )
     return 1 - (observed / n) / (expected / (n * (n - 1)))
+
+
+def _alphas_of_choosing(units):
+    """``{code: alpha}`` of "chose it or not" over units of selections, in one pass over what was selected: with two
+    values only, ``observed`` of ``krippendorff_alpha`` is ``2 * sum(ones * others / (m - 1))`` over the units and
+    ``expected`` is ``2 * ones * others`` over all. A code nobody or everybody chose has none."""
+    total = 0
+    chosen, apart = Counter(), Counter()
+    for unit in units:
+        size = len(unit)
+        total += size
+        for code, ones in Counter(code for codes in unit for code in codes).items():
+            chosen[code] += ones
+            apart[code] += ones * (size - ones) / (size - 1)
+    return {
+        code: 1 - apart[code] * (total - 1) / (ones * (total - ones))
+        for code, ones in chosen.items()
+        if ones < total
+    }
 
 
 def percent_agreement(units):
@@ -284,12 +306,25 @@ def _mean_over_pairs(units, distance):
     return sum(found) / len(found) if found else None
 
 
-def _agreement(question, units, allowance):
-    """Metric name to ``{"value", "reason"}``; ``alpha_by_option`` holds one such pair per option code."""
+def within(window, at):
+    """Whether ``at`` is inside ``(since, until)``, either of which may be None."""
+    since, until = window
+    return (since is None or at >= since) and (until is None or at < until)
+
+
+def _agreement(question, units, times, windows, allowance, deadline):
+    """Metric name to ``{"value", "reason"}``; ``alpha_by_option`` holds one such pair per option code. ``windows``
+    maps an option code to when it could be chosen, for the codes that not every annotator could choose; ``times``
+    then says, unit for unit, when each value was handed in."""
+
+    def late():
+        return deadline is not None and time.monotonic() >= deadline
 
     def metric(compute):
         if len(units) < MIN_TASKS:
             return {"value": None, "reason": _TOO_FEW}
+        if late():
+            return {"value": None, "reason": OUT_OF_TIME}
         try:
             found = compute()
         except _Skipped as skipped:
@@ -302,16 +337,30 @@ def _agreement(question, units, allowance):
             "alpha": metric(lambda: krippendorff_alpha(units)),
         }
     if question.type == "multi_choice":
+        jaccard_mean = metric(lambda: _mean_over_pairs(units, jaccard))
+        shared = {}
+
+        def of_option(code):
+            window = windows.get(code)
+            if window is None:
+                if not shared and len(units) >= MIN_TASKS and not late():
+                    shared["alphas"] = _alphas_of_choosing(units)
+                return metric(lambda: shared["alphas"].get(code))
+            if late():
+                return metric(lambda: None)
+            # only who could choose it, or did all the same
+            kept = [
+                [v for v, at in zip(unit, ats) if code in v or within(window, at)]
+                for unit, ats in zip(units, times)
+            ]
+            kept = [unit for unit in kept if len(unit) > 1]
+            if len(kept) < MIN_TASKS:
+                return {"value": None, "reason": _TOO_FEW}
+            return metric(lambda: _alphas_of_choosing(kept).get(code))
+
         return {
-            "jaccard": metric(lambda: _mean_over_pairs(units, jaccard)),
-            "alpha_by_option": {
-                option.code: metric(
-                    lambda: krippendorff_alpha(
-                        [[option.code in chosen for chosen in unit] for unit in units]
-                    )
-                )
-                for option in question.options
-            },
+            "jaccard": jaccard_mean,
+            "alpha_by_option": {o.code: of_option(o.code) for o in question.options},
         }
     if question.type == "rating":
         return {
@@ -330,11 +379,23 @@ def _agreement(question, units, allowance):
     return {}
 
 
-def question_stats(schema, annotations_by_task, field_texts_by_task=None):
+def question_stats(
+    schema,
+    annotations_by_task,
+    field_texts_by_task=None,
+    handed_in_by_task=None,
+    option_windows=None,
+    deadline=None,
+):
     """Question name to ``{type, answers, tasks, pairs, counts, agreement}``, in schema order, retired ones included.
 
     ``annotations_by_task`` maps a task id to one ``normalise_result`` dict per annotator. ``field_texts_by_task`` maps
     it to the task data (``Task.data``); it is needed for a pre-filled question, to know what an unchanged box held.
+
+    ``option_windows`` maps ``(question name, option code)`` of a multiple choice to ``(since, until)``, for an option
+    added or deprecated while the project ran: its alpha covers only the annotations handed in while it could be
+    chosen, and those that hold it. ``handed_in_by_task`` then maps a task id to one time per annotation.
+    ``deadline`` is a ``time.monotonic()`` value, see the module docstring.
 
     ``answers`` and ``counts`` cover every annotation given; ``tasks`` and ``pairs`` only the tasks where two or more
     annotators answered the question, which is what ``agreement`` is computed from.
@@ -342,24 +403,36 @@ def question_stats(schema, annotations_by_task, field_texts_by_task=None):
     if not isinstance(schema, Schema):
         raise TypeError("question_stats takes a parsed Schema, not raw owner JSON")
     field_texts_by_task = field_texts_by_task or {}
+    option_windows = option_windows or {}
     allowance = _Allowance()
     stats = {}
     for question in schema.questions:
-        values, units = [], []
+        windows = {
+            o.code: option_windows[question.name, o.code]
+            for o in question.options
+            if (question.name, o.code) in option_windows
+        }
+        timed = question.type == "multi_choice" and bool(windows)
+        values, units, times = [], [], []
         for task, annotations in annotations_by_task.items():
             texts = field_texts_by_task.get(task) or {}
-            unit = [_answer_of(question, answers, texts) for answers in annotations]
-            unit = [value for value in unit if value is not None]
+            found = [_answer_of(question, answers, texts) for answers in annotations]
+            unit = [value for value in found if value is not None]
             values.extend(unit)
             if len(unit) > 1:
                 units.append(unit)
+                if timed:
+                    both = zip(found, handed_in_by_task[task])
+                    times.append([at for value, at in both if value is not None])
         stats[question.name] = {
             "type": question.type,
             "answers": len(values),
             "tasks": len(units),
             "pairs": sum(len(unit) * (len(unit) - 1) // 2 for unit in units),
             "counts": _counts(question, values),
-            "agreement": _agreement(question, units, allowance),
+            "agreement": _agreement(
+                question, units, times, windows, allowance, deadline
+            ),
         }
     return stats
 

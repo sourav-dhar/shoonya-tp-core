@@ -373,6 +373,32 @@ class QuestionStatsTests(SimpleTestCase):
         for name in ("count", "note", "corrected", "marks"):
             self.assertIsNone(found[name]["counts"], name)
 
+    def test_alpha_by_option_equals_alpha_of_each_option_alone(self):
+        codes = ["spam", "adult", "garbled"]
+        rng = random.Random(7)
+        for trial in range(20):
+            data = {
+                task: [
+                    answers(
+                        reasons=sorted(rng.sample(codes, rng.randint(0, trial % 4)))
+                    )
+                    for _ in range(rng.randint(2, 4))
+                ]
+                for task in range(40)
+            }
+            found = stats(data)["reasons"]["agreement"]["alpha_by_option"]
+            for code in codes:
+                expected = krippendorff_alpha(
+                    [
+                        [code in (one["reasons"] or []) for one in u]
+                        for u in data.values()
+                    ]
+                )
+                if expected is None:
+                    self.assertIsNone(found[code]["value"])
+                else:
+                    self.assertAlmostEqual(found[code]["value"], expected, msg=code)
+
     def test_multi_choice_per_option_alpha_and_jaccard(self):
         one = answers(reasons=["spam", "adult"])
         other = answers(reasons=["spam"])
