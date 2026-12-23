@@ -18,6 +18,9 @@ The maths is ``annotation_schema/agreement.py``; this module chooses what goes i
 * **When handed in** is ``annotated_at``, the first time: work sent back and handed in again keeps it, so it counts
   for the form of the first time and not for a question added in between, unless it holds an answer to it.
 
+* **Suggestions**: for a question with a ``suggestion_field``, over every task, answered or not: ``tasks``, how many
+  show a suggestion, and ``ignored``, how many values of the column are not an answer of the question (card P8-1).
+
 The answer is aggregate: no user, task, record or text is in it.
 
 **Bounds.** Tasks are read ``BATCH`` at a time, in task order, with three queries a batch. Reading stops after
@@ -30,7 +33,7 @@ import dataclasses
 import statistics
 import time
 
-from django.db.models import Q
+from django.db.models import F, Func, Q, TextField, Value
 from django.utils import timezone
 
 from tasks.models import (
@@ -53,6 +56,7 @@ from .annotation_schema.agreement import (
 )
 from .annotation_schema.normalise import normalise_result
 from .annotation_schema.spec import CHOICE_TYPES
+from .annotation_schema.suggestions import suggestion_of
 from .models import ProjectSchemaVersion
 
 CACHE_SECONDS = 300
@@ -300,13 +304,54 @@ def _options(question, counts):
     ]
 
 
+def _suggestion_counts(project, schema):
+    """``({question name: {"tasks", "ignored"}}, whether every task was read)`` for the questions that take a
+    suggestion. Only the values named are taken out of the task data, which holds whole documents."""
+    questions = [
+        q for q in schema.questions if q.suggestion_field is not None and not q.retired
+    ]
+    counts = {q.name: {"tasks": 0, "ignored": 0} for q in questions}
+    if not questions:
+        return counts, True
+    keys = ["f_" + q.suggestion_field for q in questions]
+    columns = {
+        "value_%d" % index: Func(
+            F("data"),
+            Value(key),
+            template="(%(expressions)s)",
+            arg_joiner=" ->> ",
+            output_field=TextField(),
+        )
+        for index, key in enumerate(keys)
+    }
+    rows = (
+        Task.objects.filter(project_id=project)
+        .order_by("pk")
+        .annotate(**columns)
+        .values_list(*columns)
+    )
+    deadline = time.monotonic() + BUDGET_SECONDS
+    for number, row in enumerate(rows.iterator(chunk_size=BATCH)):
+        if number and not number % BATCH and time.monotonic() >= deadline:
+            return counts, False
+        data = dict(zip(keys, row))
+        for question in questions:
+            found = suggestion_of(question, data, offered_only=True)
+            counts[question.name]["tasks"] += found.value is not None
+            counts[question.name]["ignored"] += found.ignored
+    return counts, True
+
+
 def project_stats(project, version):
     """The answer of the route, for the form in ``version``."""
     schema = version.parsed()
     read = _read(project, schema)
     stats, rates = _compare(schema, read, _windows(project, version))
-    complete = read.complete and not any(
-        _out_of_time(found["agreement"]) for found in stats.values()
+    suggestions, all_counted = _suggestion_counts(project, schema)
+    complete = (
+        read.complete
+        and all_counted
+        and not any(_out_of_time(found["agreement"]) for found in stats.values())
     )
     questions = []
     for question in schema.questions:
@@ -331,6 +376,8 @@ def project_stats(project, version):
                 "review": review,
             }
         )
+        if question.name in suggestions:
+            questions[-1]["suggestions"] = suggestions[question.name]
     return {
         "schema_version": version.version,
         "generated_at": timezone.now().strftime("%Y-%m-%dT%H:%M:%SZ"),

@@ -6,6 +6,10 @@ A row is a dict:
 * ``record_id``, ``external_id``, ``project_id``, ``schema_version``, ``task_id``, ``stage``, ``language``;
 * ``fields``: ``normalise.record_fields``; ``answers``: ``normalise.normalise_result``;
 * ``shown_fields``: ``normalise.shown_fields`` (may be left out when empty);
+* ``suggestions``: only when the form has a ``suggestion_field``, and then for every such question:
+  ``{"value", "score", "matches_answer", "ignored"}`` (``annotation_schema/suggestions.py``). ``matches_answer`` is
+  true or false when there are both a suggestion and a final answer, else null. The suggestion is not an answer: it
+  is not written into the dataset (``export_in_place``) or into the files of a Hugging Face export;
 * ``annotated_by``, ``reviewed_by``, ``super_checked_by``: user ids, never e-mails (internal downloads only);
 * ``source``: the keys of the record's ``source_json`` that the server itself writes (``_SOURCE_KEYS``). The name
   of an uploaded file is not one of them: it is whatever the uploader typed, a person's name or address included.
@@ -13,6 +17,9 @@ A row is a dict:
 
 JSONL writes the row as it is, so what may not leave the server must not be in it. CSV writes only the columns of
 ``csv_columns``: one per field and per question, named as the JSONL paths are.
+
+CSV has four columns per question with a suggestion: ``suggestions.<q>``, ``suggestion_scores.<q>``,
+``suggestion_matches.<q>`` and ``suggestions_ignored.<q>``.
 
 CSV is UTF-8 with a byte order mark (without it Excel reads Bengali and emoji as mojibake). Text that starts like
 a formula gets a leading apostrophe (``utils.csv_safe``), so in such a cell every span offset is one short of its
@@ -45,6 +52,7 @@ from tasks.models import (
 from utils.csv_safe import escape_row
 
 from .annotation_schema.normalise import normalise_result, record_fields, shown_fields
+from .annotation_schema.suggestions import matches_answer, suggestion_of
 from .models import REVIEW_STAGE, SUPERCHECK_STAGE, ProjectSchemaVersion
 
 #: tasks read (and, on export, locked) at a time
@@ -122,6 +130,35 @@ def _span_targets(schema):
     return [field.name for field in schema.fields if field.name in targets]
 
 
+#: the columns of a suggestion and the key of the row's entry each one holds
+_SUGGESTION_COLUMNS = (
+    ("suggestions.", "value"),
+    ("suggestion_scores.", "score"),
+    ("suggestion_matches.", "matches_answer"),
+    ("suggestions_ignored.", "ignored"),
+)
+
+
+def _suggested(schema):
+    return [q for q in schema.questions if q.suggestion_field is not None]
+
+
+def _suggestions(schema, texts, answers):
+    """``row["suggestions"]``."""
+    found = {}
+    for question in _suggested(schema):
+        suggestion = suggestion_of(question, texts)
+        found[question.name] = {
+            "value": suggestion.value,
+            "score": suggestion.score,
+            "matches_answer": matches_answer(
+                question, answers.get(question.name), suggestion.value
+            ),
+            "ignored": suggestion.ignored,
+        }
+    return found
+
+
 def csv_columns(schema):
     """The header: field and question names never clash with the row's own keys, being under a prefix."""
     return (
@@ -129,6 +166,11 @@ def csv_columns(schema):
         + ["fields." + field.name for field in schema.fields]
         + ["shown_fields." + name for name in _span_targets(schema)]
         + ["answers." + question.name for question in schema.questions]
+        + [
+            column + question.name
+            for question in _suggested(schema)
+            for column, _ in _SUGGESTION_COLUMNS
+        ]
         + list(_TAIL)
     )
 
@@ -153,6 +195,11 @@ def _csv_row(row, schema, shown_names):
         if question.type == "multi_choice" and answer is not None:
             answer = ";".join(answer)
         values.append(answer)
+    for question in _suggested(schema):
+        entry = (row.get("suggestions") or {}).get(question.name) or {}
+        for _, key in _SUGGESTION_COLUMNS:
+            value = entry.get(key)
+            values.append(";".join(value) if isinstance(value, list) else value)
     values += [row.get(key) for key in _TAIL]
     return escape_row([_cell(value) for value in values])
 
@@ -394,6 +441,9 @@ def iter_rows(project, internal=True, statuses=None, report=None, version=None):
             shown = shown_fields(schema, answers, fields, texts)
             if shown:
                 row["shown_fields"] = shown
+            suggestions = _suggestions(schema, texts, answers)
+            if suggestions:
+                row["suggestions"] = suggestions
             if internal:
                 row.update(_people(annotation, annotations))
             row["source"] = _source(record, schema)

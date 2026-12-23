@@ -16,6 +16,8 @@ put either back (same name or code)                   refused: see "Nothing come
 add a question or an option                           allowed
 a field: add, remove, ``source``, ``type``            refused (task data holds the fields' texts)
 a question's ``type``, ``target``, ``prefill_field``  refused (another name is another question)
+its ``suggestion_field``, ``suggestion_score_field``  refused: the download says for every answer whether it is the
+                                                      suggestion, so it must be the one that was shown
 another code under the label of a removed option      refused: a code is what the answers hold
 a rating's ``widget`` (scale or stars)                refused: the result type changes, old answers could not be saved
 rating and number bounds, ``integer``,                wider only
@@ -216,7 +218,7 @@ def _narrower(key, old, new):
 
 def _judge(key, old, new):
     """``(refusal, warning)`` for one changed key of a question."""
-    if key in ("target", "prefill_field"):
+    if key in ("target", "prefill_field", "suggestion_field", "suggestion_score_field"):
         return _IDENTITY, ""
     # the one setting that changes the type of the result item (``results._kind``)
     if key == "widget":

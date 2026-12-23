@@ -99,10 +99,12 @@ _COMMON_QUESTION_KEYS = (
     "visible_when",
     "publishable",
 )
+#: the fields a suggested answer and its score are read from (card P8-1, ``suggestions``)
+_SUGGESTION_KEYS = ("suggestion_field", "suggestion_score_field")
 _TYPE_KEYS = {
-    "single_choice": ("options", "layout"),
-    "multi_choice": ("options", "min_selected", "max_selected"),
-    "rating": ("min", "max", "widget", "scale_labels"),
+    "single_choice": ("options", "layout") + _SUGGESTION_KEYS,
+    "multi_choice": ("options", "min_selected", "max_selected") + _SUGGESTION_KEYS,
+    "rating": ("min", "max", "widget", "scale_labels") + _SUGGESTION_KEYS,
     "number": ("min", "max", "step", "integer"),
     "text": ("rows", "max_chars", "prefill_field", "placeholder"),
     "span_labels": ("labels", "multiple_labels_per_span", "max_spans"),
@@ -188,6 +190,9 @@ class Question:
     labels: Tuple[Option, ...] = ()
     multiple_labels_per_span: Optional[bool] = None
     max_spans: Optional[int] = None
+    # single_choice, multi_choice, rating: names of fields
+    suggestion_field: Optional[str] = None
+    suggestion_score_field: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -675,6 +680,8 @@ class _Parser:
             values = self.parse_text(node, path)
         elif qtype == "span_labels":
             values = self.parse_span_labels(node, path)
+        if qtype in CHOICE_TYPES or qtype == "rating":
+            values.update(self.parse_suggestion(node, path))
         default_publishable = True
         if qtype == "text":
             default_publishable = values.get("prefill_field") is not None
@@ -755,6 +762,33 @@ class _Parser:
         if question is None or values is None:
             return None
         return Condition(question, tuple(codes))
+
+    def parse_suggestion(self, node, path):
+        """Each names a field of any type; a score needs a suggestion to be the score of."""
+        found = {}
+        for key in _SUGGESTION_KEYS:
+            value = node.get(key)
+            if value is None:
+                continue
+            where = _join(path, key)
+            if type(value) is not str:
+                self.add(where, "wrong_type", "This must be text.")
+            elif self.fields_known and value not in self.field_types:
+                self.add(
+                    where, "unknown_reference", "There is no field with this name."
+                )
+            else:
+                found[key] = value
+        if (
+            node.get("suggestion_score_field") is not None
+            and node.get("suggestion_field") is None
+        ):
+            self.add(
+                _join(path, "suggestion_score_field"),
+                "bad_reference",
+                "A score needs a suggestion field.",
+            )
+        return found
 
     # -- question types --
     def parse_options(self, node, key, path, low, high):
@@ -1181,6 +1215,10 @@ def _question_dict(question):
         result["labels"] = [_option_dict(o) for o in question.labels]
         result["multiple_labels_per_span"] = question.multiple_labels_per_span
         result["max_spans"] = question.max_spans
+    # written only when used: a form without suggestions keeps its hash
+    for key in _SUGGESTION_KEYS:
+        if getattr(question, key) is not None:
+            result[key] = getattr(question, key)
     if question.retired:
         result["retired"] = True
     return result
