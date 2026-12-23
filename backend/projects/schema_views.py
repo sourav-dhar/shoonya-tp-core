@@ -15,6 +15,8 @@ object of ours.
                                      the project (404). Once there are annotations, only what
                                      ``annotation_schema/evolution.py`` allows (409 with the refused changes)
   POST /projects/<id>/schema/diff/   as publishing; 30/min per user. A dry run: nothing is stored
+  GET  /projects/<id>/schema/stats/  ``can_edit_project``, archived or not; 30/min per user. Aggregates only
+                                     (``schema_stats.py``), kept 5 minutes per project and form version
 
 (``GET /data/instances/<id>/columns/`` is with the other dataset routes, ``dataset/views.py``.)
 
@@ -24,6 +26,7 @@ body itself while it checks CSRF for a session login, before the view runs. Of a
 ``expected_version`` are read; version, author, form, hash and project are the server's.
 """
 
+from django.core.cache import cache
 from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.exceptions import APIException, NotFound
@@ -42,9 +45,10 @@ from shoonya_backend.throttling import (
     SchemaDiffThrottle,
     SchemaPreviewThrottle,
     SchemaPublishThrottle,
+    SchemaStatsThrottle,
 )
 
-from . import schema_usage
+from . import schema_stats, schema_usage
 from .annotation_schema import evolution, presets
 from .annotation_schema.body import BodyError, load_limited_json
 from .annotation_schema.errors import SchemaError
@@ -358,3 +362,27 @@ class SchemaRoutesMixin:
                 "usage_complete": complete,
             }
         )
+
+    @action(
+        detail=True,
+        methods=["get"],
+        url_path="schema/stats",
+        url_name="schema-stats",
+        throttle_classes=[GlobalUserThrottle, SchemaStatsThrottle],
+    )
+    def schema_answer_stats(self, request, pk=None):
+        """Answer counts, agreement, reviewer changes and median time of a custom project (spec B.9)."""
+        project = self.get_object()  # scoped: 404 outside the caller's projects
+        if not can_edit_project(request.user, project):
+            return Response(PERMISSION_ERROR, status=status.HTTP_403_FORBIDDEN)
+        version = None
+        if is_custom_project_type(project.project_type):
+            version = ProjectSchemaVersion.latest_for(project)
+        if version is None:
+            return Response(NO_SCHEMA_ERROR, status=status.HTTP_404_NOT_FOUND)
+        key = "schema-stats:%d:%d" % (project.pk, version.version)
+        answer = cache.get(key)
+        if answer is None:
+            answer = schema_stats.project_stats(project, version)
+            cache.set(key, answer, schema_stats.CACHE_SECONDS)
+        return Response(answer)

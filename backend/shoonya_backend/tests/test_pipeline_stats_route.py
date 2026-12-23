@@ -212,7 +212,9 @@ class ContentTests(StatsCase):
         self.assertEqual(decision["title"], "Keep this document?")
         self.assertEqual(decision["type"], "single_choice")
         self.assertIs(decision["retired"], False)
-        self.assertEqual(decision["review"], {"compared": 0, "changed": 0, "rate": None})
+        self.assertEqual(
+            decision["review"], {"compared": 0, "changed": 0, "rate": None}
+        )
         self.assertEqual(
             decision["agreement"]["alpha"],
             {"value": None, "reason": "fewer than 30 tasks with two or more answers"},
@@ -271,8 +273,8 @@ class ContentTests(StatsCase):
         agreement = self.question(self.read(), "decision")["agreement"]
         self.assertIsNone(agreement["alpha"]["reason"])
         self.assertTrue(0.5 < agreement["alpha"]["value"] < 1)
-        # tasks 0 and 2 differ
-        self.assertAlmostEqual(agreement["percent_agreement"]["value"], 28 / 30)
+        # only task 1 differs: tasks 0 and 2 are "drop" twice
+        self.assertAlmostEqual(agreement["percent_agreement"]["value"], 29 / 30)
         reasons = self.question(self.read(), "drop_reasons")["agreement"]
         self.assertEqual(
             sorted(reasons["alpha_by_option"])[:2], ["adult", "boilerplate"]
@@ -312,7 +314,9 @@ class PrefillTests(StatsCase):
         )
         self.review(self.answer(task, base), base + [box])
         corrected = self.question(self.read(), "corrected")
-        self.assertEqual(corrected["review"], {"compared": 1, "changed": 1, "rate": 1.0})
+        self.assertEqual(
+            corrected["review"], {"compared": 1, "changed": 1, "rate": 1.0}
+        )
         self.assertEqual(corrected["answers"], 1)
 
 
@@ -357,9 +361,7 @@ class LiveFormTests(StatsCase):
         parents = []
         for task in self.tasks:
             for user in (self.annotator, self.reviewer):
-                parents.append(
-                    self.answer(task, answers(), user, annotated_at=before)
-                )
+                parents.append(self.answer(task, answers(), user, annotated_at=before))
 
         def change(schema):
             schema["questions"].append(
