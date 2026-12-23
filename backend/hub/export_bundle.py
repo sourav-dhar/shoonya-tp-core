@@ -18,7 +18,8 @@ D3 and D5).
     anew for every export, or null.
 
 ``schema.json``
-    The publishable part of the form.
+    The publishable part of the form. A follow-up question asked only after an answer that is not published is
+    not published either. Marks and corrections made on a text that was changed since are left out.
 
 ``export_manifest.json``
     Counts, the sha256 and size of the two other files, sources and licences, what was left out, what contact removal
@@ -107,7 +108,8 @@ def build(
     """Write the bundle of ``project`` into ``folder`` and return a report.
 
     ``leave_out_fields``: names of fields of the form that do not go out, with the span and correction questions
-    that quote them, and every other field that reads the same column. ``credit_names``: the names of people who agreed to be credited, as they want them written.
+    that quote them, and every other field that reads the same column.
+    ``credit_names``: the names of people who agreed to be credited, as they want them written.
     ``id_secret`` (bytes): the same secret gives the same ``record_id`` again; drawn anew when left out.
     """
     version = _checked_project(project, requested_by)
