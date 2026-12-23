@@ -15,6 +15,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from hubio import columns, contract, egress, fetch, files, parquet, sampling, viewer
+from hubio.app import app
 from hubio.egress import HubHttp
 
 from conftest import Resolver
@@ -633,3 +634,128 @@ def test_other_formats_are_read_from_their_start_only(run, mode):
     hub = FakeFiles({"a.parquet": GOOD, "b.jsonl": jsonl(*some_rows(3))})
     assert failure(run(hub, options=options(mode=mode))) == "internal"
     assert hub.resolved == []
+
+
+# ---- a filtered sample takes its rows from all over (second review of pull request 54) ----
+
+
+SCORE = [{"column": "score", "op": "min", "value": 8}]  # keeps 2 rows in 10
+
+
+def where(run, key=JOB_KEY):
+    paths = sorted(run.dirs.path(key).glob("chunk-*.jsonl"), key=lambda path: int(path.stem.split("-")[1]))
+    rows = [json.loads(line) for path in paths for line in path.read_bytes().split(b"\n") if line]
+    return [(row["file"], row["row_index"]) for row in rows]
+
+
+def counted(run):
+    """The counts of the chunks, each chunk once (one that is sent again replaces itself)."""
+    chunks = {args[1]: args[2] for name, args in run.sent if name == "hub.tasks.ingest_chunk"}
+    total = {}
+    for message in chunks.values():
+        for key, value in message.items():
+            total[key] = total.get(key, 0) + value
+    return total
+
+
+@pytest.mark.parametrize("mode", ["spread", "random"])
+def test_one_row_group_is_sampled_all_over_and_by_the_seed(run, mode):
+    """Not its first matching rows, which would be `head` whatever the seed."""
+    data = made(texts(10_000), row_group_size=10_000)
+    taken = {}
+    for seed, key in ((1, JOB_KEY), (99, OTHER_KEY)):
+        chosen = options(mode=mode, row_cap=100, seed=seed, filters=SCORE)
+        assert summary(run(FakeFiles({"a.parquet": data}), options=chosen, job_key=key))["found"] == 100
+        got = [index for _, index in where(run, key)]
+        assert len(set(got)) == 100 and all(index % 10 >= 8 for index in got)
+        assert min(got) < 1000 and max(got) > 9000
+        taken[seed] = set(got)
+    assert len(taken[1] & taken[99]) < 50
+
+
+@pytest.mark.parametrize("mode", ["spread", "random"])
+def test_two_files_of_one_group_both_give_rows(run, mode):
+    hub = FakeFiles({
+        "a.parquet": made(texts(5000), row_group_size=5000),
+        "b.parquet": made(texts(5000, start=5000), row_group_size=5000),
+    })
+    assert summary(run(hub, options=options(mode=mode, row_cap=200, filters=SCORE)))["found"] == 200
+    got = where(run)
+    assert [number for number, _ in got].count(0) == 100 and [number for number, _ in got].count(1) == 100
+    for number in (0, 1):
+        assert max(index for file, index in got if file == number) > 4000
+
+
+@pytest.mark.parametrize("mode", ["spread", "random"])
+def test_no_row_group_fills_the_cap_when_others_have_rows(run, mode):
+    hub = FakeFiles({"a.parquet": made(texts(100_000), row_group_size=1000)})
+    assert summary(run(hub, options=options(mode=mode, row_cap=500, filters=SCORE)))["found"] == 500
+    groups = [index // 1000 for _, index in where(run)]
+    assert len(set(groups)) >= files.SPREAD_GROUPS and max(map(groups.count, set(groups))) <= 25
+
+
+def uneven():
+    """20 row groups of 500 rows; only the first and, a little, the others have rows the filter keeps."""
+    scores = [9 if n < 500 or n % 500 < 3 else 0 for n in range(10_000)]
+    table = texts(10_000).set_column(2, "score", pa.array(scores, pa.int64()))
+    return made(table, row_group_size=500)
+
+
+@pytest.mark.parametrize("mode", ["spread", "random"])
+def test_the_cap_is_reached_when_one_row_group_has_most_of_the_rows(run, mode):
+    """A second look at the groups that have more: only then is a group downloaded again."""
+    messages = run(FakeFiles({"a.parquet": uneven()}), options=options(mode=mode, row_cap=300, filters=SCORE))
+    assert summary(messages)["found"] == 300
+    got = [index for _, index in where(run)]
+    assert len(set(got)) == 300 and sum(1 for index in got if index >= 500) == 19 * 3
+    assert counts(messages)["fetched"] == 10_000 and counts(messages)["filtered_out"] == 10_000 - 500 - 57
+
+
+@pytest.mark.parametrize("mode", ["spread", "random"])
+def test_fewer_rows_than_the_cap_are_all_taken(run, mode):
+    messages = run(FakeFiles({"a.parquet": uneven()}), options=options(mode=mode, row_cap=2000, filters=SCORE))
+    assert summary(messages)["found"] == 557 and len(set(where(run))) == 557
+    assert counts(messages)["fetched"] == 10_000
+
+
+def test_the_rows_held_back_are_bounded_and_the_cap_still_reached(run, monkeypatch):
+    monkeypatch.setattr(files, "HELD_BYTES", 2000)
+    real, most = files.FileFetch._choose, []
+
+    def choose(self, *args):
+        picked = real(self, *args)
+        most.append(sum(len(entry[2]) for entry in picked[0]))
+        return picked
+
+    monkeypatch.setattr(files.FileFetch, "_choose", choose)
+    hub = FakeFiles({"a.parquet": made(texts(2000), row_group_size=2000)})
+    assert summary(run(hub, options=options(mode="spread", row_cap=200, filters=SCORE)))["found"] == 200
+    assert len(set(where(run))) == 200 and max(most) <= 2000 and len(most) > 1
+
+
+@pytest.mark.parametrize("crash_at", [1, 2, 9, 20, 29, 40])
+def test_a_filtered_sample_resumes_to_the_same_rows_and_counts(run, monkeypatch, crash_at):
+    """Killed between a chunk and the note of it, in the first look at a group and in the second."""
+
+    class Crash(BaseException):
+        pass
+
+    monkeypatch.setattr(fetch, "MAX_ROWS_PER_CHUNK", 7)
+    data = uneven()
+    chosen = options(mode="spread", row_cap=300, filters=SCORE)
+    assert summary(run(FakeFiles({"a.parquet": data}), options=chosen))["found"] == 300
+    whole, totals = where(run), counted(run)
+    del run.sent[:]
+    real = run._send
+
+    def die(name, args, queue):
+        real(name, args, queue)
+        if name == "hub.tasks.ingest_chunk" and args[1] == crash_at:
+            raise Crash
+
+    monkeypatch.setattr(app, "send_task", die)
+    with pytest.raises(Crash):
+        run(FakeFiles({"a.parquet": data}), options=chosen, job_key=OTHER_KEY)
+    monkeypatch.setattr(app, "send_task", real)
+    assert summary(run(FakeFiles({"a.parquet": data}), options=chosen, job_key=OTHER_KEY))["found"] == 300
+    assert where(run, OTHER_KEY) == whole and counted(run) == totals
