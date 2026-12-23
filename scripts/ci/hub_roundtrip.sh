@@ -49,8 +49,9 @@ start_hubio -e FAKE_HANG_AT=700
 ids=$(step prepare_command | tail -n 1)
 owner=${ids% *}
 dataset=${ids#* }
+# one block of 100 (not the default for so few rows): hub-io is still the one that hangs from row 700 on
 $COMPOSE run --rm -T web python manage.py hub_import --as-user "$owner" --dataset "$dataset" --repo fake/kokborok \
-    --config trp_Latn --split train --rows 50 --seed 7 --language Kokborok \
+    --config trp_Latn --split train --rows 50 --block-size 100 --seed 7 --language Kokborok \
     --text-column translation_trp --external-id-column id --accept-license --timeout 90
 step command_done
 
