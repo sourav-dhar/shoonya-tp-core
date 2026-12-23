@@ -12,7 +12,9 @@ object of ours.
                                      ``can_edit_project``
   POST /projects/<id>/schema/        ``can_edit_project``, not archived; 10/min per user. A version that reads a
                                      record column the active one does not also needs access to every dataset of
-                                     the project (404)
+                                     the project (404). Once there are annotations, only what
+                                     ``annotation_schema/evolution.py`` allows (409 with the refused changes)
+  POST /projects/<id>/schema/diff/   as publishing; 30/min per user. A dry run: nothing is stored
 
 (``GET /data/instances/<id>/columns/`` is with the other dataset routes, ``dataset/views.py``.)
 
@@ -37,12 +39,13 @@ from shoonya_backend.scope import (
 )
 from shoonya_backend.throttling import (
     GlobalUserThrottle,
+    SchemaDiffThrottle,
     SchemaPreviewThrottle,
     SchemaPublishThrottle,
 )
-from tasks.models import Annotation
 
-from .annotation_schema import presets
+from . import schema_usage
+from .annotation_schema import evolution, presets
 from .annotation_schema.body import BodyError, load_limited_json
 from .annotation_schema.errors import SchemaError
 from .annotation_schema.generator import generate_label_config
@@ -85,6 +88,46 @@ def _may_build_forms(user):
 
 def _refuse(message, code=status.HTTP_400_BAD_REQUEST, **extra):
     return Response(dict(message=message, **extra), status=code)
+
+
+def _change(change):
+    return {
+        "kind": change.kind,
+        "path": change.path,
+        "allowed": change.allowed,
+        "reason": change.reason,
+        "warning": change.warning,
+    }
+
+
+def _is_version_number(value):
+    # ``type`` and not ``isinstance``: true is an int in Python
+    return type(value) is int and value >= 0
+
+
+def _refuse_publisher(user, project):
+    """The answer to somebody who may not publish a new version of this project's questions, or None."""
+    if not can_edit_project(user, project):
+        return Response(PERMISSION_ERROR, status=status.HTTP_403_FORBIDDEN)
+    if project.is_archived:
+        return Response(PROJECT_IS_ARCHIVED_ERROR, status=status.HTTP_403_FORBIDDEN)
+    if not is_custom_project_type(project.project_type):
+        return Response(NO_SCHEMA_ERROR, status=status.HTTP_400_BAD_REQUEST)
+    return None
+
+
+def _require_datasets(user, project):
+    # a new column of the records appears in the tasks: the publisher must be allowed to read it (404)
+    for dataset_id in project.dataset_id.values_list("pk", flat=True):
+        require_dataset_access(user, dataset_id)
+
+
+def _stale(current):
+    return _refuse(
+        "The questions were changed in the meantime. Load them again, then publish.",
+        status.HTTP_409_CONFLICT,
+        current_version=current,
+    )
 
 
 def _problems(error):
@@ -225,30 +268,19 @@ class SchemaRoutesMixin:
                     "version", "created_at", "changes_json"
                 )
             ]
-            answer["has_annotations"] = Annotation.objects.filter(
-                task__project_id=project
-            ).exists()
+            answer["has_annotations"] = schema_usage.has_annotations(project)
         return Response(answer)
 
     def _publish_schema(self, request, project):
-        if not can_edit_project(request.user, project):
-            return Response(PERMISSION_ERROR, status=status.HTTP_403_FORBIDDEN)
-        if project.is_archived:
-            return Response(PROJECT_IS_ARCHIVED_ERROR, status=status.HTTP_403_FORBIDDEN)
-        if not is_custom_project_type(project.project_type):
-            return Response(NO_SCHEMA_ERROR, status=status.HTTP_400_BAD_REQUEST)
+        refusal = _refuse_publisher(request.user, project)
+        if refusal is not None:
+            return refusal
         data = request.data
         expected = data.get("expected_version")
-        # ``type`` and not ``isinstance``: true is an int in Python
-        if type(expected) is not int or expected < 0:
+        if not _is_version_number(expected):
             return _refuse(
                 "expected_version must be the number of the version you are changing."
             )
-
-        def require_new_columns():
-            # a new column of the records appears in the tasks: the publisher must be allowed to read it (404)
-            for dataset_id in project.dataset_id.values_list("pk", flat=True):
-                require_dataset_access(request.user, dataset_id)
 
         try:
             version = publish_next_schema_version(
@@ -256,10 +288,17 @@ class SchemaRoutesMixin:
                 data.get("schema"),
                 request.user,
                 expected,
-                require_new_columns,
+                lambda: _require_datasets(request.user, project),
             )
         except SchemaError as error:
             return _problems(error)
+        except evolution.EvolutionRefused as refused:
+            return _refuse(
+                "Some of these changes cannot be made now that there are annotations.",
+                status.HTTP_409_CONFLICT,
+                current_version=expected,
+                changes=[_change(change) for change in refused.changes],
+            )
         except PublishConflict as conflict:
             return _refuse(
                 conflict.message,
@@ -267,3 +306,55 @@ class SchemaRoutesMixin:
                 current_version=conflict.current_version,
             )
         return Response({"version": version.version}, status=status.HTTP_201_CREATED)
+
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="schema/diff",
+        url_name="schema-diff",
+        parser_classes=[LimitedJSONParser],
+        throttle_classes=[GlobalUserThrottle, SchemaDiffThrottle],
+    )
+    def schema_diff(self, request, pk=None):
+        """What publishing ``schema`` would change, whether it may, and how many annotations each question and
+        option is in. Nothing is stored. ``expected_version`` is optional and checked as by publishing.
+        """
+        project = self.get_object()  # scoped: 404 outside the caller's projects
+        refusal = _refuse_publisher(request.user, project)
+        if refusal is not None:
+            return refusal
+        data = request.data
+        expected = data.get("expected_version")
+        if expected is not None and not _is_version_number(expected):
+            return _refuse("expected_version must be the number of a version.")
+        previous = ProjectSchemaVersion.latest_for(project)
+        if previous is None:
+            return Response(NO_SCHEMA_ERROR, status=status.HTTP_404_NOT_FOUND)
+        if expected is not None and expected != previous.version:
+            return _stale(previous.version)
+        try:
+            parsed = parse_schema(data.get("schema"))
+            generate_label_config(parsed)
+            before = previous.parsed()
+            if {f.source for f in parsed.fields} - {f.source for f in before.fields}:
+                _require_datasets(request.user, project)
+            annotated = schema_usage.has_annotations(project)
+            used = schema_usage.labels_in_use(project, before) if annotated else set()
+            changes = evolution.diff(before, parsed, annotated, used)
+            allowed = all(change.allowed for change in changes)
+            if allowed:
+                generate_label_config(evolution.apply(before, parsed, annotated, used))
+        except SchemaError as error:
+            return _problems(error)
+        usage, answers, complete = schema_usage.usage_counts(project, before)
+        return Response(
+            {
+                "current_version": previous.version,
+                "has_annotations": annotated,
+                "allowed": allowed,
+                "changes": [_change(change) for change in changes],
+                "usage": usage,
+                "answers": answers,
+                "usage_complete": complete,
+            }
+        )

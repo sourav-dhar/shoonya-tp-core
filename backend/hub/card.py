@@ -440,13 +440,14 @@ def _sources(found, community_texts):
     text = ["## Sources"]
     rows = []
     for (repo, config, split, revision, license_id), number in sorted(found.sources.items()):
-        where = ", ".join(escape_markdown(part) for part in (config, split) if part)
+        # a row of an imported file has neither a subset nor a split
+        where = [escape_markdown(part) for part in (config, split) if part]
         if _COMMIT.fullmatch(revision) and _REPO_ID.fullmatch(repo):
-            where += ", commit [%s](https://huggingface.co/datasets/%s/tree/%s)" % (revision[:12], repo, revision)
+            where.append("commit [%s](https://huggingface.co/datasets/%s/tree/%s)" % (revision[:12], repo, revision))
         elif revision:
-            where += ", commit " + escape_markdown(revision)
+            where.append("commit " + escape_markdown(revision))
         license_text = escape_markdown(license_id) if license_id else "not known"
-        rows.append((_repo(repo), where, "%s, %s" % (license_text, _records(number))))
+        rows.append((_repo(repo), ", ".join(where), "%s, %s" % (license_text, _records(number))))
     if rows:
         text.append(_table(("Source dataset", "Subset, split, commit", "Licence, records"), rows))
     if found.own:

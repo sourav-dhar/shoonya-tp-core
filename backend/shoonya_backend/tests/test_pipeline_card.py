@@ -313,6 +313,14 @@ class LicenceTextTests(SimpleTestCase):
         self.assertEqual(front["license"], ["cc-by-4.0", "odc-by", "other"])
         self.assertIn("The licence of 1 record's text is not known", body)
 
+    def test_a_source_of_imported_files_has_no_subset_or_split(self):
+        rows = [web_row(1)]
+        source = rows[0]["source"]
+        del source["config"], source["split"]
+        source["file"] = "data/notes.txt"
+        _, body = split_card(render(rows))
+        self.assertIn("| commit [cccccccccccc](", body)
+
     def test_a_sources_own_card_may_set_further_terms(self):
         commoncrawl = "(https://commoncrawl.org/terms-of-use)"
         for text in (render(), community([own_row(1), web_row(2)])):

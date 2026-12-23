@@ -43,6 +43,12 @@ UNREADABLE = "The fetched rows could not be read."
 INCOMPLETE = "Some of the fetched rows could not be read."
 VOLUME_FULL = "The job was stopped: the storage for imports is full."
 FAILED_WITHOUT_TEXT = "The job failed."
+#: the answer to a check, by anyone but a superuser, of a repository that is private or not there: the two must read the
+#: same, or the server's read token would tell which private repositories exist
+NOT_SEEN = (
+    "Hugging Face has no such dataset or revision, or it is private. Private datasets can be imported by the server's "
+    "administrator only."
+)
 
 MAX_MESSAGE = 500
 # what a message of hub-io must not carry on to a person: addresses (signed ones hold a key), headers, tokens
@@ -63,6 +69,12 @@ def sanitise(message):
     text = _HEADER.sub("[removed]", text)
     text = _ADDRESS.sub("[address removed]", text)
     return text.strip()[:MAX_MESSAGE]
+
+
+def by_superuser(job):
+    """Whether a superuser asked for the job. The server's read token reads whatever its account can, so what is private
+    is for them alone (security review of pull request 48)."""
+    return job.created_by_id is not None and job.created_by.is_superuser
 
 
 def lock(job_id):

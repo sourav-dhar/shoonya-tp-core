@@ -40,13 +40,16 @@ class Hub:
     """Answers by path; `answers` maps "info", "splits", "size" and "rows" to a response or a function giving one."""
 
     def __init__(self, **answers):
-        self.answers = answers
+        # a dataset the viewer cannot show has its files listed (card P4-4a): none here
+        self.answers = {"tree": httpx2.Response(200, content=b"[]"), **answers}
         self.fake = FakeHub(self._route)
         self.slept = []
 
     def _route(self, request):
         path = request.url.path
-        if path.startswith("/api/datasets/"):
+        if "/tree/" in path:
+            name = "tree"
+        elif path.startswith("/api/datasets/"):
             name = "info"
         else:
             name = path.rsplit("/", 1)[-1]

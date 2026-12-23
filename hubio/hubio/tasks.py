@@ -1,5 +1,8 @@
 """Tasks hub-io runs: `ping`, `inspect`, `preview` and `fetch`.
 
+The server's read token, when there is one, is read from `HUB_READ_TOKEN` each time a job starts and goes into the
+HTTP client only (owner decision D2): never into a message, a file or a log line.
+
 A job task answers with a heartbeat when it starts and every minute while it works, then with its result or
 `hub.tasks.job_failed(job_id, code, message)`. The message is one of `viewer.MESSAGES`: the text of an error never
 leaves this container. The cancel flag of the job is looked at before every call to Hugging Face.
@@ -11,6 +14,7 @@ also after Django has removed the job's folder.
 
 import json
 import logging
+import os
 import threading
 import time
 from contextlib import contextmanager
@@ -18,7 +22,7 @@ from contextlib import contextmanager
 import redis
 from celery.exceptions import SoftTimeLimitExceeded
 
-from hubio import contract, egress, fetch, jobs, viewer
+from hubio import contract, egress, fetch, files, jobs, viewer
 from hubio.app import app, send_back
 
 logger = logging.getLogger(__name__)
@@ -35,9 +39,17 @@ def redis_client():
     return redis.Redis.from_url(app.conf.broker_url)
 
 
+def read_token():
+    """The read token of the server's settings, or None: everything public works without one."""
+    try:
+        return egress.clean_token(os.environ.get("HUB_READ_TOKEN"))
+    except egress.EgressRefused:
+        logger.warning("HUB_READ_TOKEN holds characters a token cannot have: reading without it")
+        return None
+
+
 def new_http():
-    """No token: only public datasets can be read (card P4-4 adds the read token)."""
-    return egress.HubHttp()
+    return egress.HubHttp(token=read_token())
 
 
 def new_job_dirs():
@@ -135,13 +147,23 @@ def _answer(name, spec, work, reply, keep=False):
         redis_client().set(key, json.dumps(answer), ex=ANSWER_SECONDS)
 
 
+def _inspect(http, spec):
+    found = viewer.inspect(http, spec)
+    if not found["viewer"]:  # its data files can be read instead
+        found["files"], truncated = files.listing(http, spec["repo_id"], found["revision_sha"])
+        if truncated:
+            found["files_truncated"] = True
+    return found
+
+
 def _fetch(http, spec):
-    return fetch.Fetch(http, spec, new_job_dirs(), send_back).run()
+    kind = files.FileFetch if "files" in spec else fetch.Fetch
+    return kind(http, spec, new_job_dirs(), send_back).run()
 
 
 @app.task(name="hubio.inspect")
 def inspect(spec):
-    _answer("hubio.inspect", spec, viewer.inspect, "hub.tasks.inspect_ready")
+    _answer("hubio.inspect", spec, _inspect, "hub.tasks.inspect_ready")
 
 
 @app.task(name="hubio.preview")

@@ -1,6 +1,7 @@
 """A made-up Hugging Face: the Hub API's repository information and the dataset viewer's `/splits`, `/size` and
-`/rows`, as a transport for httpx2. Used by the tests of `hubio.fetch` and by the worker of the round trip test
-(`fake_hub_worker.py`), so it must not import `conftest` (which blocks the network on import)."""
+`/rows`, and a repository of raw files (tree listing, `/resolve/`, the CDN), as transports for httpx2. Used by the
+tests of `hubio.fetch` and `hubio.files` and by the worker of the round trip test (`fake_hub_worker.py`), so it must
+not import `conftest` (which blocks the network on import)."""
 
 import json
 
@@ -102,3 +103,93 @@ class FakeHf:
             {"features": features, "rows": rows, "num_rows_total": self.num_rows, "partial": self.partial},
             revision=self.sha,
         )
+
+
+FILES_REPO = "fake/rawfiles"
+CDN = "us.aws.cdn.hf.co"
+
+
+class FakeFiles:
+    """A dataset the viewer cannot show: `files` maps a path to its bytes. `/resolve/` redirects to the CDN, as the Hub
+    does. With `token`, everything but the tree listing wants that token (the tree of a gated repository is public);
+    `private` wants it for the tree and the repository information too."""
+
+    def __init__(
+        self, files, sha=SHA, token=None, private=False, gated=False, page_size=1000, sizes=None, on_resolve=None,
+        on_cdn=None,
+    ):
+        self.files, self.sha, self.token, self.private, self.gated = dict(files), sha, token, private, gated
+        #: sizes the tree and `x-linked-size` claim, where they are not the true ones
+        self.sizes = sizes or {}
+        self.page_size, self.on_resolve, self.on_cdn = page_size, on_resolve, on_cdn
+        #: every request, the paths `/resolve/` was asked for, and the files the CDN served
+        self.requests, self.resolved, self.served = [], [], []
+        self.transport = httpx2.MockTransport(self.handle)
+
+    def _size(self, path):
+        return self.sizes.get(path, len(self.files[path]))
+
+    def _allowed(self, request):
+        return not self.token or request.headers.get("authorization") == f"Bearer {self.token}"
+
+    def handle(self, request):
+        self.requests.append(request)
+        host, path = request.url.host, request.url.path
+        if host == CDN:
+            name = list(self.files)[int(path.rsplit("/", 1)[1])]
+            self.served.append(name)
+            made = self.on_cdn(name) if self.on_cdn else None
+            return made if made is not None else httpx2.Response(200, content=self.files[name])
+        if host == "datasets-server.huggingface.co":
+            if (self.private or self.gated) and not self._allowed(request):
+                return answer({"error": "not accessible"}, 401, revision=None)
+            return answer({"error": "The dataset viewer is not available for this dataset."}, 501, revision=None)
+        if "/tree/" in path:
+            if self.private and not self._allowed(request):
+                return answer({"error": "Repository not found"}, 404, revision=None)
+            return self._tree(request)
+        if "/resolve/" in path:
+            name = path.split(f"/resolve/{self.sha}/", 1)[1]
+            self.resolved.append(name)
+            if not self._allowed(request):
+                return httpx2.Response(401, headers={"x-error-code": "GatedRepo"}, content=b"Access is restricted.")
+            made = self.on_resolve(name) if self.on_resolve else None
+            if made is not None:
+                return made
+            if name not in self.files:
+                return httpx2.Response(404, content=b"Entry not found")
+            number = list(self.files).index(name)
+            return httpx2.Response(
+                302,
+                headers={
+                    "location": f"https://{CDN}/blob/{number}?X-Amz-Signature=signed-address-secret",
+                    "x-linked-size": str(self._size(name)),
+                    "x-repo-commit": self.sha,
+                },
+                content=b"Found. Redirecting.",
+            )
+        if self.private and not self._allowed(request):
+            return answer({"error": "Repository not found"}, 401, revision=None)
+        return answer(
+            {
+                "sha": self.sha,
+                "private": self.private,
+                "gated": "auto" if self.gated else False,
+                "cardData": {"license": "odc-by"},
+            },
+            revision=None,
+        )
+
+    def _tree(self, request):
+        start = int(request.url.params.get("cursor", "0"))
+        names = list(self.files)
+        entries = [{"type": "directory", "path": "data", "size": 0, "oid": "0" * 40}] if not start else []
+        entries += [
+            {"type": "file", "path": name, "size": self._size(name), "oid": "1" * 40}
+            for name in names[start : start + self.page_size]
+        ]
+        headers = {"content-type": "application/json"}
+        if start + self.page_size < len(names):
+            following = f"https://huggingface.co{request.url.path}?recursive=true&cursor={start + self.page_size}"
+            headers["link"] = f'<{following}>; rel="next"'
+        return httpx2.Response(200, headers=headers, content=json.dumps(entries).encode())

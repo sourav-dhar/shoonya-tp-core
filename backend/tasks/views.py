@@ -31,7 +31,11 @@ from django.core.paginator import Paginator
 from drf_yasg.utils import swagger_auto_schema
 from shoonya_backend.pagination import CustomPagination, clamp_page, clamp_records
 from projects.decorators import is_org_owner
-from projects.label_config_source import is_custom_project_type, schema_write_lock
+from projects.label_config_source import (
+    answers_write_lock,
+    is_custom_project_type,
+    schema_write_lock,
+)
 from shoonya_backend.scope import (
     ScopedViewSetMixin,
     bounded_id_filter,
@@ -58,7 +62,12 @@ from tasks.serializers import (
     TaskAnnotationSerializer,
 )
 from tasks.utils import query_flower
-from tasks.result_checks import add_advice, refuse_or_clean_result
+from tasks.result_checks import (
+    add_advice,
+    refuse_or_clean_result,
+    results_for_screen,
+    sent_back_result,
+)
 from notifications.views import createNotification
 from notifications.utils import get_userids_from_project_id
 
@@ -258,6 +267,10 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
                         {"message": "You are not a part of this project"},
                         status=status.HTTP_400_BAD_REQUEST,
                     )
+
+        # the screens load an annotation from here: a custom project's screen is not given what it cannot show
+        annotations = list(annotations)
+        results_for_screen(project, annotations)
 
         # modifications for integrations of chitralekha UI
         if "enable_chitralekha_UI" in dict(request.query_params):
@@ -1760,12 +1773,14 @@ class AnnotationViewSet(
             return Response(
                 {"message": "Task does not exist"}, status=status.HTTP_404_NOT_FOUND
             )
-        # TODO: Correction annotation to be filled by validator
-        if "mode" in dict(request.data):
-            if request.data["mode"] == "review":
-                return self.create_review_annotation(request)
+        # custom project: not while its form is being changed, and one write of a task's annotations at a time
+        with answers_write_lock(task.project_id, task.pk):
+            # TODO: Correction annotation to be filled by validator
+            if "mode" in dict(request.data):
+                if request.data["mode"] == "review":
+                    return self.create_review_annotation(request)
 
-        return self.create_base_annotation(request)
+            return self.create_base_annotation(request)
 
     def create_base_annotation(self, request):
         task_id = request.data["task"]
@@ -1879,7 +1894,7 @@ class AnnotationViewSet(
             ret_status = status.HTTP_404_NOT_FOUND
             return Response(ret_dict, status=ret_status)
 
-        refusal = refuse_or_clean_result(request, task)
+        refusal = refuse_or_clean_result(request, task, parent=parent_annotation)
         if refusal is not None:
             return refusal
         annotation_response = super().create(request)
@@ -1902,6 +1917,15 @@ class AnnotationViewSet(
         return annotation_response
 
     def partial_update(self, request, pk=None):
+        try:
+            task = self.get_queryset().get(id=pk).task
+        except (Annotation.DoesNotExist, ValueError):
+            return self._save_annotation(request, pk)  # which answers 404
+        # custom project: everything, the stored rows included, is read after the locks are held
+        with answers_write_lock(task.project_id, task.pk):
+            return self._save_annotation(request, pk)
+
+    def _save_annotation(self, request, pk):
         try:
             annotation_obj = self.get_queryset().get(id=pk)
             task = annotation_obj.task
@@ -2340,7 +2364,9 @@ class AnnotationViewSet(
                     parent.review_notes = annotation.review_notes
                     if review_status == TO_BE_REVISED:
                         parent.annotation_status = TO_BE_REVISED
-                        parent.result = annotation.result
+                        parent.result = sent_back_result(
+                            task, parent.result, annotation.result
+                        )
                         task.task_status = INCOMPLETE
                         rev_loop_count = task.revision_loop_count
                         if not is_revised:
@@ -2541,7 +2567,9 @@ class AnnotationViewSet(
                     parent.supercheck_notes = annotation.supercheck_notes
                     if supercheck_status == REJECTED:
                         parent.annotation_status = REJECTED
-                        parent.result = annotation.result
+                        parent.result = sent_back_result(
+                            task, parent.result, annotation.result
+                        )
                         task.task_status = ANNOTATED
                         rev_loop_count = task.revision_loop_count
                         if not is_rejected:
