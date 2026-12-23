@@ -172,6 +172,11 @@ def _splits(http, repo_id, sha, closed, main):
     if not names:
         return []
     size = read("size")
+    # /splits also names the splits of a dataset whose conversion failed, of which no row can be read: its files are
+    # the only way in, and they are listed only when there are no splits
+    works = read("is-valid")
+    if works is not None and works.get("preview") is False and works.get("viewer") is False:
+        return []
     counts, estimates, partial = ({}, {}, False) if size is None else _sizes(size)
     splits = []
     for pair in names:
