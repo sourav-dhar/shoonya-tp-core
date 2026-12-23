@@ -207,7 +207,7 @@ def _read(project, schema):
 
 
 def _windows(project, version):
-    """When a question, ``(name, None)``, or an option, ``(name, code)``, was in the form: ``{key: (since, until)}``
+    """When a question, ``(name, None)``, or an option or span label, ``(name, code)``, was in the form: ``{key: (since, until)}``
     for those that were not from the first version to this one. ``since`` is its latest appearance (one taken out
     before the first annotation may have been put back), ``until`` when it was retired or deprecated."""
     since, until, before = {}, {}, None
@@ -221,7 +221,7 @@ def _windows(project, version):
         now = {}
         for question in schema["questions"]:
             now[question["name"], None] = question.get("retired")
-            for option in question.get("options") or ():
+            for option in question.get("options") or question.get("labels") or ():
                 now[question["name"], option["code"]] = option.get("deprecated")
         for key, gone in now.items():
             if before is not None and key not in before:
@@ -364,6 +364,25 @@ def project_stats(project, version):
     }
 
 
+def _condition_changes(project, version):
+    """``{question name: when its display condition last changed}``. Whoever answered before that may not have been
+    shown a question that today's condition would show them."""
+    changed, before = {}, {}
+    for created_at, schema in (
+        ProjectSchemaVersion.objects.filter(
+            project=project, version__lte=version.version
+        )
+        .order_by("version")
+        .values_list("created_at", "schema_json")
+    ):
+        for question in schema["questions"]:
+            name, condition = question["name"], question.get("visible_when")
+            if name in before and before[name] != condition:
+                changed[name] = created_at
+            before[name] = condition
+    return changed
+
+
 def _task_disagreements(schema, mine, task_ids, windows):
     """``(task id, number of annotators, question names)`` for each of ``task_ids``, in order; two queries."""
     rows = {}
@@ -404,20 +423,25 @@ def disagreements(project, version, after, page_size):
         **{key: window for key, window in windows.items() if key[1] is None},
         **_option_windows(windows),
     }
+    for name, at in _condition_changes(project, version).items():
+        since, until = windows.get((name, None), (None, None))
+        windows[name, None] = (max(since or at, at), until)
     deadline = time.monotonic() + DISAGREEMENT_SECONDS
     mine = Annotation.objects.filter(_submitted(), task__project_id=project)
-    tasks, checked, cursor, more = [], 0, after, True
-    while more:
-        # one more than a batch, to know whether another follows
-        ids = list(
-            mine.filter(task_id__gt=cursor)
-            .values("task_id")
-            .annotate(answers=Count("pk"))
-            .filter(answers__gte=2)
-            .order_by("task_id")
-            .values_list("task_id", flat=True)[: DISAGREEMENT_BATCH + 1]
-        )
-        batch = ids[:DISAGREEMENT_BATCH]
+    # looked up once; one more than may be read, to know whether another follows
+    ids = list(
+        mine.filter(task_id__gt=after)
+        .values("task_id")
+        .annotate(answers=Count("pk"))
+        .filter(answers__gte=2)
+        .order_by("task_id")
+        .values_list("task_id", flat=True)[: MAX_SCANNED + 1]
+    )
+    tasks, checked, cursor = [], 0, after
+    for start in range(0, min(len(ids), MAX_SCANNED), DISAGREEMENT_BATCH):
+        if start and time.monotonic() >= deadline:
+            break
+        batch = ids[start : min(start + DISAGREEMENT_BATCH, MAX_SCANNED)]
         for task_id, count, names in _task_disagreements(schema, mine, batch, windows):
             cursor = task_id
             checked += 1
@@ -425,13 +449,11 @@ def disagreements(project, version, after, page_size):
                 tasks.append(
                     {"task_id": task_id, "annotations": count, "questions": names}
                 )
-            if len(tasks) >= page_size or checked >= MAX_SCANNED:
+            if len(tasks) >= page_size:
                 break
-        more = bool(ids) and cursor < ids[-1]
-        if len(tasks) >= page_size or checked >= MAX_SCANNED:
+        if len(tasks) >= page_size:
             break
-        if time.monotonic() >= deadline:
-            break
+    more = bool(ids) and cursor < ids[-1]
     return {
         "schema_version": version.version,
         "questions": [

@@ -448,18 +448,50 @@ def _changed(question, before, after):
     return True
 
 
+def _offered(windows, name, code, at):
+    """Whether an annotation handed in ``at`` could choose ``code``."""
+    window = windows.get((name, code))
+    return window is None or within(window, at)
+
+
+def _places(question, value):
+    """Code to where it was given: the marked stretches of a label, or just "ticked" for an option."""
+    if question.type == "multi_choice":
+        return {code: {True} for code in value}
+    places = {}
+    for span in value:
+        for code in span["labels"]:
+            places.setdefault(code, set()).add((span["start"], span["end"]))
+    return places
+
+
 def _differ(question, values, windows):
-    """Whether ``values``, ``(answer, handed in at)`` of two or more annotators, are not all one answer."""
-    if question.type != "multi_choice":
+    """Whether ``values``, ``(answer, handed in at)`` of two or more annotators, are not all one answer, leaving out
+    what somebody was not offered."""
+    name = question.name
+    if question.type == "single_choice":
+        # two picks differ when at least one of the two people could have made the other's: not so when one choice
+        # was replaced by another in between
+        return any(
+            first != second
+            and (
+                _offered(windows, name, second, first_at)
+                or _offered(windows, name, first, second_at)
+            )
+            for (first, first_at), (second, second_at) in combinations(values, 2)
+        )
+    if question.type not in ("multi_choice", "span_labels"):
         first = values[0][0]
         return any(_changed(question, first, value) for value, _ in values[1:])
-    # an option differs when somebody ticked it and somebody who could have ticked it did not
-    for code in {code for value, _ in values for code in value}:
-        window = windows.get((question.name, code))
-        if any(
-            code not in value and (window is None or within(window, at))
-            for value, at in values
-        ):
+    held = [(_places(question, value), at) for value, at in values]
+    for code in {code for places, _ in held for code in places}:
+        # those who gave it, and those who could have and did not
+        compared = [
+            places.get(code, set())
+            for places, at in held
+            if code in places or _offered(windows, name, code, at)
+        ]
+        if any(other != compared[0] for other in compared[1:]):
             return True
     return False
 
@@ -468,13 +500,14 @@ def disagreeing_questions(schema, annotations, field_texts, handed_in, windows=N
     """The names, in form order, of the questions of one task that two annotators answered differently.
 
     ``annotations`` holds one ``normalise_result`` dict per annotator, ``handed_in`` when each was handed in, and
-    ``field_texts`` is the task data. ``windows`` maps ``(question name, None)`` or ``(question name, option code)``
-    to ``(since, until)`` for what was not in the form all along: whoever was not offered it is not read as having
-    left it empty.
+    ``field_texts`` is the task data. ``windows`` maps ``(question name, None)``, or ``(question name, code)`` of an
+    option or a span label, to ``(since, until)`` for what was not offered all along: whoever was not offered a
+    question is not read as having left it empty, and whoever was not offered a choice or a label is not said to
+    differ from someone who gave it.
 
-    As in ``question_stats``, only those who answered are compared, so a question one annotator left empty is not a
-    disagreement (nothing ticked and an unchanged pre-filled box are answers). A removed question is not compared, and
-    neither is free text without a pre-fill: two people are not expected to write the same comment.
+    As in ``question_stats``, only those who answered are compared (nothing ticked in an optional multiple choice and
+    an unchanged pre-filled box are answers). A removed question is not compared, and neither is free text without a
+    pre-fill: two people are not expected to write the same comment.
     """
     if not isinstance(schema, Schema):
         raise TypeError("disagreeing_questions takes a parsed Schema")

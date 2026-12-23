@@ -149,6 +149,56 @@ class ComparisonTests(SimpleTestCase):
         self.assertEqual(found, ["one"])
 
 
+class OptionWindowTests(SimpleTestCase):
+    """A choice or a label that one of two annotators was not offered."""
+
+    def setUp(self):
+        self.schema = parse_schema(FORM)
+        self.later = timezone.now()
+        self.earlier = self.later - timedelta(days=1)
+        self.changed = self.later - timedelta(hours=1)
+
+    def differ(self, first, second, windows):
+        return disagreeing_questions(
+            self.schema,
+            [first, second],
+            {"f_text": "shown text"},
+            [self.earlier, self.later],
+            windows,
+        )
+
+    def test_one_choice_replaced_by_another_is_no_disagreement(self):
+        replaced = {
+            ("one", "a"): (None, self.changed),
+            ("one", "b"): (self.changed, None),
+        }
+        self.assertEqual(self.differ(same(one="a"), same(one="b"), replaced), [])
+
+    def test_a_choice_the_other_was_offered_and_passed_over_is_one(self):
+        added = {("one", "b"): (self.changed, None)}
+        self.assertEqual(self.differ(same(one="a"), same(one="b"), added), ["one"])
+
+    def test_a_label_one_of_them_did_not_have_is_no_disagreement(self):
+        added = {("marks", "b"): (self.changed, None)}
+        first = same(marks=[mark(0, 3, "a")])
+        second = same(marks=[mark(0, 3, "a"), mark(4, 9, "b")])
+        self.assertEqual(self.differ(first, second, added), [])
+        both = same(marks=[mark(0, 3, "a", "b")])
+        self.assertEqual(self.differ(first, both, added), [])
+        self.assertEqual(self.differ(first, second, {}), ["marks"])
+
+    def test_marks_that_differ_on_a_label_both_had_are_one(self):
+        added = {("marks", "b"): (self.changed, None)}
+        first = same(marks=[mark(0, 3, "a")])
+        second = same(marks=[mark(0, 4, "a"), mark(4, 9, "b")])
+        self.assertEqual(self.differ(first, second, added), ["marks"])
+
+    def test_two_labels_on_one_mark_are_the_same_as_two_marks(self):
+        one = same(marks=[mark(0, 3, "a", "b")])
+        two = same(marks=[mark(0, 3, "a"), mark(0, 3, "b")])
+        self.assertEqual(self.differ(one, two, {}), [])
+
+
 class DisagreementCase(StatsCase):
     def setUp(self):
         super().setUp()
@@ -355,6 +405,15 @@ class PageTests(DisagreementCase):
         self.assertEqual(len(data["tasks"]), 20)
         self.assertEqual(data["next"], data["tasks"][-1]["task_id"])
 
+    def test_the_tasks_to_compare_are_looked_up_once_however_many_batches(self):
+        self.fill("=" * 7)
+        with mock.patch.object(schema_stats, "DISAGREEMENT_BATCH", 2):
+            with CaptureQueriesContext(connection) as queries:
+                data = self.page()
+        self.assertEqual(data["checked"], 7)
+        grouped = [q for q in queries.captured_queries if "GROUP BY" in q["sql"]]
+        self.assertEqual(len([q for q in grouped if "tasks_annotation" in q["sql"]]), 1)
+
     def test_the_number_of_queries_does_not_grow_with_the_tasks(self):
         def count():
             with CaptureQueriesContext(connection) as queries:
@@ -466,6 +525,79 @@ class LiveFormTests(DisagreementCase):
         self.assertEqual(
             self.listed(self.page()), [(self.tasks[1].pk, ["drop_reasons"])]
         )
+
+
+class ConditionTests(DisagreementCase):
+    """A condition that was widened while the project ran: who answered before was not shown the question."""
+
+    EXTRA = {
+        "name": "extra",
+        "title": "Extra",
+        "type": "multi_choice",
+        "visible_when": {"question": "decision", "any_of": ["drop"]},
+        "options": [{"code": "news", "label": "News"}],
+    }
+
+    def test_nothing_ticked_is_not_read_into_who_was_not_shown_the_question(self):
+        schema = presets.preset_json(self.preset)
+        schema["questions"].append(self.EXTRA)
+        response = self.publish(self.owner, self.project, schema)
+        self.assertEqual(response.status_code, 201, response.content)
+        before = timezone.now()
+        self.answer(self.tasks[0], answers("keep"), annotated_at=before)
+
+        schema["questions"][-1] = dict(
+            self.EXTRA,
+            visible_when={"question": "decision", "any_of": ["drop", "keep"]},
+        )
+        response = self.publish(self.owner, self.project, schema, expected=2)
+        self.assertEqual(response.status_code, 201, response.content)
+        news = item("extra", "choices", {"choices": ["news"]})
+        self.answer(
+            self.tasks[0],
+            answers("keep") + [news],
+            self.reviewer,
+            annotated_at=timezone.now(),
+        )
+        self.assertEqual(self.page()["tasks"], [])
+
+        # both after the change: nothing ticked is an answer
+        for user, result in (
+            (self.annotator, answers("keep")),
+            (self.reviewer, answers("keep") + [news]),
+        ):
+            self.answer(self.tasks[1], result, user, annotated_at=timezone.now())
+        self.assertEqual(self.listed(self.page()), [(self.tasks[1].pk, ["extra"])])
+
+
+class SpanTests(DisagreementCase):
+    preset = "entity_spans"
+
+    def mark(self, start, end, text, label):
+        value = {"start": start, "end": end, "text": text, "labels": [label]}
+        return item("entities", "labels", value)
+
+    def test_a_label_added_later_is_not_held_against_who_did_not_have_it(self):
+        task = self.more_tasks(1, {"f_text": "Agartala has tigers"})[0]
+        place = self.mark(0, 8, "Agartala", "place")
+        before = timezone.now()
+        self.answer(task, [place], annotated_at=before)
+
+        schema = presets.preset_json(self.preset)
+        schema["questions"][0]["labels"].append({"code": "animal", "label": "Animal"})
+        response = self.publish(self.owner, self.project, schema)
+        self.assertEqual(response.status_code, 201, response.content)
+        animal = self.mark(13, 19, "tigers", "animal")
+        self.answer(task, [place, animal], self.reviewer, annotated_at=timezone.now())
+        self.assertEqual(self.page()["tasks"], [])
+
+        self.answer(
+            task,
+            [self.mark(0, 8, "Agartala", "person")],
+            self.checker,
+            annotated_at=timezone.now(),
+        )
+        self.assertEqual(self.listed(self.page()), [(task.pk, ["entities"])])
 
 
 class PrefillTests(DisagreementCase):
