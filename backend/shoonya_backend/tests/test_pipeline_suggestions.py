@@ -10,6 +10,7 @@ import csv
 import io
 import json
 from types import SimpleNamespace
+from unittest import mock
 
 from django.core.cache import cache
 from django.test import SimpleTestCase
@@ -17,7 +18,7 @@ from django.test import SimpleTestCase
 from dataset.document_records import clean_cell
 from dataset.models import DocumentRecord
 from hub.export_bundle import _public_form
-from projects import custom_export
+from projects import custom_export, schema_stats
 from projects.annotation_schema import evolution, presets
 from projects.annotation_schema.errors import SchemaError
 from projects.annotation_schema.generator import generate_label_config
@@ -221,6 +222,17 @@ class ReadingTests(SimpleTestCase):
         self.check("topics", '["news"', None, ignored=1)
         self.check("topics", "[" * 100000, None, ignored=1)
 
+    def test_more_or_fewer_choices_than_the_question_takes(self):
+        data = form()
+        data["questions"][1].update(min_selected=2, max_selected=2)
+        schema = parse_schema(data)
+        # such a suggestion could never be the answer: nothing of it is used, and every value of it is counted
+        self.check("topics", "news;law", ["news", "law"], schema=schema)
+        self.check("topics", "news", None, ignored=1, schema=schema)
+        self.check("topics", "news;sport;law", None, ignored=3, schema=schema)
+        self.check("topics", "news;art", None, ignored=2, schema=schema)
+        self.check("topics", "", None, schema=schema)
+
     def test_a_list_column_as_an_import_stores_it(self):
         stored, _ = clean_cell(["sport", "news"])
         self.check("topics", stored, ["news", "sport"])
@@ -312,12 +324,55 @@ class EvolutionTests(SimpleTestCase):
             {("questions.decision.suggestion_score_field", False)},
         )
 
+    #: changes that alter what a column says, with the path refused for each
+    READING = (
+        (
+            0,
+            lambda q: q["options"].append({"code": "maybe", "label": "Maybe"}),
+            "decision.options.maybe",
+        ),
+        (1, lambda q: q["options"].pop(), "topics.options.law"),
+        (1, lambda q: q.update(min_selected=1), "topics.min_selected"),
+        (1, lambda q: q.update(max_selected=2), "topics.max_selected"),
+        (2, lambda q: q.update(max=10), "quality.max"),
+        (2, lambda q: q.update(min=0), "quality.min"),
+    )
+
+    def test_how_a_column_is_read_is_fixed_once_there_are_answers(self):
+        # an earlier answer would be compared with a suggestion its annotator was never shown
+        for position, change, path in self.READING:
+            after = form()
+            change(after["questions"][position])
+            self.assertEqual(
+                self.changes(form(), after, True), {("questions." + path, False)}, path
+            )
+            self.assertEqual(
+                {ok for _, ok in self.changes(form(), after, False)}, {True}, path
+            )
+            # without a suggestion the same change is as free as it was
+            plain = copy.deepcopy(FORM)
+            change(plain["questions"][position])
+            self.assertEqual(
+                {ok for _, ok in self.changes(FORM, plain, True)}, {True}, path
+            )
+
+    def test_a_limit_of_several_choices_is_fixed_in_both_directions(self):
+        before = form()
+        before["questions"][1].update(min_selected=1, max_selected=2)
+        self.assertEqual(
+            self.changes(before, form(), True),
+            {
+                ("questions.topics.min_selected", False),
+                ("questions.topics.max_selected", False),
+            },
+        )
+
     def test_other_changes_of_such_a_question_are_allowed(self):
         after = form()
         after["questions"][0]["title"] = "Keep it?"
-        self.assertEqual(
-            self.changes(form(), after, True), {("questions.decision.title", True)}
-        )
+        after["questions"][0]["options"][0]["label"] = "Keep it"
+        after["questions"][0]["options"].reverse()
+        self.assertEqual({ok for _, ok in self.changes(form(), after, True)}, {True})
 
     def test_a_new_question_may_have_one_and_a_retired_one_keeps_it(self):
         after = form()
@@ -622,6 +677,60 @@ class StatsTests(SuggestionCase):
             self.assertNotIn("suggestions", question)
 
 
+class GoneTests(SuggestionCase):
+    """What is no longer in the form is not on the screen and not counted; the answers keep their comparison."""
+
+    def stats(self, project):
+        cache.clear()
+        data = self.get("/projects/%d/schema/stats/" % project.pk).json()
+        return {q["name"]: q for q in data["questions"]}
+
+    def next_version(self, project, schema):
+        ProjectSchemaVersion.from_schema(
+            project, 2, schema, "<View/>", server_managed=True
+        ).save()
+
+    def test_a_retired_question(self):
+        project, tasks = self.make()
+        self.answer(tasks[0], "drop")
+        stored = form()
+        stored["questions"][0]["retired"] = True
+        self.next_version(project, stored)
+        data = self.get("/task/%d/suggestions/" % tasks[0].pk).json()
+        self.assertEqual(sorted(data["suggestions"]), ["quality", "topics"])
+        second = self.get("/task/%d/suggestions/" % tasks[1].pk).json()
+        self.assertEqual(second["ignored"], 2)  # "art" and 4.5, no longer "maybe"
+        self.assertNotIn("suggestions", self.stats(project)["decision"])
+        row = next(custom_export.iter_rows(project))
+        self.assertIs(row["suggestions"]["decision"]["matches_answer"], True)
+
+    def test_a_deprecated_option(self):
+        # no publish makes one for such a question, so the version is stored directly
+        project, tasks = self.make()
+        self.answer(tasks[0], "drop")
+        stored = form()
+        stored["questions"][0]["options"][1]["deprecated"] = True
+        stored["questions"][0]["options"].append({"code": "bin", "label": "Bin"})
+        self.next_version(project, stored)
+        data = self.get("/task/%d/suggestions/" % tasks[0].pk).json()
+        self.assertNotIn("decision", data["suggestions"])
+        self.assertEqual(data["ignored"], 1)
+        self.assertEqual(
+            self.stats(project)["decision"]["suggestions"], {"tasks": 0, "ignored": 2}
+        )
+        row = next(custom_export.iter_rows(project))
+        self.assertIs(row["suggestions"]["decision"]["matches_answer"], True)
+
+    def test_counting_that_runs_out_of_time_says_so(self):
+        project, _ = self.make()
+        with mock.patch.object(schema_stats, "BUDGET_SECONDS", 0):
+            cache.clear()
+            data = self.get("/projects/%d/schema/stats/" % project.pk).json()
+        self.assertFalse(data["complete"])
+        counted = {q["name"]: q for q in data["questions"]}["topics"]["suggestions"]
+        self.assertEqual(counted, {"tasks": 1, "ignored": 0})  # the first task only
+
+
 class PublishTests(SuggestionCase):
     def publish(self, project, schema, expected=1):
         throttling.store.clear()
@@ -640,6 +749,12 @@ class PublishTests(SuggestionCase):
             self.get(url).json()["suggestions"]["decision"]["value"], "drop"
         )
         self.answer(tasks[0], "drop")
+        more = form()
+        more["questions"][0]["options"].append({"code": "maybe", "label": "Maybe"})
+        response = self.publish(project, more, expected=2)
+        self.assertEqual(response.status_code, 409, response.content[:600])
+        row = next(custom_export.iter_rows(project))
+        self.assertIs(row["suggestions"]["decision"]["matches_answer"], True)
         response = self.publish(project, copy.deepcopy(FORM), expected=2)
         self.assertEqual(response.status_code, 409, response.content[:600])
         refused = {c["path"] for c in response.json()["changes"] if not c["allowed"]}
