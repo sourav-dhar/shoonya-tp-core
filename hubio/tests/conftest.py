@@ -102,6 +102,9 @@ class FakeRedis:
     def exists(self, key):
         return 1 if key in self.data else 0
 
+    def delete(self, key):
+        self.data.pop(key, None)
+
 
 @pytest.fixture
 def resolver():

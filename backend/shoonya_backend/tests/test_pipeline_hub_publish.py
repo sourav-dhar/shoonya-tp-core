@@ -20,6 +20,7 @@ from hub.worker import MAINTENANCE, HubOff, app
 from projects.models import Project
 from tasks.models import Annotation
 
+from . import test_pipeline_export_bundle as bundle
 from .test_pipeline_export_bundle import choice, typed
 from .test_pipeline_export_jobs import URL
 from .test_pipeline_export_push import PushCase
@@ -455,6 +456,51 @@ class HistoryTests(PublishCase):
         self.assertEqual(len(job.row_digests), 1)
         self.assertRegex(job.row_digests[0], r"^[0-9a-f]{32}$")
         self.assertNotIn(job.row_digests[0], str(self.detail(job)))
+
+
+class HistoryContactTests(PublishCase):
+    """A form whose own words hold a contact: they go into ``schema.json``, which the digests of the rows do not see."""
+
+    INSTRUCTIONS = "Questions? Write to secret.person@private.example or call +91 98765 43210."
+
+    def setUp(self):
+        form = dict(bundle.FORM, instructions=self.INSTRUCTIONS)
+        patch = mock.patch.object(bundle, "FORM", form)
+        patch.start()
+        self.addCleanup(patch.stop)
+        super().setUp()
+        # only a row without a contact goes out: the rows of the two versions are the same
+        self.tasks[0].task_status = "incomplete"
+        self.tasks[0].save()
+        self.done(1)
+
+    def versions(self, first, second):
+        one = self.pushed(self.built(options={"remove_contacts": first}))
+        two = self.pushed(self.built(options={"remove_contacts": second}))
+        self.assertEqual(one.row_digests, two.row_digests)
+        self.acknowledge(two)
+        return two
+
+    def test_contacts_that_an_earlier_version_left_in(self):
+        job = self.versions(False, True)
+        response = self.not_published(job, "new repository")
+        self.assertIn("contact", response.json()["message"])
+
+    def test_removal_on_both_times(self):
+        self.assertEqual(self.publish_it(self.versions(True, True)).status_code, 202)
+
+    def test_removal_that_is_off_now_hides_nothing_the_history_shows(self):
+        self.assertEqual(self.publish_it(self.versions(False, False)).status_code, 202)
+
+
+class HistoryWithoutContactsTests(PublishCase):
+    def test_removal_turned_on_with_nothing_to_remove(self):
+        self.tasks[0].task_status = "incomplete"
+        self.tasks[0].save()
+        self.done(1)
+        self.pushed(self.built(options={"remove_contacts": False}))
+        job = self.ready(self.built(options={"remove_contacts": True}))
+        self.assertEqual(self.publish_it(job).status_code, 202)
 
 
 class RepeatTests(PublishCase):

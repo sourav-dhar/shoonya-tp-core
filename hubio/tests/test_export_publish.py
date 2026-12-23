@@ -11,7 +11,7 @@ import pytest
 
 from hubio import contract, egress, publish, tasks
 
-from conftest import Resolver
+from conftest import FakeRedis, Resolver
 from fake_hub_repos import Repo
 from test_export_push import REPO, TOKEN, Push
 
@@ -28,6 +28,8 @@ class Publish(Push):
         self.commit_sha = self.done()["commit_sha"]
         self.hub.repos[SOURCE.lower()] = Repo(SOURCE, private=False, license="odc-by")
         self.hub.allow_visibility = True
+        self.redis = FakeRedis()
+        monkeypatch.setattr(tasks, "redis_client", lambda: self.redis)
         monkeypatch.setattr(
             tasks, "new_anonymous_http",
             lambda: egress.HubHttp(transport=self.hub.transport, resolve=Resolver(), sleep=lambda seconds: None),
@@ -270,6 +272,197 @@ def test_a_published_repository_whose_source_changed_says_that_it_is_open(hub):
     hub.forget()
     assert hub.refused(visibility="public") == ("source_changed", True)
     assert hub.hub.settings == []
+
+
+# ---- a gate that was taken away for "public" comes back when anything fails ----
+
+
+def open_and_gated(hub):
+    """A repository published as gated, approved by hand: what a later "public" starts from."""
+    hub.changed()
+    hub.forget()
+
+
+def after_the_gate_is_off(hub, what):
+    def hook(request):
+        if json.loads(request.content) == {"gated": False}:
+            return what()
+
+    hub.hub.hooks["settings"] = hook
+
+
+def test_a_commit_that_arrives_while_the_gate_comes_off_brings_it_back(hub):
+    open_and_gated(hub)
+    after_the_gate_is_off(hub, lambda: hub.repo().commit("by hand") and None)
+    assert hub.refused(visibility="public") == ("repo_changed", True)
+    assert hub.state() == (False, "manual")
+    assert hub.hub.settings == [{"gated": False}, {"gated": "manual"}]
+
+
+def test_a_read_back_that_fails_once_brings_the_gate_back(hub):
+    open_and_gated(hub)
+    failed = []
+
+    def once(request):
+        if hub.hub.settings and not failed:
+            failed.append(True)
+            raise httpx2.ConnectError("down")
+
+    hub.hub.hooks["info"] = once
+    assert hub.refused(visibility="public") == ("network", True)
+    assert hub.state() == (False, "manual")
+
+
+def test_a_hub_that_stops_answering_reads_is_closed_as_far_as_it_goes(hub):
+    open_and_gated(hub)
+
+    def down(request):
+        if hub.hub.settings:
+            raise httpx2.ConnectError("down")
+
+    hub.hub.hooks["info"] = down
+    assert hub.refused(visibility="public") == ("network", True)
+    assert {"gated": "manual"} in hub.hub.settings and {"visibility": "private"} in hub.hub.settings
+    assert hub.repo().private is True and hub.repo().gated == "manual"
+
+
+def test_a_removal_of_the_gate_whose_answer_never_came_is_undone(hub):
+    open_and_gated(hub)
+    lose(hub, {"gated": False})
+    assert hub.refused(visibility="public") == ("network", True)
+    assert hub.state() == (False, "manual")
+
+
+def test_a_gate_that_does_not_come_back_makes_the_repository_private(hub):
+    open_and_gated(hub)
+
+    def stuck(request):
+        body = json.loads(request.content)
+        if body == {"gated": False}:
+            hub.repo().commit("by hand")
+        elif body == {"gated": "manual"}:
+            return httpx2.Response(200, json={})  # accepted and not done
+
+    hub.hub.hooks["settings"] = stuck
+    assert hub.refused(visibility="public") == ("repo_changed", False)
+    assert hub.repo().private is True
+
+
+def test_the_gate_is_not_taken_away_for_a_message_that_grew_old(hub, monkeypatch):
+    open_and_gated(hub)
+    real, late = time.time, []
+    hub.hub.hooks["public_info"] = lambda request: late.append(3600)  # asking the sources took an hour
+    monkeypatch.setattr(publish.time, "time", lambda: real() + sum(late))
+    assert hub.refused(visibility="public") == ("expired", True)
+    assert hub.hub.settings == [] and hub.state() == (False, "manual")
+
+
+def test_a_private_repository_keeps_its_gate_when_public_fails(hub):
+    hub.repo().gated = "manual"
+
+    def stuck(request):
+        if json.loads(request.content) == {"visibility": "public"}:
+            return httpx2.Response(200, json={})
+
+    hub.hub.hooks["settings"] = stuck
+    assert hub.refused(visibility="public") == ("visibility_failed", False)
+    assert hub.state() == (True, "manual")
+
+
+# ---- delivered again after the process died ----
+
+
+class Died(BaseException):
+    """The process is gone: nothing of this delivery runs any more."""
+
+
+def die(hub, monkeypatch, body, **changes):
+    """A delivery that dies right after the settings call with `body` was done."""
+    settings = hub.hub._settings
+
+    def killed(repo, request):
+        settings(repo, request)
+        if json.loads(request.content) == body:
+            raise Died()
+        return httpx2.Response(200, json={})
+
+    with monkeypatch.context() as patch:
+        patch.setattr(publish._Publication, "undo", lambda self: None)
+        hub.hub._settings = killed
+        with pytest.raises(Died):
+            hub.publish(**changes)
+    hub.hub._settings = settings
+    hub.forget()
+    assert hub.redis.data, "nothing says that a change had begun"
+
+
+def test_delivered_again_after_the_gate_came_off_and_the_head_moved(hub, monkeypatch):
+    open_and_gated(hub)
+    die(hub, monkeypatch, {"gated": False}, visibility="public")
+    hub.repo().commit("by hand")
+    assert hub.refused(visibility="public") == ("repo_changed", True)
+    assert hub.state() == (False, "manual") and not hub.redis.data
+
+
+def test_delivered_again_after_the_repository_opened_and_a_source_changed(hub, monkeypatch):
+    die(hub, monkeypatch, {"visibility": "public"})
+    hub.source().license = "cc-by-nc-4.0"
+    assert hub.refused() == ("source_changed", False)
+    assert hub.repo().private is True and not hub.redis.data
+
+
+def test_delivered_again_and_old_with_the_gate_half_changed(hub, monkeypatch):
+    hub.repo().gated = "manual"
+    die(hub, monkeypatch, {"gated": False}, visibility="public")
+    assert hub.state() == (True, False)
+    assert hub.refused(visibility="public", not_after=0) == ("expired", False)
+    assert hub.state() == (True, "manual")
+
+
+def test_delivered_again_and_everything_was_done(hub, monkeypatch):
+    die(hub, monkeypatch, {"visibility": "public"})
+    hub.changed()
+    assert hub.hub.settings == [] and hub.state() == (False, "manual") and not hub.redis.data
+
+
+@pytest.mark.parametrize("how", ["the broker says so", "a change had begun"])
+def test_delivered_again_and_the_first_read_fails(hub, monkeypatch, how):
+    if how == "the broker says so":
+        monkeypatch.setattr(tasks, "redelivered", lambda task: True)
+    else:
+        die(hub, monkeypatch, {"visibility": "public"})
+
+    def down(request):
+        raise httpx2.ConnectError("down")
+
+    hub.hub.hooks["info"] = down
+    assert hub.refused() == ("network", True)
+
+
+def test_a_first_delivery_whose_first_read_fails_says_nothing_of_being_open(hub):
+    def down(request):
+        raise httpx2.ConnectError("down")
+
+    hub.hub.hooks["info"] = down
+    assert hub.refused() == ("network", False)
+
+
+def test_nothing_is_left_behind_once_there_is_an_answer(hub):
+    hub.changed()
+    assert not hub.redis.data
+    hub.hub.hooks["settings"] = lambda request: httpx2.Response(400, json={})
+    hub.refused(visibility="public")
+    assert not hub.redis.data
+
+
+def test_the_broker_marks_a_message_delivered_again():
+    task = tasks.set_visibility
+    for info, expected in ((None, False), ({}, False), ({"redelivered": True}, True)):
+        task.push_request(delivery_info=info)
+        try:
+            assert tasks.redelivered(task) is expected
+        finally:
+            task.pop_request()
 
 
 # ---- what else is refused ----
