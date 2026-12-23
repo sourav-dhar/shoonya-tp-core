@@ -12,7 +12,7 @@ The promise kept afterwards: **the latest version can normalise every earlier re
 ====================================================  ================================================================
 remove a question                                     ``retired``: kept in the schema, not in the form
 remove an option                                      ``deprecated``: kept in its place, not in the form, no hotkey
-put either back (same name or code)                   allowed; it has to be what it was
+put either back (same name or code)                   refused: see "Nothing comes back" below
 add a question or an option                           allowed
 a field: add, remove, ``source``, ``type``            refused (task data holds the fields' texts)
 a question's ``type``, ``target``, ``prefill_field``  refused (another name is another question)
@@ -24,6 +24,10 @@ rating and number bounds, ``integer``,                wider only
 a span label that stored marks have                   cannot be removed
 everything else                                       allowed, with a warning where the meaning or an old answer is touched
 ====================================================  ================================================================
+
+**Nothing comes back.** A screen that was open while a question or option was retired does not have its answers, and
+a save carries no version of the form it was made from. Were the thing put back, the save would be taken to have
+deleted those answers (``carry``). So it takes a new name or code. Before the first annotation there is nothing to lose.
 
 **Conditions.** Narrowing would export the old answers of the question as missing, so an option that the condition of
 a live question names cannot be removed: the owner removes the whole condition or retires the question in the same
@@ -51,11 +55,21 @@ from .spec import Schema, canonical_dict, parse_schema
 
 _RESAVE = (
     "Answers given before are kept, also when an old annotation is saved again. The question is no longer shown, so "
-    "they cannot be changed."
+    "they cannot be changed, and it cannot be put back."
 )
 _RESAVE_OPTION = (
     "Answers given before keep it, also when an annotation is saved again. It is no longer shown, so it cannot be "
-    "chosen or taken out."
+    "chosen or taken out, and it cannot be put back."
+)
+_RESTORE = (
+    "cannot be put back once there are annotations: a screen that was open while it was removed does not have its "
+    "answers, and saving from it would delete them."
+)
+_RESTORE_QUESTION = (
+    f"A removed question {_RESTORE} Add a new question with another name."
+)
+_RESTORE_OPTION = (
+    f"A removed option {_RESTORE} Add a new option with another code and label."
 )
 _MEANING = "Answers given before were given to the old wording."
 _STRICTER = (
@@ -82,10 +96,7 @@ _LABEL_IN_USE = (
     "There may be marks with this label, and the annotation screen could not show them any more. Rename the label "
     "instead."
 )
-_LABEL_TAKEN = (
-    "An option that has been removed has this label, and old answers hold its code. Keep that code, or use another "
-    "label."
-)
+_LABEL_TAKEN = "An option that has been removed has this label, and old answers hold its code. Use another label."
 
 
 @dataclass(frozen=True)
@@ -271,7 +282,7 @@ def _options(previous, proposed, key, changes, labels_in_use):
             changes.add("option_added", f"{path}.{code}")
         else:
             if before.get("deprecated"):
-                changes.add("option_restored", f"{path}.{code}")
+                changes.add("option_restored", f"{path}.{code}", refuse=_RESTORE_OPTION)
             for attribute in _different(before, option, ("code", "deprecated")):
                 wording = attribute in ("label", "description")
                 changes.add(
@@ -323,8 +334,7 @@ def _questions(previous, proposed, changes, labels_in_use):
             changes.add("question_added", path, warn=warn)
             continue
         if before.get("retired"):
-            warn = _NOW_REQUIRED if question["required"] else ""
-            changes.add("question_restored", path, warn=warn)
+            changes.add("question_restored", path, refuse=_RESTORE_QUESTION)
         if before["type"] != question["type"]:
             changes.add("question_changed", f"{path}.type", refuse=_IDENTITY)
             continue

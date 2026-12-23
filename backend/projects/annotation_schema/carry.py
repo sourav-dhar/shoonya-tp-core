@@ -16,11 +16,13 @@ deprecated option, multi choice       added to the codes the save has
 deprecated option, single choice      kept when the save has no answer to the question; another answer replaces it
 deprecated label, mark with no other  kept, unless the save holds the same mark
 deprecated label, mark with others    added back to the same mark; deleting the mark deletes it
+a question with one label a mark      a save that holds the same mark decides its label
 a question the saved answers hide     nothing is kept, except of a retired one: hidden answers are never stored
 ====================================  ==================================================================================
 
-The consequence: an annotator cannot take out a deprecated code or label any more (a new version that restores the
-option lets them).
+The consequence: an annotator cannot take out a deprecated code or label any more. And what is hidden is decided by
+the current version alone, which is why ``evolution`` never brings a removed thing back once there are annotations: a
+save from a screen that was open while it was gone would be read as deleting its answers.
 
 Pure Python, no Django.
 """
@@ -138,8 +140,10 @@ def carry_over(schema, stored, cleaned):
             else:
                 merged.append(_with_codes(item, question, hidden))
             continue
-        if question.type == "single_choice":
-            continue
+        if question.type == "single_choice" or (
+            question.type == "span_labels" and not question.multiple_labels_per_span
+        ):
+            continue  # one answer only: the save's stands
         have = merged[twin]["value"][_key(question)]
         missing = [c for c in hidden if c not in have]
         if not missing:
