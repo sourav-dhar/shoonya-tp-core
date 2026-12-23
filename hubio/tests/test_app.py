@@ -44,7 +44,7 @@ def test_the_broker_comes_from_the_environment():
 def test_the_tasks_of_hub_io():
     hubio_app.app.loader.import_default_modules()
     own = sorted(name for name in hubio_app.app.tasks if name.startswith("hubio."))
-    assert own == ["hubio.fetch", "hubio.inspect", "hubio.ping", "hubio.preview"]
+    assert own == ["hubio.fetch", "hubio.inspect", "hubio.ping", "hubio.preview", "hubio.push"]
 
 
 def test_ping_writes_the_heartbeat_with_a_60_second_expiry(monkeypatch, redis_fake):

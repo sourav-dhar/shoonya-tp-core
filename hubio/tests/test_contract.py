@@ -45,6 +45,31 @@ GOOD = {
     "hub.tasks.fetch_finished": [1, {"requested": 1000, "found": 40, "chunks": 1}],
     "hub.tasks.job_failed": [1, "source_changed", "The dataset changed."],
     "hub.tasks.heartbeat": [1],
+    "hubio.push": [
+        {
+            "job_id": 1,
+            "job_key": KEY,
+            "repo_id": "test-space/keep-or-drop",
+            "version": 2,
+            "community": True,
+            "parent": SHA,
+            "unconfirmed": [1],
+            "not_after": 1_800_000_000,
+            "files": {
+                name: {"sha256": "b" * 64, "bytes": 3}
+                for name in ("rows.jsonl", "schema.json", "export_manifest.json", "README.md")
+            },
+        }
+    ],
+    "hub.tasks.export_pushed": [
+        1,
+        {
+            "commit_sha": SHA,
+            "tag": "shoonya-export-2",
+            "files": [{"path": "data/train-00000-of-00001.parquet", "sha256": "b" * 64, "bytes": 3}],
+        },
+    ],
+    "hub.tasks.export_failed": [1, "repo_public", False],
 }
 
 
@@ -91,6 +116,17 @@ BAD = [
     ("hub.tasks.job_failed", [1, "Bad Code", "m"]),
     ("hub.tasks.job_failed", [1, "code", "m" * 501]),
     ("hub.tasks.heartbeat", [True]),
+    ("hubio.push", [changed(GOOD["hubio.push"][0], ["token"], "x")]),
+    ("hubio.push", [changed(GOOD["hubio.push"][0], ["visibility"], "public")]),
+    ("hubio.push", [changed(GOOD["hubio.push"][0], ["version"], 0)]),
+    ("hubio.push", [changed(GOOD["hubio.push"][0], ["files"], {})]),
+    ("hubio.push", [changed(GOOD["hubio.push"][0], ["files", "../x"], {"sha256": "b" * 64, "bytes": 3})]),
+    ("hubio.push", [changed(GOOD["hubio.push"][0], ["files", "rows.jsonl", "sha256"], "b" * 63)]),
+    ("hubio.push", [changed(GOOD["hubio.push"][0], ["parent"], "main")]),
+    ("hub.tasks.export_pushed", [1, changed(GOOD["hub.tasks.export_pushed"][1], ["tag"], "v1")]),
+    ("hub.tasks.export_pushed", [1, changed(GOOD["hub.tasks.export_pushed"][1], ["files", 0, "path"], "../x")]),
+    ("hub.tasks.export_failed", [1, "anything_else", False]),
+    ("hub.tasks.export_failed", [1, "network", 1]),
 ]
 
 
@@ -150,7 +186,7 @@ def test_odd_revisions_are_refused(revision):
 
 def test_the_contract_parses_and_has_a_version():
     data = contract.load()
-    assert data["version"] == contract.VERSION == 5
+    assert data["version"] == contract.VERSION == 6
     assert data["queues"] == {"to_hubio": "hubio", "to_django": "default"}
     assert data["redis_keys"] == {"heartbeat": "hubio:heartbeat", "cancel": "hubjob:{job_key}:cancel"}
     assert data["job_files"]["chunk"] == "chunk-{number}.jsonl"
@@ -206,7 +242,7 @@ def test_a_fetch_needs_a_split_or_files():
 
 def test_task_names_in_both_directions():
     data = contract.load()
-    assert sorted(data["to_hubio"]) == ["hubio.fetch", "hubio.inspect", "hubio.ping", "hubio.preview"]
+    assert sorted(data["to_hubio"]) == ["hubio.fetch", "hubio.inspect", "hubio.ping", "hubio.preview", "hubio.push"]
     assert sorted(data["to_django"]) == sorted(name for name in GOOD if name.startswith("hub.tasks."))
 
 
