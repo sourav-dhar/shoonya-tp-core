@@ -10,7 +10,7 @@ class Migration(migrations.Migration):
 
     dependencies = [
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
-        ('projects', '0063_custom_annotation_project_type'),
+        ('projects', '0061_add_bengali_dialects'),
         ('organizations', '0008_auto_20220930_0451'),
         ('hub', '0002_contributionexclusion'),
     ]
