@@ -372,26 +372,35 @@ class QuestionTests(Base):
             "a note",
         )
 
-    def test_a_retired_question_comes_back_as_what_it_was(self):
+    def test_a_retired_question_cannot_be_put_back_once_there_are_annotations(self):
+        # a screen opened while it was retired does not have its answers: saving from it would delete them
         retired = self.evolve(edit(lambda f, q, data: drop(data, "note")))
 
         def back(fields, questions, data):
             data["questions"].append(copy.deepcopy(FORM["questions"][6]))
 
         proposed = edit(back, retired)
-        (restored,) = diff(retired, proposed, True)
-        self.assertEqual(
-            (restored.kind, restored.path, restored.allowed),
-            ("question_restored", "questions.note", True),
-        )
-        self.assertFalse(by_name(self.evolve(proposed, retired))["note"].retired)
+        (refused,) = self.refused_after(proposed, "questions.note", previous=retired)
+        self.assertEqual(refused.kind, "question_restored")
+        self.assertIn("new question with another name", refused.reason)
 
         def as_number(fields, questions, data):
             data["questions"].append({"name": "note", "title": "N", "type": "number"})
 
         self.refused_after(
-            edit(as_number, retired), "questions.note.type", previous=retired
+            edit(as_number, retired),
+            "questions.note",
+            "questions.note.type",
+            previous=retired,
         )
+
+    def test_removing_says_that_it_cannot_be_undone(self):
+        for change in (
+            lambda f, q, data: drop(data, "note"),
+            lambda f, q, data: without(q["reasons"], "garbled"),
+        ):
+            (removed,) = diff(base(), edit(change), True)
+            self.assertIn("cannot be put back", removed.warning)
 
 
 class OptionTests(Base):
@@ -455,14 +464,23 @@ class OptionTests(Base):
         def back(fields, questions, data):
             questions["reasons"]["options"].append(option("garbled"))
 
-        again = edit(back, stored)
-        (restored,) = [
-            c for c in diff(stored, again, True) if c.kind == "option_restored"
-        ]
-        self.assertEqual(restored.path, "questions.reasons.options.garbled")
-        self.assertIn(
-            ("garbled", False), codes(by_name(self.evolve(again, stored))["reasons"])
+        # once there are annotations it cannot be put back (a screen opened meanwhile would delete its answers)
+        (refused,) = self.refused_after(
+            edit(back, stored), "questions.reasons.options.garbled", previous=stored
         )
+        self.assertEqual(refused.kind, "option_restored")
+        self.assertIn("new option with another code and label", refused.reason)
+
+        # nor under another code with the label it had
+        def relabelled(fields, questions, data):
+            questions["reasons"]["options"].append(option("broken", "Garbled"))
+
+        (refused,) = self.refused_after(
+            edit(relabelled, stored),
+            "questions.reasons.options.broken.label",
+            previous=stored,
+        )
+        self.assertNotIn("Keep that code", refused.reason)
 
     def test_a_deprecated_label_keeps_its_place_and_the_colours_do_not_move(self):
         three = edit(lambda f, q, data: q["marks"]["labels"].append(option("date")))
@@ -679,6 +697,7 @@ class LimitTests(Base):
         question = dict(FORM["questions"][3], widget="scale")
         self.refused_after(
             edit(lambda f, q, data: data["questions"].append(question), retired),
+            "questions.fluency",
             "questions.fluency.widget",
             previous=retired,
         )
@@ -705,22 +724,6 @@ class LimitTests(Base):
             previous=optional,
         )
         self.assertEqual(changed.warning, "")
-
-        # a required question that comes back from retirement
-        for required, check in ((True, self.assertIn), (False, self.assertNotIn)):
-            with self.subTest(restored_required=required):
-                retired = self.evolve(edit(lambda f, q, data: drop(data, "reasons")))
-                question = dict(FORM["questions"][1], required=required)
-                proposed = edit(
-                    lambda f, q, data: data["questions"].append(question), retired
-                )
-                changes = diff(retired, proposed, True)
-                (restored,) = [c for c in changes if c.kind == "question_restored"]
-                check("required", restored.warning)
-                self.assertEqual(
-                    [c.warning for c in diff(retired, proposed, False) if c.warning],
-                    [],
-                )
 
     def test_one_label_per_mark_cannot_be_taken_back(self):
         def one(fields, questions, data):
@@ -837,19 +840,6 @@ class ConditionTests(Base):
         previous = self.evolve(edit(lambda f, q, data: drop(data, "reasons")))
         stored = self.evolve(edit(self.replace_drop(), previous), previous)
         self.assertEqual(normalise(stored, DROPPED)["reasons"], ["spam", "adult"])
-
-        # it cannot come back with a condition that would hide the old answers, only without one
-        def back(condition):
-            question = copy.deepcopy(FORM["questions"][1])
-            question["visible_when"] = condition
-            return edit(lambda f, q, data: data["questions"].append(question), stored)
-
-        self.refused_after(
-            back({"question": "decision", "any_of": ["discard"]}),
-            "questions.reasons.visible_when",
-            previous=stored,
-        )
-        self.evolve(back(None), stored)
 
     def test_a_source_question_is_retired_with_its_dependants(self):
         proposed = edit(

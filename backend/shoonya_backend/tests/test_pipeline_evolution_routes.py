@@ -491,6 +491,49 @@ class PublishAfterAnnotationsTests(EvolutionCase):
         self.assertLess(tasks, marks)
 
 
+class RestoreTests(EvolutionCase):
+    """A screen that was open while something was removed does not have its answers. Were it put back, a save from
+    that screen would be taken to have deleted them: so nothing is put back once there are annotations.
+    """
+
+    def put_back(self, data):
+        data["questions"].insert(4, copy.deepcopy(by_name(SCHEMA)["note"]))
+        by_name(data)["topics"]["options"] = codes("a", "b", "c")
+        by_name(data)["mood"]["options"] = codes("x", "y", "z")
+
+    def test_publishing_and_the_dry_run_refuse_it(self):
+        row = self.annotator_row(status="draft", result=ANSWERS)
+        self.evolve(shrink)
+        refused = [
+            "questions.note",
+            "questions.topics.options.b",
+            "questions.mood.options.x",
+        ]
+        dry = self.diff(self.put_back).json()
+        self.assertIs(dry["allowed"], False)
+        self.assertEqual(
+            sorted(c["path"] for c in dry["changes"] if not c["allowed"]),
+            sorted(refused),
+        )
+        response = self.publish(self.put_back)
+        self.assertEqual(response.status_code, 409, response.content)
+        self.assertEqual(
+            sorted(c["path"] for c in response.json()["changes"]), sorted(refused)
+        )
+        for change in response.json()["changes"]:
+            self.assertIn("cannot be put back", change["reason"])
+        self.assertEqual(self.active().version, 3)
+        # so what a screen opened meanwhile sends still keeps everything
+        self.assert_saved(self.patch(row, SHOWN, "labeled"))
+        self.assert_all_kept(row)
+
+    def test_without_annotations_it_may_be_put_back(self):
+        row = self.annotator_row(status="draft", result=ANSWERS)
+        self.evolve(shrink)
+        row.delete()
+        self.evolve(self.put_back)
+
+
 # ---- no answer is lost ----
 
 

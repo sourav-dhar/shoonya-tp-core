@@ -189,6 +189,13 @@ class DeprecatedLabelTests(SimpleTestCase):
         del stored[1]["id"]
         self.assertEqual(carry_over(schema, stored, stored), stored)
 
+    def test_a_one_label_mark_given_another_label_keeps_only_that(self):
+        # an old tab changes the label of a mark whose label has been deprecated meanwhile
+        schema = no_place()
+        relabelled = [self.stored()[0], self.dhaka("person")]
+        cleaned = check_result(schema, relabelled, texts(), False)
+        self.assertEqual(carry_over(schema, self.stored(), cleaned), cleaned)
+
     def two_labels(self):
         return [
             choices("decision", "keep"),
