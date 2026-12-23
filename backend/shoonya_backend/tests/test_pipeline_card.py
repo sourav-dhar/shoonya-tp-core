@@ -193,6 +193,12 @@ class FrontMatterTests(SimpleTestCase):
         with self.assertRaisesRegex(card.CardError, "non-commercial"):
             render([own_row(1)], license="cc-by-4.0", community_texts=True)
 
+    def test_community_texts_go_out_under_cc_by_nc_only(self):
+        # the terms of the gate name this licence, so no other one can stand beside them
+        for license_id in ("cc-by-nc-sa-4.0", "cc-by-sa-4.0", "cc0-1.0", "odc-by"):
+            with self.assertRaisesRegex(card.CardError, "CC BY-NC 4.0"):
+                render([own_row(1)], license=license_id, community_texts=True)
+
     def test_a_licence_the_card_does_not_know_is_refused(self):
         for license_id in ("mit", "cc-by-nd-4.0", "cc-by-4.0\ntags: x", None):
             with self.assertRaisesRegex(card.CardError, "licence"):
@@ -293,6 +299,34 @@ class LicenceTextTests(SimpleTestCase):
         self.assertIn("keep the attribution", body)
         self.assertIn("https://huggingface.co/datasets/HuggingFaceFW/fineweb-2/tree/" + SHA, body)
 
+    def test_a_source_with_several_licences_has_each_of_them(self):
+        # the import joins the list of a source's card with a comma
+        front, body = split_card(render([web_row(1, license_id="cc-by-4.0, ODC-BY")]))
+        self.assertEqual(front["license"], ["cc-by-4.0", "odc-by"])
+        self.assertNotIn("license_name", front)
+        self.assertIn("Open Data Commons Attribution", body)
+        self.assertIn("keep the attribution", body)
+        self.assertIn("cc\\-by\\-4\\.0, odc\\-by, 1 record", body)
+        with self.assertRaisesRegex(card.CardError, "non-commercial"):
+            render([web_row(1, license_id="odc-by, cc-by-nc-4.0")])
+        front, body = split_card(render([web_row(1, license_id="odc-by, other")]))
+        self.assertEqual(front["license"], ["cc-by-4.0", "odc-by", "other"])
+        self.assertIn("The licence of 1 record's text is not known", body)
+
+    def test_a_sources_own_card_may_set_further_terms(self):
+        commoncrawl = "(https://commoncrawl.org/terms-of-use)"
+        for text in (render(), community([own_row(1), web_row(2)])):
+            _, body = split_card(text)
+            self.assertIn("own dataset card can set further terms", body)
+            self.assertIn(commoncrawl, body)
+        rows = [web_row(1)]
+        rows[0]["source"]["repo_id"] = "someone/else"
+        _, body = split_card(render(rows))
+        self.assertIn("own dataset card can set further terms", body)
+        self.assertNotIn(commoncrawl, body)
+        _, body = split_card(community())
+        self.assertNotIn("further terms", body)
+
     def test_nc_source_forces_nc_text(self):
         rows = [web_row(1, license_id="cc-by-nc-4.0")]
         with self.assertRaisesRegex(card.CardError, "non-commercial"):
@@ -328,6 +362,12 @@ class WhatTheCardSaysTests(SimpleTestCase):
         self.assertIn("| 5 | Excellent | 1 |", body)
         self.assertIn("Answered in 3 of 4 records.", body)
 
+    def test_fields_are_the_values_at_export_not_what_was_labelled(self):
+        _, body = split_card(render())
+        self.assertNotIn("the record that was labelled", body)
+        self.assertIn("`fields` holds the values of the record at the time of the export", body)
+        self.assertIn("may differ from what the labeller saw", body)
+
     def test_no_row_is_quoted(self):
         text = render()
         for piece in ("ROW-TEXT", "r_0000", "x.example"):
@@ -343,6 +383,10 @@ class WhatTheCardSaysTests(SimpleTestCase):
         _, body = split_card(render(rows, manifest=manifest_for(rows, contact_removal=off)))
         self.assertIn("No contact removal was applied", body)
         self.assertNotIn("were replaced", body)
+        self.assertNotIn("Contact removal is a filter", body)
+        self.assertNotIn("Apart from that", body)
+        _, body = split_card(render())
+        self.assertIn("Contact removal is a filter", body)
 
     def test_nothing_that_was_left_out_is_announced(self):
         rows = demo_rows()
@@ -432,7 +476,7 @@ class HostileTextTests(SimpleTestCase):
         # no link or image of the owner's: only the ones the card itself makes
         for target in links(body):
             self.assertRegex(
-                target, r"^https://(huggingface\.co/datasets/|creativecommons\.org/|opendatacommons\.org/)"
+                target, r"^https://(huggingface\.co/datasets/|creativecommons\.org/|opendatacommons\.org/|commoncrawl\.org/)"
             )
         self.assertNotIn("![", body)
         self.assertNotRegex(body, r"(?i)https?://evil|www\.evil|ask@|javascript:x\)")
