@@ -38,6 +38,18 @@ EMAILS = (
     "rahul(at the rate)example.com",
     "rahul@gmail",
     "rahul@gmail,com",
+    # payment ids
+    "ram.das@okaxis",
+    "9876543210@ybl",
+    "ramdas@paytm",
+    # Devanagari, a quoted name, underscores and quotes around the words
+    "राम@example.com",
+    "राम.das@उदाहरण.भारत",
+    '"ram das"@example.com',
+    "ram_at_gmail_dot_com",
+    "ram_at_yahoo.co.in",
+    "ram \"at\" example \"dot\" com",
+    "ram 'at' example 'dot' com",
 )
 
 PHONES = (
@@ -89,6 +101,17 @@ PHONES = (
     "9\ufe0f\u20e38\ufe0f\u20e37\ufe0f\u20e36543210",
     "98765\u206343210",
     "98765\u034f43210",
+    "98765%2043210",
+    "%2B91%2098765%2043210",
+    "98765,43210",
+    "98765~43210",
+    "987~654~3210",
+    # other characters that show nothing
+    "98765\u180e43210",
+    "98765\U000e002043210",
+    "98765\u316443210",
+    "98765\u280043210",
+    "98765\ufe0143210",
 )
 
 #: text that looks a little like a contact and must come through unchanged
@@ -126,6 +149,12 @@ UNTOUCHED = (
     "(60) (70) (80) (90) (95)",
     "C++ 11 14 17 20 23",
     "ISBN 81-7530-123-4 and 984-458-123-4",
+    # commas of large numbers and lists
+    "9,876,543,210 and 91,234,567,890",
+    "1,23,45,678 votes in 2019, 2020, 2021",
+    "70000, 80000",
+    "ভোট দিলেন। राम गया।",
+    "meet@upside down",
 )
 
 #: contacts this removal does not find: the limits it states
@@ -167,7 +196,10 @@ class FindingTests(SimpleTestCase):
             with self.subTest(written=written):
                 self.assertEqual(contacts.scrub(written)[0], written)
         stated = " ".join(contacts.CANNOT_CATCH).lower()
-        for word in ("words", "letter o", "area code", "name", "address", "handle", "image", "groups"):
+        for word in (
+            "words", "letter o", "area code", "name", "address", "handle", "image", "groups", "payment", "script",
+            "encoded", "between",
+        ):
             self.assertIn(word, stated)
 
     def test_several_in_one_text(self):

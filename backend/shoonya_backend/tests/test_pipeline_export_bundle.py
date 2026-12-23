@@ -17,11 +17,13 @@ from unittest import mock
 
 from django.contrib import admin
 from django.db import IntegrityError, transaction
+from django.test import RequestFactory
 from django.utils import timezone
 
 from dataset.models import DocumentRecord
 from hub import export_bundle
-from hub.models import ContributionExclusion
+from hub.models import ContributionExclusion, HubImportJob
+from projects import custom_export
 from projects.models import ANNOTATION_STAGE, REVIEW_STAGE, SUPERCHECK_STAGE, Project
 from tasks.models import Annotation, Task
 
@@ -38,6 +40,7 @@ FORM = {
         {"name": "text", "title": "Document", "type": "long_text", "source": "text", "primary": True},
         {"name": "heading", "title": "Heading", "type": "text", "source": "heading"},
         {"name": "contact", "title": "Contact", "type": "metadata", "source": "contact"},
+        {"name": "doc", "title": "Source id", "type": "metadata", "source": "id"},
     ],
     "questions": [
         {
@@ -110,6 +113,7 @@ class BundleCase(CustomProjectCase):
             user = getattr(self, person)
             user.first_name, user.last_name, user.username = first, last, username
             user.save()
+        self.job = self.imported()
         for number, record in enumerate(self.records):
             record.language = "Kokborok"
             record.external_id = "urn:uuid:doc-%d" % number
@@ -118,6 +122,7 @@ class BundleCase(CustomProjectCase):
                 "heading": "Heading %d" % number,
                 "contact": "+880 1712-345678" if number == 0 else "none",
                 "secret_note": "UNUSED-COLUMN",
+                "id": "urn:uuid:doc-%d" % number,
             }
             record.source_json = {
                 "kind": "hf",
@@ -127,12 +132,21 @@ class BundleCase(CustomProjectCase):
                 "split": "train",
                 "row_index": number,
                 "license": "odc-by",
-                "job_id": 4711,
+                "job_id": self.job.pk,
             }
             record.save()
         self.project = self.made(self.create(self.manager, self.body(schema=FORM)))
         self.tasks = list(Task.objects.filter(project_id=self.project).order_by("input_data_id"))
         self.stage(ANNOTATION_STAGE)
+
+    def imported(self, private=False, gated=False, repo="HuggingFaceFW/fineweb-2", org=None):
+        """A finished check and import of ``repo``; returns the import job."""
+        org = org or self.org
+        common = dict(organization=org, repo_id=repo, revision_sha=SHA, state=HubImportJob.DONE, gated=gated)
+        HubImportJob.objects.create(
+            kind=HubImportJob.INSPECT, inspect_json={"private": private, "gated": gated}, **common
+        )
+        return HubImportJob.objects.create(kind=HubImportJob.IMPORT, **common)
 
     # ---- finished work ----
 
@@ -224,7 +238,7 @@ class PublicBundleTests(BundleCase):
                 "language": "Kokborok",
                 "schema_version": 1,
                 "stage": "annotated",
-                "fields": {"text": text, "heading": "Heading 1", "contact": "none"},
+                "fields": {"text": text, "heading": "Heading 1", "contact": "none", "doc": "urn:uuid:doc-1"},
                 "answers": {
                     "decision": "drop",
                     "places": [{"start": 0, "end": 7, "text": "Udaipur", "labels": ["place"]}],
@@ -253,7 +267,7 @@ class PublicBundleTests(BundleCase):
         for user in (self.owner, self.manager, self.admin_a):
             self.assertNotIn(user.email, everything)
         self.assertNotRegex(everything, r"annotator_\d|annotated_by|reviewed_by|super_checked_by")
-        self.assertNotRegex(everything, r"task_id|project_id|completed_by|job_id|4711")
+        self.assertNotRegex(everything, r"task_id|project_id|completed_by|job_id")
         for unused in ("UNUSED-COLUMN", "secret_note", "private-name.csv"):
             self.assertNotIn(unused, everything)
 
@@ -273,7 +287,7 @@ class PublicBundleTests(BundleCase):
         self.assertTrue(any("why" in warning for warning in self.report["warnings"]))
         form = json.loads(files["schema.json"])
         self.assertEqual([q["name"] for q in form["questions"]], ["decision", "places", "fixed"])
-        self.assertEqual([f["name"] for f in form["fields"]], ["text", "heading", "contact"])
+        self.assertEqual([f["name"] for f in form["fields"]], ["text", "heading", "contact", "doc"])
         self.assertEqual(form["schema_version"], 1)
         self.assertNotIn("source", form["fields"][0])
 
@@ -282,7 +296,7 @@ class PublicBundleTests(BundleCase):
         self.done(1, [choice("decision", "keep"), mark(text, "Udaipur"), typed("fixed", "A better heading")])
         files = self.build(leave_out_fields=["text", "heading"])
         (row,) = self.rows(files)
-        self.assertEqual(sorted(row["fields"]), ["contact"])
+        self.assertEqual(sorted(row["fields"]), ["contact", "doc"])
         self.assertEqual(sorted(row["answers"]), ["decision"])
         everything = self.everything(files)
         for gone in ("Udaipur", "A better heading", "Heading 1"):
@@ -424,7 +438,7 @@ class PublicBundleTests(BundleCase):
         files = self.build(leave_out_fields=["contact"])
         self.assertNotIn("meena-debbarma", self.everything(files))
         (row,) = self.rows(files)
-        self.assertEqual(sorted(row["fields"]), ["heading", "text"])
+        self.assertEqual(sorted(row["fields"]), ["doc", "heading", "text"])
         self.assertEqual(self.manifest(files)["options"]["left_out_fields"], ["again", "contact"])
 
     def test_an_id_of_an_upload_is_not_published_and_ids_are_unique(self):
@@ -434,6 +448,7 @@ class PublicBundleTests(BundleCase):
         upload.save()
         for record in self.records[1:]:
             record.external_id = "same-id"
+            record.fields_json["id"] = "same-id"
             record.save()
         for number in range(3):
             self.done(number)
@@ -448,6 +463,91 @@ class PublicBundleTests(BundleCase):
         self.assertEqual(again, ids)
         other = [row["record_id"] for row in self.rows(self.build())]
         self.assertNotEqual(other[0], ids[0])
+
+    def test_an_id_from_a_column_the_form_does_not_show_is_not_published(self):
+        record = self.records[1]
+        record.external_id = "meena-debbarma-17"
+        record.save()
+        self.done(1)
+        files = self.build()
+        (row,) = self.rows(files)
+        self.assertRegex(row["record_id"], r"^r_[0-9a-f]{32}$")
+        self.assertNotIn("meena-debbarma", self.everything(files))
+
+    def test_the_file_of_a_row_travels(self):
+        record = self.records[1]
+        record.source_json.pop("config")
+        record.source_json.pop("split")
+        record.source_json["file"] = "data/train.jsonl"
+        record.save()
+        self.done(1)
+        keys = custom_export._SOURCE_KEYS + (("file", "file"),)
+        with mock.patch.object(custom_export, "_SOURCE_KEYS", keys):
+            (row,) = self.rows(self.build())
+        self.assertEqual(row["source"]["file"], "data/train.jsonl")
+
+    def test_rows_of_private_gated_or_unknown_sources_are_refused(self):
+        other = self.imported(org=self.other_org)
+        cases = {
+            "private": self.imported(private=True, repo="someone/private-set").pk,
+            "gated": self.imported(gated=True, repo="someone/gated-set").pk,
+            "a job of another organisation": other.pk,
+            "no such job": 987654,
+            "no job at all": None,
+        }
+        repos = {"private": "someone/private-set", "gated": "someone/gated-set"}
+        for number in range(2):
+            self.done(number)
+        record = self.records[0]
+        for case, job_id in cases.items():
+            with self.subTest(case=case):
+                source = dict(record.source_json, job_id=job_id, repo_id=repos.get(case, "HuggingFaceFW/fineweb-2"))
+                DocumentRecord.objects.filter(pk=record.pk).update(source_json=source)
+                files = self.build(private=True)
+                self.assertEqual([row["record_id"] for row in self.rows(files)], ["urn:uuid:doc-1"])
+                self.assertEqual(len(self.private), 1)
+                self.assertNotIn("someone/", self.everything(files))
+                self.assertEqual(self.report["left_out"]["restricted_source"], 1)
+                self.assertTrue(any("private or gated" in warning for warning in self.report["warnings"]))
+                self.assertNotIn("restricted_source", self.everything(files))
+
+    def test_nothing_but_restricted_sources_writes_nothing(self):
+        DocumentRecord.objects.filter(pk=self.records[0].pk).update(
+            source_json=dict(self.records[0].source_json, job_id=987654)
+        )
+        self.done(0)
+        self.refused("private or gated")
+
+    def test_the_words_of_the_form_are_listed_for_the_owner_to_read(self):
+        self.done(1)
+        self.build()
+        listed = {entry["where"]: entry["text"] for entry in self.report["form_text"]}
+        self.assertEqual(listed["instructions"], "Ask Meena (<EMAIL>, <PHONE>) when unsure.")
+        self.assertEqual(listed["title"], "Keep or drop")
+        self.assertEqual(listed["fields.doc.title"], "Source id")
+        self.assertEqual(listed["questions.decision.options.drop.label"], "Drop")
+        self.assertEqual(listed["questions.places.labels.place.label"], "Place")
+        self.assertNotIn("Secret comment box", listed.values())
+
+    def test_the_owner_can_leave_the_guidance_of_the_form_out(self):
+        form = json.loads(json.dumps(FORM))
+        form["fields"][0]["description"] = "GUIDE-FIELD"
+        form["questions"][0]["description"] = "GUIDE-QUESTION"
+        form["questions"][0]["options"][0]["description"] = "GUIDE-OPTION"
+        form["questions"][1]["labels"][0]["description"] = "GUIDE-LABEL"
+        form["questions"][2]["placeholder"] = "GUIDE-PLACEHOLDER"
+        self.project = self.made(self.create(self.manager, self.body(schema=form, title="guided")))
+        self.stage(ANNOTATION_STAGE)
+        self.tasks = list(Task.objects.filter(project_id=self.project).order_by("input_data_id"))
+        self.done(1)
+        self.assertIn("GUIDE-OPTION", self.everything(self.build()))
+        self.assertIs(self.manifest(self.build())["options"]["guidance_left_out"], False)
+        files = self.build(leave_out_guidance=True)
+        everything = self.everything(files)
+        for gone in ("GUIDE-", "Ask Meena"):
+            self.assertNotIn(gone, everything)
+        self.assertIs(self.manifest(files)["options"]["guidance_left_out"], True)
+        self.assertEqual(json.loads(files["schema.json"])["questions"][0]["title"], "Keep?")
 
     def test_licences_and_sources_travel(self):
         record = self.records[2]
@@ -532,7 +632,9 @@ class WhatIsLeftOutTests(BundleCase):
                 self.exclude(getattr(self, person))
                 files = self.build()
                 self.assertEqual([row["record_id"] for row in self.rows(files)], ["urn:uuid:doc-1"])
-                self.assertEqual(self.manifest(files)["left_out"]["excluded"], 1)
+                # how many said no is for the owner, not for the readers of the dataset
+                self.assertEqual(self.report["left_out"]["excluded"], 1)
+                self.assertNotIn("excluded", self.everything(files))
                 self.assertNotIn("Agartala", self.everything(files))
 
     def test_an_annotation_outside_the_final_chain_excludes_too(self):
@@ -553,6 +655,33 @@ class WhatIsLeftOutTests(BundleCase):
         with self.assertRaises(IntegrityError), transaction.atomic():
             self.exclude(self.annotator)
         self.assertIn(ContributionExclusion, admin.site._registry)
+
+
+class AdminTests(BundleCase):
+    """The exclusion list in Django's admin shows and takes only the organisation of the person signed in."""
+
+    def request(self, user):
+        request = RequestFactory().get("/admin/")
+        request.user = user
+        return request
+
+    def test_scoped_to_the_organisation(self):
+        ours = self.exclude(self.annotator)
+        theirs = ContributionExclusion.objects.create(organization=self.other_org, user=self.annotator_b)
+        model_admin = admin.site._registry[ContributionExclusion]
+        field = ContributionExclusion._meta.get_field
+        staff = self.request(self.owner)
+        self.assertEqual(list(model_admin.get_queryset(staff)), [ours])
+        organisations = model_admin.formfield_for_foreignkey(field("organization"), staff).queryset
+        self.assertEqual(list(organisations), [self.org])
+        people = model_admin.formfield_for_foreignkey(field("user"), staff).queryset
+        self.assertIn(self.annotator, people)
+        self.assertNotIn(self.annotator_b, people)
+        everyone = self.request(self.superuser)
+        self.assertEqual(set(model_admin.get_queryset(everyone)), {ours, theirs})
+        self.assertIn(
+            self.annotator_b, model_admin.formfield_for_foreignkey(field("user"), everyone).queryset
+        )
 
 
 class AnnotatorCodeTests(BundleCase):
@@ -647,6 +776,31 @@ class ConsentAndCreditTests(BundleCase):
         ):
             with self.subTest(name=name):
                 self.refused("exclusion list", credit_names=[name])
+
+    def test_punctuation_does_not_hide_an_excluded_name(self):
+        self.done(0)
+        self.exclude(self.reviewer)
+        for name in ("Yarrowby, Ysolde", "Ysolde Yarrowby.", "Ysolde-Yarrowby", "(Ysolde) Yarrowby", "Ysolde.", "yy-two"):
+            with self.subTest(name=name):
+                self.refused("exclusion list", credit_names=[name])
+
+    def test_codes_and_credits_together_are_warned_about(self):
+        self.chain(0)
+        self.build(credit_names=["A. Debbarma"], annotator_codes=True)
+        self.assertTrue(any("codes and credits" in warning.lower() for warning in self.report["warnings"]))
+        for options in ({"annotator_codes": True}, {"credit_names": ["A. Debbarma"]}):
+            self.build(**options)
+            self.assertFalse(any("codes and credits" in warning.lower() for warning in self.report["warnings"]))
+
+    def test_rows_that_the_exclusion_list_removes_are_warned_about(self):
+        self.done(0)
+        self.done(1, user=self.reviewer)
+        self.build()
+        self.assertFalse(any("exclusion list" in warning for warning in self.report["warnings"]))
+        self.exclude(self.reviewer)
+        self.build()
+        (warning,) = [w for w in self.report["warnings"] if "exclusion list" in w]
+        self.assertIn("earlier", warning)
 
     def test_a_credit_with_a_single_contributor_is_warned_about(self):
         self.done(0)
