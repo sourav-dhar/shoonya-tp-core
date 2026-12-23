@@ -72,6 +72,9 @@ class HubImportJob(models.Model):
     preview_json = models.JSONField(null=True, blank=True)
     source_license = models.CharField(max_length=100, blank=True, default="")
     gated = models.BooleanField(default=False)
+    #: whether the check this import was made from found the repository public and not gated. Kept here because
+    #: checks are pruned after a week and an export asks later (``hub.export_bundle``)
+    source_public = models.BooleanField(null=True, blank=True)
     error_message = models.CharField(max_length=500, blank=True, default="")
     job_key = models.CharField(
         max_length=32, unique=True, default=new_job_key, editable=False
@@ -141,3 +144,107 @@ class ContributionExclusion(models.Model):
 
     def __str__(self):
         return "user %s of organisation %s" % (self.user_id, self.organization_id)
+
+
+class HubExportTarget(models.Model):
+    """A repository an organisation exports into (card P5-1b). It belongs to one organisation for good, and to one
+    project once a version of it has reached the Hub."""
+
+    organization = models.ForeignKey(
+        "organizations.Organization", on_delete=models.CASCADE, related_name="+"
+    )
+    project = models.ForeignKey(
+        "projects.Project", on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    repo_id = models.CharField(max_length=200)
+    #: ``repo_id`` in small letters: Hugging Face does not tell names apart by case
+    repo_key = models.CharField(max_length=200, unique=True)
+    #: keys the ``record_id``s, so that they stay the same from one version to the next. Never exported or shown
+    pseudonym_secret = models.BinaryField()
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return self.repo_id
+
+
+class HubExportJob(models.Model):
+    """One version of an export: asked for by the owner, built by ``celery-hub`` (``hub.export_jobs``), pushed by
+    card P5-3."""
+
+    QUEUED = "queued"
+    BUILDING = "building"
+    BUILT = "built"
+    FAILED = "failed"
+    PUSHING = "pushing"
+    PUSHED = "pushed"
+    STATES = (QUEUED, BUILDING, BUILT, FAILED, PUSHING, PUSHED)
+    ACTIVE_STATES = (QUEUED, BUILDING, PUSHING)
+    #: its rows are, or may be, in the history of the repository
+    PUBLISHED_STATES = (PUSHING, PUSHED)
+
+    organization = models.ForeignKey(
+        "organizations.Organization", on_delete=models.CASCADE, related_name="+"
+    )
+    target = models.ForeignKey(HubExportTarget, on_delete=models.CASCADE, related_name="jobs")
+    project = models.ForeignKey(
+        "projects.Project", on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    options_json = models.JSONField(default=dict, blank=True)
+    state = models.CharField(max_length=10, choices=[(s, s) for s in STATES], default=QUEUED)
+    #: what the build reported, ``form_text`` and warnings included
+    report_json = models.JSONField(null=True, blank=True)
+    #: ``export_manifest.json`` as it was written: the volume it lies on is not to be trusted later
+    manifest_json = models.JSONField(null=True, blank=True)
+    #: internal ids of the records in this version, to compare a later one with. Never shown or exported
+    record_ids = models.JSONField(default=list, blank=True)
+    error_message = models.TextField(blank=True, default="")
+    #: the name of the job's folder on the volume shared with hub-io
+    job_key = models.CharField(max_length=32, unique=True, default=new_job_key, editable=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        verbose_name = "Hub export job"
+        verbose_name_plural = "Hub export jobs"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["organization"],
+                condition=models.Q(state__in=["queued", "building", "pushing"]),
+                name="hub_one_active_export",
+            )
+        ]
+
+    def __str__(self):
+        return "export #%s" % self.pk
+
+
+class HubExportPrivateCopy(models.Model):
+    """Who wrote what in one version, with names (owner decision D5): gzipped JSON lines, for the organisation's
+    owner only. In the database and not in the job's folder, which hub-io can read."""
+
+    export_job = models.OneToOneField(
+        HubExportJob, on_delete=models.CASCADE, primary_key=True, related_name="private_copy"
+    )
+    data = models.BinaryField()
+
+
+class ConsentAttestation(models.Model):
+    """The owner's confirmation of the contributors' consent for one export: the text shown, who and when (owner
+    decision D3)."""
+
+    export_job = models.OneToOneField(HubExportJob, on_delete=models.CASCADE, related_name="attestation")
+    text_version = models.PositiveSmallIntegerField()
+    text = models.TextField()
+    attested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    #: stays when the account is deleted
+    attested_by_user_id = models.PositiveIntegerField()
+    attested_at = models.DateTimeField(auto_now_add=True)

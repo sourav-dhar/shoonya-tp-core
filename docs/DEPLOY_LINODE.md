@@ -283,6 +283,16 @@ This deletes the history of import jobs, and nothing else. The old code does not
 there, deleting a dataset or a user that has an import job fails. If you have rolled back already: deploy the new tree
 again, run the command, then go back.
 
+The same holds for the export tables: if the tree you go back to has no
+`backend/hub/migrations/0003_hub_export.py`, first run, while the new code is still running:
+
+```
+deploy/linode/compose.sh exec web python manage.py migrate hub 0002
+```
+
+This deletes the history of exports, with the confirmations of consent and the private copies. Without it, deleting a
+project or a user that has an export fails under the old code.
+
 **If hub-io is switched on and the tree you go back to has no `hubio` service**, switch it off first, while the new
 compose file is still on the server, and delete the `COMPOSE_PROFILES=hub` line from `.env.prod`:
 
@@ -506,6 +516,14 @@ reaper of card P4-1b is deployed: without it a job whose message is lost stays q
 - **Files:** job folders are on the volume `hubjobs` (`/var/lib/shoonya-hub`), shared by `hubio` and `celery-hub`. They
   are working files, as is `hubredisdata`: neither is backed up. A Docker volume has no size limit: hub-io's own disk
   budget holds only while hub-io behaves.
+
+### Exports
+
+The files of an export are built by `celery-hub`, which the web app wakes over `hubredis`; nothing is sent to
+Hugging Face by the build. To let owners ask for exports, add to `.env.prod` the namespaces they may go into, the
+first being the default: `HUB_EXPORT_NAMESPACES=your-organisation` (comma separated). Without it the route answers
+503. A built export stays on the volume `hubjobs` for 7 days. The private copy of an export (who wrote what, with
+names) and the confirmation of consent are in the database, and so are in its backups.
 
 ### Switch it on
 

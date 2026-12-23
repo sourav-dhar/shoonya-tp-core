@@ -14,7 +14,7 @@ from django.utils import timezone
 
 from hub import worker
 
-from . import ingest, jobfiles, lifecycle
+from . import export_jobs, ingest, jobfiles, lifecycle
 from .models import HubImportJob
 
 logger = logging.getLogger(__name__)
@@ -205,6 +205,7 @@ def heartbeat(job_id):
 
 @worker.task("hub.tasks.reap_stale_jobs")
 def reap_stale_jobs():
+    export_jobs.reap()
     lifecycle.reap()
 
 

@@ -1,5 +1,5 @@
-"""The files of a Hugging Face export of a custom project (card P5-1a; design spec D.1, D.5, D.8; owner decisions
-D3 and D5).
+"""The files of a Hugging Face export of a custom project (cards P5-1a and P5-1b; design spec D.1, D.5, D.7, D.8;
+owner decisions D3, D4 and D5).
 
 ``build(project, folder, requested_by, consent_confirmed=True)`` writes into ``folder``, which must exist:
 
@@ -23,8 +23,9 @@ D3 and D5).
 
 ``export_manifest.json``
     Counts, the sha256 and size of the two other files, sources and licences, what was left out, what contact removal
-    did and cannot do, the owner's confirmation of consent and the names to credit. Written last: a folder without it
-    is not an export. How many people said no is only in the returned report.
+    did and cannot do, the licence and how far the export may be published (``hub.licenses``), the owner's
+    confirmation of consent and the names to credit. Written last: a folder without it is not an export. How many
+    people said no is only in the returned report.
 
 What this module keeps out: it adds no name (but the credits the owner gives) and no e-mail address or internal id of
 a user, task or project; it leaves out questions that are not publishable, columns the form does not show, withdrawn
@@ -70,7 +71,7 @@ from tasks.models import (
 )
 from users.models import User
 
-from . import contacts
+from . import contacts, licenses
 from .models import ContributionExclusion, HubImportJob
 
 ROWS_FILE = "rows.jsonl"
@@ -90,6 +91,7 @@ _ROLES = {
     REVIEWER_ANNOTATION: "reviewer",
     SUPER_CHECKER_ANNOTATION: "super_checker",
 }
+ONLY_CUSTOM = "Only a project with custom questions can be exported."
 MAX_CREDITS = 500
 MAX_CREDIT_CHARS = 200
 _RANDOM = random.SystemRandom()
@@ -111,6 +113,8 @@ def build(
     credit_names=(),
     id_secret=None,
     leave_out_guidance=False,
+    license_id=None,
+    community_texts=False,
 ):
     """Write the bundle of ``project`` into ``folder`` and return a report.
 
@@ -119,18 +123,18 @@ def build(
     ``credit_names``: the names of people who agreed to be credited, as they want them written.
     ``id_secret`` (bytes): the same secret gives the same ``record_id`` again; drawn anew when left out.
     ``leave_out_guidance``: the form's instructions, descriptions and placeholders do not go out.
-    The report's ``form_text`` lists every word of the owner's form that does, as published.
+    ``license_id``: the licence of the labels and written answers; the default for these rows when None. One that the
+    rows do not allow is refused. ``community_texts``: the owner says that the community wrote the texts that are not
+    from Hugging Face.
+    The report's ``form_text`` lists every word of the owner's form that does, as published. Its ``record_ids`` are
+    internal ids, for the server to compare versions with: they go into no file.
     """
     version = _checked_project(project, requested_by)
     if consent_confirmed is not True:
         raise ExportRefused("Confirm the consent of the contributors for this export first.")
     schema = version.parsed()
     fields, questions, hidden, follow_ups = _published(schema, leave_out_fields)
-    excluded = set(
-        ContributionExclusion.objects.filter(
-            organization_id=project.organization_id_id
-        ).values_list("user_id", flat=True)
-    )
+    excluded = _excluded(project)
     credits = _credits(credit_names, excluded)
     if private_copy is not None:
         _outside(private_copy, folder)
@@ -147,22 +151,21 @@ def build(
                 custom_export.write_jsonl(run.rows(codes, annotator_codes, private_copy), rows_file)
             if not run.count:
                 raise ExportRefused(_nothing(run))
+            licensing = _licensing(run, license_id, community_texts)
             with out.create(SCHEMA_FILE, written) as schema_file:
                 form = _public_form(version, fields, questions, run.clean, leave_out_guidance)
                 schema_file.write(_pretty(form))
             warnings = _warnings(run, credits, follow_ups, annotator_codes)
+            manifest = _manifest(
+                run,
+                {ROWS_FILE: rows_file, SCHEMA_FILE: schema_file},
+                credits,
+                annotator_codes,
+                leave_out_guidance,
+                licensing,
+            )
             with out.create(MANIFEST_FILE, written) as manifest_file:
-                manifest_file.write(
-                    _pretty(
-                        _manifest(
-                            run,
-                            {ROWS_FILE: rows_file, SCHEMA_FILE: schema_file},
-                            credits,
-                            annotator_codes,
-                            leave_out_guidance,
-                        )
-                    )
-                )
+                manifest_file.write(_pretty(manifest))
         except BaseException:
             out.remove(written)
             raise
@@ -174,7 +177,73 @@ def build(
         "corrections_dropped": run.corrections_dropped,
         "warnings": warnings,
         "form_text": _form_text(form),
+        "licensing": licensing,
+        "manifest": manifest,
+        "record_ids": sorted(run.record_ids),
     }
+
+
+def check_request(project, user, leave_out_fields=(), credit_names=()):
+    """What can be refused before anything is read: raises ExportRefused."""
+    version = _checked_project(project, user)
+    _published(version.parsed(), leave_out_fields)
+    _credits(credit_names, _excluded(project))
+
+
+def preview(project, community_texts=False):
+    """What the export of ``project`` will probably be, without building it, for the dialog: the fields, how many
+    tasks have a final answer, their sources and the licences to choose from. It reads the answers as a build does,
+    but counts the rows that the exclusion list or a restricted source will still take out, so its choices are never
+    wider than those of the build."""
+    version = ProjectSchemaVersion.latest_for(project)
+    if version is None:
+        raise ExportRefused(ONLY_CUSTOM)
+    schema = version.parsed()
+    _, questions, _, _ = _published(schema, ())
+    texts = [question.name for question in questions if question.type == "text"]
+    web, sources = set(), {}
+    total = own_rows = written_rows = 0
+    for row in custom_export.iter_rows(project, internal=False, version=version):
+        total += 1
+        written_rows += any(row["answers"][name] for name in texts)
+        source = row["source"]
+        if source.get("kind") != "hf":
+            own_rows += 1
+            continue
+        web.add(source.get("license") or None)
+        key = (str(source.get("repo_id") or ""), str(source.get("license") or ""))
+        sources[key] = sources.get(key, 0) + 1
+    return {
+        "fields": [{"name": field.name, "title": field.title} for field in schema.fields],
+        "finished_tasks": total,
+        "excluded_people": len(_excluded(project)),
+        "own_texts": own_rows,
+        "sources": [
+            {"repo_id": repo_id, "license": license_id or None, "records": number}
+            for (repo_id, license_id), number in sorted(sources.items())
+        ],
+        "licensing": licenses.terms(web, own_rows, community_texts, written_rows),
+    }
+
+
+def _excluded(project):
+    """The people whose work never leaves in an export of the project's organisation."""
+    return set(
+        ContributionExclusion.objects.filter(organization_id=project.organization_id_id).values_list(
+            "user_id", flat=True
+        )
+    )
+
+
+def _licensing(run, license_id, community_texts):
+    found = licenses.terms(run.web_licenses, run.own_rows, community_texts, run.written_rows)
+    if license_id is None:
+        license_id = found["default"]
+    else:
+        ok, reasons = licenses.check(found, license_id)
+        if not ok:
+            raise ExportRefused(" ".join(reasons))
+    return dict(found, license=license_id)
 
 
 # ---- what may be asked ----
@@ -194,7 +263,7 @@ def _checked_project(project, user):
     if is_custom_project_type(project.project_type):
         version = ProjectSchemaVersion.latest_for(project)
     if version is None:
-        raise ExportRefused("Only a project with custom questions can be exported.")
+        raise ExportRefused(ONLY_CUSTOM)
     return version
 
 
@@ -350,6 +419,12 @@ class _Run:
         self.contributors = set()
         self.sources = {}
         self.licenses = {}
+        #: what decides the licence: those of the rows from Hugging Face, the other rows, rows with written answers
+        self.web_licenses = set()
+        self.own_rows = 0
+        self.written_rows = 0
+        #: internal ids of the records that go out
+        self.record_ids = set()
 
     def left_out(self):
         return {
@@ -424,16 +499,18 @@ class _Run:
             job = None
             if type(job_id) is int:
                 job = jobs.filter(pk=job_id, kind=HubImportJob.IMPORT).first()
-            found = []
+            restricted = True
             if job is not None and not job.gated:
                 found = list(
                     jobs.filter(
                         kind=HubImportJob.INSPECT, state=HubImportJob.DONE, revision_sha=job.revision_sha
                     ).values_list("gated", "inspect_json")
                 )
-            self.sources_checked[key] = not found or any(
-                gated or (inspect or {}).get("private") is not False for gated, inspect in found
-            )
+                # checks are pruned after a week: the import keeps what its own check had found
+                restricted = not (found or job.source_public is True) or any(
+                    gated or (inspect or {}).get("private") is not False for gated, inspect in found
+                )
+            self.sources_checked[key] = restricted
         return self.sources_checked[key]
 
     def people(self):
@@ -479,6 +556,7 @@ class _Run:
             if private_copy is not None:
                 private_copy.write(self._private_line(row, task, annotations, public["record_id"], names, codes))
             self.count += 1
+            self.record_ids.add(row["record_id"])
             yield public
 
     def _record_id(self, row):
@@ -512,6 +590,10 @@ class _Run:
         source["license"] = source.get("license") or None
         license_id = source["license"] or "unknown"
         self.licenses[license_id] = self.licenses.get(license_id, 0) + 1
+        if source.get("kind") == "hf":
+            self.web_licenses.add(source["license"])
+        else:
+            self.own_rows += 1
         if source.get("repo_id"):
             key = tuple(source.get(name) for name in _SOURCE_OF_A_ROW)
             self.sources[key] = self.sources.get(key, 0) + 1
@@ -543,6 +625,9 @@ class _Run:
         fields = {f.name: row["fields"][f.name] for f in self.fields}
         shown = self._marked_fields(row, answers)
         self._check_corrections(row, texts, answers)
+        # a written or corrected text is its writer's; a pre-filled box left as it was holds no answer (normalise)
+        if any(question.type == "text" and answers[question.name] for question in self.questions):
+            self.written_rows += 1
         for question in self.questions:
             if question.type == "text" and answers[question.name] is not None:
                 answers[question.name] = self.clean(answers[question.name])
@@ -719,7 +804,7 @@ def _public_form(version, fields, questions, clean, leave_out_guidance):
     )
 
 
-def _manifest(run, files, credits, annotator_codes, leave_out_guidance):
+def _manifest(run, files, credits, annotator_codes, leave_out_guidance, licensing):
     today = timezone.now()
     return {
         "format": 1,
@@ -751,6 +836,7 @@ def _manifest(run, files, credits, annotator_codes, leave_out_guidance):
             for key, rows in sorted(run.sources.items(), key=lambda item: str(item[0]))
         ],
         "licenses": dict(sorted(run.licenses.items())),
+        "licensing": licensing,
         "consent": {
             "confirmed": True,
             "statement_version": CONSENT_VERSION,

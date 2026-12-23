@@ -934,7 +934,7 @@ class LicensingTests(BundleCase):
         self.done(1)
         licensing = self.licensing()
         self.assertEqual(licensing["license"], "cc-by-4.0")
-        self.assertEqual(licensing["allowed_visibility"], ["private", "gated", "public"])
+        self.assertEqual(licensing["visibility"], ["private", "gated", "public"])
         self.assertFalse(licensing["community_written"])
         self.assertIn("keeps its own terms", licensing["covers"])
 
@@ -947,16 +947,22 @@ class LicensingTests(BundleCase):
         self.done(1)
         self.uploaded(1)
         licensing = self.licensing()
-        self.assertEqual((licensing["license"], licensing["allowed_visibility"]), (None, ["private"]))
+        self.assertEqual((licensing["license"], licensing["visibility"]), (None, ["private"]))
         licensing = self.licensing(community_texts=True)
-        self.assertEqual((licensing["license"], licensing["allowed_visibility"]), ("cc-by-nc-4.0", ["private", "gated"]))
+        self.assertEqual((licensing["license"], licensing["visibility"]), ("cc-by-nc-4.0", ["private", "gated"]))
 
     def test_written_answers_make_the_export_community_written(self):
-        self.done(1, [choice("decision", "keep"), typed("comment", "written by a person")])
+        self.done(1, [choice("decision", "keep"), typed("fixed", "A better heading")])
         licensing = self.licensing()
         self.assertTrue(licensing["community_written"])
         self.assertEqual(licensing["license"], "cc-by-nc-4.0")
 
+    def test_a_written_answer_that_is_not_published_does_not_count(self):
+        self.done(1, [choice("decision", "keep"), typed("comment", "written by a person")])
+        self.assertFalse(self.licensing()["community_written"])
+
     def test_a_correction_left_as_it_was_is_not_writing(self):
-        self.done(1, [choice("decision", "keep"), typed("fixed", "Heading 1", "heading")])
+        self.done(1, [choice("decision", "keep"), typed("fixed", "Heading 1")])
+        (row,) = self.rows(self.build())
+        self.assertIsNone(row["answers"]["fixed"])
         self.assertEqual(self.licensing()["license"], "cc-by-4.0")

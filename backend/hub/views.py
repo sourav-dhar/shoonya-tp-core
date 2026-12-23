@@ -203,6 +203,7 @@ class HubImportJobViewSet(ScopedViewSetMixin, viewsets.GenericViewSet):
             job.revision_sha = check.revision_sha
             job.source_license = check.source_license
             job.gated = check.gated
+            job.source_public = not check.gated and (check.inspect_json or {}).get("private") is False
         if job.kind == HubImportJob.IMPORT:
             if job.options_json["dedupe"]["near"]:
                 records = DocumentRecord.objects.filter(instance_id=dataset).count()

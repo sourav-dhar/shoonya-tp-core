@@ -297,7 +297,6 @@ class BuildTests(ExportRouteCase):
 
         data = self.detail(job)
         self.assertEqual(data["state"], "built")
-        self.assertEqual(data["visibility"], "private")
         self.assertEqual(data["repo_id"], NAMESPACE + "/keep-or-drop")
         self.assertEqual(data["consent"]["confirmed_by_id"], self.owner.pk)
         self.assertEqual(data["report"]["rows"], 1)
@@ -424,6 +423,13 @@ class VersionTests(ExportRouteCase):
         self.assertEqual(len(export_jobs.stale(job)), 1)
         self.assertEqual(len(self.detail(job)["stale"]), 1)
 
+    def test_an_older_build_is_compared_with_what_was_published_after_it_was_asked_for(self):
+        self.done(0)
+        older = self.built()
+        self.done(1)
+        self.publish(self.built())
+        self.assertEqual(self.detail(older)["changes_since_published"]["rows_dropped"], 1)
+
     def test_a_build_is_stale_when_a_record_of_it_was_withdrawn_since(self):
         self.done(0)
         job = self.built()
@@ -450,11 +456,17 @@ class OptionsTests(ExportRouteCase):
         self.assertEqual(data["finished_tasks"], 1)
         self.assertEqual(data["excluded_people"], 1)
         self.assertEqual(data["sources"], [{"repo_id": "HuggingFaceFW/fineweb-2", "license": "odc-by", "records": 1}])
-        # the form has a text question, so written answers may be in it
-        self.assertEqual(data["licensing"]["choices"], ["cc-by-nc-4.0"])
+        self.assertEqual(data["licensing"]["default"], "cc-by-4.0")
         self.assertEqual(data["repositories"], [])
         self.built()
         self.assertEqual(self.options()["repositories"], [NAMESPACE + "/keep-or-drop"])
+
+    def test_the_licences_offered_are_those_of_the_build(self):
+        self.done(0, [choice("decision", "keep"), typed("fixed", "A better heading")])
+        offered = self.options()["licensing"]
+        self.assertEqual(offered["choices"], ["cc-by-nc-4.0"])
+        built = self.detail(self.built())["report"]["licensing"]
+        self.assertEqual((built["choices"], built["visibility"]), (offered["choices"], offered["visibility"]))
 
     def test_own_texts_and_the_owners_word(self):
         DocumentRecord.objects.filter(pk=self.records[0].pk).update(source_json={"kind": "upload"})
