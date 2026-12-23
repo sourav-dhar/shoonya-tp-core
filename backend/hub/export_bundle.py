@@ -22,10 +22,11 @@ owner decisions D3, D4 and D5).
     not published either. Marks and corrections made on a text that was changed since are left out.
 
 ``export_manifest.json``
-    Counts, the sha256 and size of the two other files, sources and licences, what was left out, what contact removal
-    did and cannot do, the licence and how far the export may be published (``hub.licenses``), the owner's
-    confirmation of consent and the names to credit. Written last: a folder without it is not an export. How many
-    people said no is only in the returned report.
+    Counts of what is in it, the sha256 and size of the two other files, sources and licences, what contact removal
+    did and cannot do, the licence and how far the export may be published (``hub.licenses``), that the owner
+    confirmed consent and the names to credit. Written last: a folder without it is not an export. It is uploaded with
+    the data, so it says nothing about what was left out (records, fields, people): that is only in the returned
+    report.
 
 What this module keeps out: it adds no name (but the credits the owner gives) and no e-mail address or internal id of
 a user, task or project; it leaves out questions that are not publishable, columns the form does not show, withdrawn
@@ -177,6 +178,7 @@ def build(
         "corrections_dropped": run.corrections_dropped,
         "warnings": warnings,
         "form_text": _form_text(form),
+        "left_out_fields": run.hidden,
         "licensing": licensing,
         "manifest": manifest,
         "record_ids": sorted(run.record_ids),
@@ -243,7 +245,8 @@ def _licensing(run, license_id, community_texts):
         ok, reasons = licenses.check(found, license_id)
         if not ok:
             raise ExportRefused(" ".join(reasons))
-    return dict(found, license=license_id)
+    card = licenses.card_arguments(found, license_id, run.web_licenses, run.own_rows, community_texts)
+    return dict(found, license=license_id, card=card)
 
 
 # ---- what may be asked ----
@@ -510,6 +513,14 @@ class _Run:
                 restricted = not (found or job.source_public is True) or any(
                     gated or (inspect or {}).get("private") is not False for gated, inspect in found
                 )
+                # a check that finds a repository private keeps nothing but that it did (hub.results)
+                restricted = restricted or HubImportJob.objects.filter(
+                    organization_id=self.project.organization_id_id,
+                    kind=HubImportJob.INSPECT,
+                    repo_id__iexact=str(repo_id),
+                    created_at__gt=job.created_at,
+                    progress_json__private=True,
+                ).exists()
             self.sources_checked[key] = restricted
         return self.sources_checked[key]
 
@@ -814,15 +825,9 @@ def _manifest(run, files, credits, annotator_codes, leave_out_guidance, licensin
         "files": {
             name: {"sha256": out.sha256.hexdigest(), "bytes": out.size} for name, out in files.items()
         },
-        "options": {"annotator_codes": annotator_codes, "left_out_fields": run.hidden,
-            "guidance_left_out": bool(leave_out_guidance),
-        },
-        # not how many said no, nor what was kept back as private: a reader could compare versions
-        "left_out": {
-            key: number
-            for key, number in run.left_out().items()
-            if key not in ("excluded", "restricted_source")
-        },
+        # nothing here says what was left out, not even how many records or which fields: the file goes out with the
+        # data, and a reader could tell from it that somebody said no. The owner reads that in the report
+        "options": {"annotator_codes": annotator_codes, "guidance_left_out": bool(leave_out_guidance)},
         "marks_dropped": run.marks_dropped,
         "corrections_dropped": run.corrections_dropped,
         "contact_removal": {
@@ -837,10 +842,10 @@ def _manifest(run, files, credits, annotator_codes, leave_out_guidance, licensin
         ],
         "licenses": dict(sorted(run.licenses.items())),
         "licensing": licensing,
+        # not the words the owner confirmed, which speak of the exclusion list: their version names them
         "consent": {
             "confirmed": True,
             "statement_version": CONSENT_VERSION,
-            "statement": CONSENT_STATEMENT,
             "confirmed_on": today.strftime("%Y-%m-%d"),
         },
         "credits": credits,

@@ -1015,7 +1015,7 @@ class NothingLeftOutIsAnnouncedTests(BundleCase):
         self.assertNotIn("left_out", manifest)
         self.assertEqual(manifest["options"], {"annotator_codes": False, "guidance_left_out": False})
         published = self.everything(files).lower()
-        for word in ("left_out", "withdrawn", "exclu", "said no"):
+        for word in ('"left_out"', "left_out_fields", "withdrawn", "exclu", "said no"):
             self.assertNotIn(word, published)
         self.assertEqual((self.report["left_out"]["excluded"], self.report["left_out"]["withdrawn"]), (1, 1))
         self.assertEqual(self.report["left_out_fields"], ["contact"])
@@ -1025,7 +1025,7 @@ class CardOfTheBundleTests(BundleCase):
     """``hub.card`` takes what the manifest says about the licence, in every case an export can be in, private ones
     included."""
 
-    def made(self, **options):
+    def card_text(self, **options):
         files = self.build(**options)
         manifest = self.manifest(files)
         return card.render_card(
@@ -1046,4 +1046,4 @@ class CardOfTheBundleTests(BundleCase):
         for case, (source, options) in sources.items():
             with self.subTest(case=case):
                 DocumentRecord.objects.filter(pk=record.pk).update(source_json=source)
-                self.assertIn("## Licence and attribution", self.made(**options))
+                self.assertIn("## Licence and attribution", self.card_text(**options))
