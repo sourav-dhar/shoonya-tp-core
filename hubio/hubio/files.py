@@ -4,7 +4,7 @@ ones of free accounts, and those without a viewer.
 * `listing` names the files of the pinned commit that can be read; `inspect` returns it when the viewer has nothing.
 * `FileFetch` reads the chosen files from their start, one after the other (mode `head`), and writes the chunk files of
   `hubio.fetch`. A chunk line says the file (its number in the job's list) and the row in it.
-* Parquet files are read by byte ranges (`hubio.parquet`), so only their size in those counts. Their rows can be
+* Parquet files are read by byte ranges (`hubio.parquet`), so only those count against the budget. Their rows can be
   reached by number: when every chosen file is Parquet, the modes `spread` and `random` of `hubio.sampling` work too,
   over the rows of all of them one after the other.
 
@@ -20,7 +20,10 @@ import csv
 import json
 import re
 import zlib
+from bisect import bisect_right
+from collections import Counter
 from functools import partial
+from itertools import accumulate
 from urllib.parse import unquote
 
 from hubio import columns, contract, egress, fetch, parquet, sampling, viewer
@@ -28,6 +31,8 @@ from hubio import columns, contract, egress, fetch, parquet, sampling, viewer
 MIB = 1024**2
 #: the bytes one import may download: text files as they are stored, the ranges of Parquet files that are read
 MAX_DOWNLOAD_BYTES = 512 * MIB
+#: row groups of one Parquet file a sample reads before it turns to the next file
+GROUPS_A_TURN = 8
 #: of the Parquet footers kept in memory, so that they are not downloaded again
 FOOTER_CACHE_BYTES = 32 * MIB
 #: and what the `.gz` ones among them may unpack to
@@ -492,11 +497,23 @@ class FileFetch(fetch.Fetch):
         while number < len(self.paths) and self.progress["found"] < self.cap:
             self.position = (number, done)
             # a dropped connection is tried again: the rows that are done are passed over
-            self._paced(partial(self._read, number))
+            again = self._resumed if file_format(self.paths[number])[0] == "parquet" else self._paced
+            again(partial(self._read, number))
             if self.progress["found"] < self.cap:
                 number, done = number + 1, 0
                 self.position = (number, 0)
         self._check_columns()
+
+    def _resumed(self, read):
+        """`_paced(read)`, with its tries counted anew when rows were taken meanwhile: a drop now and then, over
+        thousands of ranges, does not add up to the end of the job."""
+        while True:
+            before = self.position
+            try:
+                return self._paced(read)
+            except (egress.RequestFailed, egress.DeadlineExceeded):
+                if self.position == before:
+                    raise
 
     def _check(self):
         check = getattr(self.http, "check", None)
@@ -599,67 +616,80 @@ class FileFetch(fetch.Fetch):
             self.footer_room -= length
 
     def _count_rows(self):
-        """The rows of every file, from their footers, and the calls of the sample over all of them."""
-        counts = []
+        """The row groups of every file, from their footers, and the calls of the sample over all of their rows."""
+        groups = []
 
         def count(number):
             with self._parquet(number) as reader:
-                counts.append(reader.rows)
+                groups.append(reader.groups)
 
         try:
             for number in range(len(self.paths)):
                 self._paced(partial(count, number))
+                if sum(map(len, groups)) > parquet.MAX_ROW_GROUPS:
+                    raise viewer.Failure("parquet_too_large")
         except fetch._Spent:
             raise viewer.Failure("timeout" if fetch.clock() > self.deadline else "files_too_large") from None
-        total = sum(counts)
+        total = sum(map(sum, groups))
         calls = sampling.plan(self.options, total, parquet.MAX_PLANNED_CALLS) if total else []
-        self.plan.update(rows=counts, calls=calls)
+        self.plan.update(groups=groups, calls=calls)
         self.dirs.write_state(self.key, "plan", self.plan)
 
+    def _units(self):
+        """`(file, ranges)`: the planned rows of one row group, a unit, in the order the units are read. That is the
+        order in which the plan, which is random, comes to the groups, a few of one file and then a few of the next;
+        so stopping at the row cap, which a filter makes happen anywhere, does not favour the start of a file."""
+        groups = self.plan["groups"]
+        files_at = list(accumulate(map(sum, groups), initial=0))
+        groups_at = [list(accumulate(counts, initial=0)) for counts in groups]
+        units = {}
+        for offset, length in self.plan["calls"]:
+            end = offset + length
+            while offset < end:
+                number = bisect_right(files_at, offset) - 1
+                first = offset - files_at[number]
+                group = bisect_right(groups_at[number], first) - 1
+                stop = min(end - files_at[number], groups_at[number][group + 1])
+                units.setdefault((number, group), []).append([first, stop])
+                offset = files_at[number] + stop
+        turns, ranks, ordered = {}, Counter(), []
+        for (number, _), ranges in units.items():
+            turn = turns.setdefault(number, len(turns))
+            ordered.append(((ranks[number] // GROUPS_A_TURN, turn), number, sorted(ranges)))
+            ranks[number] += 1
+        ordered.sort(key=lambda entry: entry[0])
+        return [(number, ranges) for _, number, ranges in ordered]
+
     def _sample_planned(self):
-        """`spread` and `random`. The calls of the plan are taken in rounds of as many rows as are still wanted, and
-        the rows of a round are read in the order of the files, so that a row group is read once a round. The position
-        of `progress.json` is (first call of the round, rows of the round that are done)."""
+        """`spread` and `random`. The planned rows are read unit by unit (`_units`), so that a row group is
+        downloaded once a job. The position of `progress.json` is (unit, rows of it that are done)."""
         if "calls" not in self.plan:
             self._count_rows()
-        calls = self.plan["calls"]
-        start, done = self.position
-        while start < len(calls) and self.progress["found"] < self.cap:
-            end = self.progress.get("round_end", 0)
-            if end <= start:
-                wanted, end = self.cap - self.progress["found"], start
-                while end < len(calls) and wanted > 0:
-                    wanted -= calls[end][1]
-                    end += 1
-                self.progress["round_end"] = end
-            self.position = (start, done)
-            self._paced(partial(self._read_round, start, end))
-            if self.progress["found"] < self.cap:
-                start, done = end, 0
-                self.position = (start, 0)
+        units = self._units()
+        at = self.position[0]
+        while at < len(units) and self.progress["found"] < self.cap:
+            end = at + 1
+            while end < len(units) and units[end][0] == units[at][0]:
+                end += 1
+            self._resumed(partial(self._read_units, units, end))
+            at = end
 
-    def _read_round(self, start, end):
-        """The rows of the calls `start` to `end`, from the position on."""
-        wanted = sorted((offset, offset + length) for offset, length in self.plan["calls"][start:end])
-        skip, before = self.position[1], 0
-        for number, count in enumerate(self.plan["rows"]):
-            ranges = []
-            for first, stop in wanted:
-                first, stop = max(first - before, 0), min(stop - before, count)
-                if first >= stop:
-                    continue
-                passed = min(skip, stop - first)  # done before: not read again
-                first, skip = first + passed, skip - passed
-                if first < stop:
-                    ranges.append([first, stop])
-            before += count
-            if not ranges:
-                continue
-            self.file_no = number
-            with self._parquet(number) as reader:
+    def _read_units(self, units, end):
+        """The units of one file from the position on, up to the unit `end`."""
+        number = units[self.position[0]][0]
+        self.file_no = number
+        with self._parquet(number) as reader:
+            for at in range(self.position[0], end):
+                ranges, done = [], self.position[1]
+                for first, stop in units[at][1]:
+                    passed = min(done, stop - first)  # done before: not read again
+                    first, done = first + passed, done - passed
+                    if first < stop:
+                        ranges.append([first, stop])
                 for index, row in reader.read(ranges):
-                    if self._one(index, row, (start, self.position[1] + 1)):
+                    if self._one(index, row, (at, self.position[1] + 1)):
                         return
+                self.position = (at + 1, 0)
 
     def _see(self, row):
         """A table says which columns it has in its header; the rows of the other formats show it."""

@@ -60,8 +60,9 @@ downloaded, by `Range` requests of the pinned commit (`resolve`, then the CDN; t
 answer must be 206 with exactly the range asked for.
 
 - **Sampling.** Rows have numbers, so when every chosen file is Parquet, `spread` and `random` work as well as `head`,
-  over the rows of all the files one after the other. The calls of `sampling.plan` are read in rounds of as many rows
-  as are still wanted, in the order of the files, so that a row group is read once a round.
+  over the rows of all the files one after the other. The planned rows are read one row group at a time, each group
+  once a job, in the (random) order in which the plan comes to them, 8 groups of a file and then 8 of the next. With a
+  filter the job stops at the row cap, so its rows come from a random part of the row groups.
 - **A process of its own.** `parquet_child.py` parses and unpacks the file; `parquet.py` starts it for each file, with
   none of hub-io's environment (no token, no broker address), downloads the ranges it asks for and takes its rows. It
   has a data segment of 288 MiB (`RLIMIT_DATA`), 30 minutes of processor time, and is first in line if the container

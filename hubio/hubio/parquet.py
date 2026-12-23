@@ -113,7 +113,8 @@ class Reader:
     def __init__(self, size, needed, serve, check):
         self.size, self.needed, self.serve, self.check = size, sorted(needed), serve, check
         self.process, self.held, self.opened = None, bytearray(), False
-        self.rows, self.shapes = 0, {}
+        #: the rows of the file and of each of its row groups
+        self.rows, self.groups, self.shapes = 0, [], {}
 
     def __enter__(self):
         self.process = subprocess.Popen(
@@ -123,9 +124,10 @@ class Reader:
             os.set_blocking(self.process.stdin.fileno(), False)
             self._line({"size": self.size, "needed": self.needed, "limits": _limits()})
             opened = self._next().get("opened")
-            if not isinstance(opened, dict) or not _whole(opened.get("rows")):
+            groups = opened.get("groups") if isinstance(opened, dict) else None
+            if not isinstance(groups, list) or len(groups) > MAX_ROW_GROUPS or not all(map(_whole, groups)):
                 raise _bad()
-            self.opened, self.rows = True, opened["rows"]
+            self.opened, self.groups, self.rows = True, groups, sum(groups)
             self.shapes = _shapes(opened.get("features"))
         except BaseException:
             self.close()
@@ -145,7 +147,7 @@ class Reader:
 
     def read(self, ranges):
         """`(row number, row)` of the rows of `ranges` ([first, after the last], sorted), in turn; None for a row
-        that cannot be passed on."""
+        that cannot be passed on. May be called again once it has ended."""
         self._line({"ranges": ranges})
         # the numbers that must come, so that a row is never taken for another
         expected = (number for first, stop in ranges for number in range(first, min(stop, self.rows)))
@@ -162,10 +164,12 @@ class Reader:
             yield number, self._named(row) if isinstance(row, dict) else None
 
     def _named(self, row):
+        # one budget for the whole row, as for the viewer: a name is repeated for every number that stands for it
+        budget = columns._Budget()
         try:
             for name, shape in self.shapes.items():
                 if name in row:
-                    row[name] = columns._named(row[name], shape, columns._Budget())
+                    row[name] = columns._named(row[name], shape, budget)
         except (columns.RowTooLarge, TypeError, ValueError, AttributeError, RecursionError):
             return None
         return row

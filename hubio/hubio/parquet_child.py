@@ -5,12 +5,14 @@ Run with `python -I` and nothing of the environment of hub-io (no token, no brok
 standard library and pyarrow. It does not open a file or a connection of its own; the bytes come from the parent.
 
 On stdin the parent writes a line of JSON to begin with, `{"size", "needed", "limits"}`; then the bytes of every range
-that is asked for; and, after `opened`, a line `{"ranges": [[first row, row after the last], ...]}`, sorted.
+that is asked for; and, after `opened`, lines `{"ranges": [[first row, row after the last], ...]}`, each sorted, one
+after `done` of the one before.
 
 On stdout, a line of JSON a message:
 
 * `{"read": [first byte, bytes]}`
-* `{"opened": {"rows": n, "features": {column: feature}}}` (the features `datasets` wrote into the file, if any)
+* `{"opened": {"groups": [rows of each row group], "features": {column: feature}}}` (the features `datasets` wrote into
+  the file, if any)
 * `{"row": [row number, {column: value} or null]}`, every row of the ranges in turn; null: it cannot be passed on
 * `{"error": code}` or `{"done": true}`
 """
@@ -19,6 +21,8 @@ import json
 import os
 import resource
 import sys
+from bisect import bisect_right
+from itertools import accumulate
 
 #: said without making anything, when there is no memory left
 TOO_LARGE = b'{"error": "parquet_too_large"}\n'
@@ -247,15 +251,17 @@ def emit(batch, first, wanted, limits):
             write(line + b"\n")
 
 
-def read(file, wanted, ranges, limits):
-    """The rows of `ranges`, one row group at a time; groups without one are not asked for."""
+def read(file, wanted, starts, ranges, limits):
+    """The rows of `ranges`, one row group at a time; groups without one are not asked for. `starts`: the first row
+    of every group, and the number of rows."""
     metadata = file.metadata
-    start, at = 0, 0
-    for number in range(metadata.num_row_groups):
+    at = 0
+    # from the group of the first wanted row on
+    for number in range(bisect_right(starts, ranges[0][0]) - 1 if ranges else 0, metadata.num_row_groups):
         if at >= len(ranges):
             return
         group = metadata.row_group(number)
-        stop = start + group.num_rows
+        start, stop = starts[number], starts[number + 1]
         pieces, scan = [], at
         while scan < len(ranges) and ranges[scan][0] < stop:
             low, high = max(ranges[scan][0], start), min(ranges[scan][1], stop)
@@ -286,7 +292,6 @@ def read(file, wanted, ranges, limits):
                     break
             if offset < pieces[-1][1]:
                 raise Refused("bad_file")  # fewer rows than the footer says
-        start = stop
 
 
 def run(source, needed, limits):
@@ -295,10 +300,10 @@ def run(source, needed, limits):
     counts = [file.metadata.row_group(number).num_rows for number in range(file.metadata.num_row_groups)]
     if any(count < 0 for count in counts):
         raise Refused("bad_file")
-    say({"opened": {"rows": sum(counts), "features": features_of(file.schema_arrow, wanted)}})
-    command = sys.stdin.buffer.readline()
-    if command:
-        read(file, wanted, json.loads(command)["ranges"], limits)
+    say({"opened": {"groups": counts, "features": features_of(file.schema_arrow, wanted)}})
+    starts = list(accumulate(counts, initial=0))
+    for command in iter(sys.stdin.buffer.readline, b""):
+        read(file, wanted, starts, json.loads(command)["ranges"], limits)
         say({"done": True})
 
 
