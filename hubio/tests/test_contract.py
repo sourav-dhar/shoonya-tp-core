@@ -150,7 +150,7 @@ def test_odd_revisions_are_refused(revision):
 
 def test_the_contract_parses_and_has_a_version():
     data = contract.load()
-    assert data["version"] == contract.VERSION == 3
+    assert data["version"] == contract.VERSION == 4
     assert data["queues"] == {"to_hubio": "hubio", "to_django": "default"}
     assert data["redis_keys"] == {"heartbeat": "hubio:heartbeat", "cancel": "hubjob:{job_key}:cancel"}
     assert data["job_files"]["chunk"] == "chunk-{number}.jsonl"
@@ -167,6 +167,37 @@ def test_the_contract_parses_and_has_a_version():
 )
 def test_the_counts_added_by_version_3(name, args):
     contract.validate(name, args)
+
+
+FILES_FETCH = {
+    **{key: value for key, value in FETCH.items() if key not in ("config", "split")},
+    "files": ["data/train.jsonl", "b.csv.gz"],
+}
+FILES_INSPECT = changed(GOOD["hub.tasks.inspect_ready"][1], ["viewer"], False)
+
+
+def test_the_messages_added_by_version_4():
+    contract.validate("hubio.fetch", [FILES_FETCH])
+    listed = dict(FILES_INSPECT, files=[{"path": "data/train.jsonl", "size": 3}], files_truncated=True)
+    contract.validate("hub.tasks.inspect_ready", [1, listed])
+    contract.validate("hubio.fetch", [changed(FILES_FETCH, ["files"], ["a b/কক#?.tsv.gz", "x..y.json"])])
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["../x.jsonl", "a/../x.jsonl", "./x.jsonl", "a/./x.jsonl", "/x.jsonl", "a//x.jsonl", "a\\b.jsonl", "a\nb.jsonl",
+     "x.py", "x.pkl", "x.zip", "x.arrow", "x.parquet", "x.jsonl\n", "x.gz", "", "x" * 300 + ".jsonl", 3],
+)
+def test_file_paths_that_are_refused(path):
+    with pytest.raises(contract.ContractError):
+        contract.validate("hubio.fetch", [changed(FILES_FETCH, ["files"], [path])])
+
+
+def test_a_fetch_needs_a_split_or_files():
+    for spec in (changed(FILES_FETCH, ["files"], []), changed(FILES_FETCH, ["files"], ["a.json"] * 51),
+                 {key: value for key, value in FILES_FETCH.items() if key != "files"}):
+        with pytest.raises(contract.ContractError):
+            contract.validate("hubio.fetch", [spec])
 
 
 def test_task_names_in_both_directions():

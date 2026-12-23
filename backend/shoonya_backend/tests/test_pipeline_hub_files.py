@@ -1,0 +1,219 @@
+"""P4-4a on the Django side: importing raw files of a dataset the viewer cannot show (``options.source`` = ``files``).
+
+hub-io is not called: ``hub.broker.send`` is patched (``HubCase``). The real round trip with a hub-io worker is
+``scripts/ci/hub_roundtrip.sh``; hub-io's own tests are ``hubio/tests/test_files.py``. No token exists on this side.
+"""
+
+from io import StringIO
+from unittest import mock
+
+from django.core.management import call_command
+from django.core.management.base import CommandError
+
+from dataset.models import DocumentRecord
+from hub import contract, messages, results
+from hub import import_tasks as tasks
+from hub.models import HubImportJob
+from projects import custom_export
+
+from . import test_pipeline_hub_ingest as ingest_tests
+from .test_pipeline_hub_import import REPO, SHA, mapping
+
+FILES = [{"path": "data/train.jsonl", "size": 120}, {"path": "data/more.csv.gz", "size": 40}]
+LISTED = {
+    "revision_sha": SHA,
+    "private": True,
+    "gated": False,
+    "license": "odc-by",
+    "viewer": False,
+    "splits": [],
+    "files": FILES,
+}
+
+
+def files_options(**changes):
+    value = {"license_acknowledged": True, "source": "files", "files": ["data/train.jsonl"]}
+    value.update(changes)
+    return value
+
+
+def line(file, index, text):
+    return dict(ingest_tests.row(index, text), file=file)
+
+
+class FilesCase(ingest_tests.JobCase):
+    def listed_inspect(self, **extra):
+        return self.done_inspect(inspect_json=LISTED, **extra)
+
+    def files_body(self, **changes):
+        body = self.inspect_body(kind="import", mapping=mapping(), options=files_options())
+        body.update(changes)
+        return body
+
+    def files_job(self, files=("data/train.jsonl",), **options):
+        return self.import_job(
+            config="", split="", options=dict({"source": "files", "files": list(files)}, **options)
+        )
+
+
+class RouteTests(FilesCase):
+    def test_a_files_import_is_accepted_and_sent_without_a_split(self):
+        self.listed_inspect()
+        response = self.post(self.owner, self.files_body())
+        self.assertEqual(response.status_code, 201, response.content)
+        job = HubImportJob.objects.get(pk=response.data["id"])
+        self.assertEqual((job.config, job.split, job.revision_sha), ("", "", SHA))
+        self.assertEqual(job.options_json["source"], "files")
+        self.assertEqual(job.options_json["files"], ["data/train.jsonl"])
+        self.assertEqual(job.options_json["mode"], "head")
+        (name, args), _ = self.send.call_args
+        self.assertEqual(name, "hubio.fetch")
+        contract.validate(name, args)
+        self.assertEqual(args[0]["files"], ["data/train.jsonl"])
+        self.assertNotIn("config", args[0])
+        self.assertNotIn("split", args[0])
+        self.assertNotIn("source", args[0]["options"])
+
+    def test_the_paths_must_come_from_the_check(self):
+        self.listed_inspect()
+        for files in (["data/other.jsonl"], ["data/train.jsonl", "data/other.jsonl"], ["../secrets.json"]):
+            with self.subTest(files=files):
+                self.assert_refused(self.files_body(options=files_options(files=files)))
+
+    def test_a_check_without_files_allows_none(self):
+        self.done_inspect()
+        response = self.assert_refused(self.files_body())
+        self.assertIn("files", response.data["message"])
+
+    def test_bad_requests_are_refused(self):
+        self.listed_inspect()
+        for changes in (
+            {"options": files_options(files=[])},
+            {"options": files_options(files="data/train.jsonl")},
+            {"options": files_options(files=[3])},
+            {"options": files_options(files=["data/train.jsonl", "data/train.jsonl"])},
+            {"options": files_options(files=["data/train.jsonl"] * 51)},
+            {"options": files_options(source="parquet")},
+            {"options": files_options(mode="spread")},
+            {"options": files_options(mode="random")},
+            {"options": {"license_acknowledged": True, "source": "files"}},
+            {"options": {"license_acknowledged": True, "files": ["data/train.jsonl"]}},
+            {"config": "trp_Latn", "split": "train"},
+        ):
+            with self.subTest(changes=changes):
+                self.assert_refused(self.files_body(**changes))
+
+    def test_a_viewer_import_still_needs_a_split(self):
+        self.listed_inspect()
+        body = self.files_body(options={"license_acknowledged": True, "source": "viewer"})
+        self.assertIn("config", self.assert_refused(body).data["message"])
+
+
+class CheckTests(FilesCase):
+    def test_the_files_of_a_check_are_stored(self):
+        job = self.make_job(kind="inspect", state="running")
+        listed = dict(LISTED, files=FILES + [{"path": "a\ud800.jsonl", "size": 1}], files_truncated=True)
+        results.save_inspect(job.pk, listed)
+        job.refresh_from_db()
+        self.assertEqual(job.state, "done")
+        # a name that would have to be changed to be stored could never be asked for
+        self.assertEqual(job.inspect_json["files"], FILES)
+        self.assertIs(job.inspect_json["files_truncated"], True)
+
+    def test_the_contract_holds_no_field_for_a_token(self):
+        with self.assertRaises(contract.ContractError):
+            job = self.files_job()
+            contract.validate("hubio.fetch", [dict(messages.spec_for(job), token="x")])
+
+
+class IngestTests(FilesCase):
+    def test_rows_say_which_file_and_row_they_are_from(self):
+        job = self.files_job(files=["data/train.jsonl", "data/more.csv.gz"])
+        self.ingest(job, 0, [line(0, 3, "from the first"), line(1, 3, "from the second")])
+        self.assertEqual(self.texts(), ["from the first", "from the second"])
+        sources = [record.source_json for record in self.records()]
+        self.assertEqual(
+            sources[0],
+            {"kind": "hf", "repo_id": REPO, "revision_sha": SHA, "file": "data/train.jsonl", "row_index": 3,
+             "license": "odc-by", "job_id": job.pk},
+        )
+        self.assertEqual(sources[1]["file"], "data/more.csv.gz")
+        self.assertEqual(len({record.source_key for record in self.records()}), 2)
+
+    def test_the_same_row_of_the_same_file_is_imported_once_whatever_else_is_chosen(self):
+        first = self.files_job(files=["data/train.jsonl"])
+        self.ingest(first, 0, [line(0, 0, "one")])
+        HubImportJob.objects.filter(pk=first.pk).update(state="done")
+        second = self.files_job(files=["data/more.csv.gz", "data/train.jsonl"])
+        # another text at the same row of another file is not the same row
+        self.ingest(second, 0, [line(0, 0, "two"), line(1, 0, "one changed")])
+        self.assertEqual(self.texts(), ["one", "two"])
+        self.assertEqual(second.progress_json["already_imported"], 1)
+
+    def test_a_line_that_does_not_fit_the_job_is_an_error(self):
+        job = self.files_job()
+        self.ingest(job, 0, [line(1, 0, "no such file"), line(-1, 1, "negative"), ingest_tests.row(2, "no file")])
+        self.assertEqual(self.texts(), [])
+        self.assertEqual(job.progress_json["errors"], 3)
+        HubImportJob.objects.filter(pk=job.pk).update(state="done")
+        viewer = self.import_job()
+        self.ingest(viewer, 0, [line(0, 0, "a file in a viewer import")])
+        self.assertEqual((self.texts(), viewer.progress_json["errors"]), ([], 1))
+
+    def test_the_file_is_part_of_what_an_export_says_of_the_source(self):
+        self.assertIn(("file", "file"), custom_export._SOURCE_KEYS)
+
+
+class CommandTests(FilesCase):
+    def setUp(self):
+        super().setUp()
+        self.specs = []
+        self.send.side_effect = self.hubio
+
+    def hubio(self, name, args):
+        spec = args[0]
+        self.specs.append((name, spec))
+        job = HubImportJob.objects.get(pk=spec["job_id"])
+        if name == "hubio.inspect":
+            results.save_inspect(job.pk, LISTED)
+        else:
+            self.write_chunk(job, 0, [line(0, 0, "kok one"), line(0, 1, "kok two")])
+            tasks.ingest_chunk(job.pk, 0, {"rows": 2, "fetched": 2, "filtered_out": 0})
+            tasks.fetch_finished(job.pk, {"requested": spec["options"]["row_cap"], "found": 2, "chunks": 1})
+
+    def run_command(self, *arguments):
+        out = StringIO()
+        try:
+            call_command(
+                "hub_import", "--as-user", str(self.owner.pk), "--dataset", str(self.ds.pk), "--repo", REPO,
+                "--language", "Kokborok", *arguments, stdout=out
+            )
+        finally:
+            self.output = out.getvalue()
+        return self.output
+
+    def test_it_imports_the_named_files(self):
+        output = self.run_command("--files", "data/train.jsonl", "data/more.csv.gz", "--rows", "100",
+                                  "--accept-license")
+        imported = HubImportJob.objects.get(kind="import")
+        self.assertEqual(imported.options_json["files"], ["data/train.jsonl", "data/more.csv.gz"])
+        self.assertEqual((imported.options_json["mode"], imported.options_json["row_cap"]), ("head", 100))
+        self.assertEqual(self.texts(), ["kok one", "kok two"])
+        self.assertIn("2 saved", output)
+
+    def test_a_check_of_a_dataset_without_a_viewer_lists_the_files(self):
+        with self.assertRaises(CommandError):
+            self.run_command()
+        self.assertIn("data/train.jsonl (120 bytes)", self.output)
+        self.assertIn("data/more.csv.gz (40 bytes)", self.output)
+        self.assertEqual(DocumentRecord.objects.count(), 0)
+
+    def test_it_needs_files_or_a_split_but_not_both(self):
+        for arguments in (
+            ("--accept-license",),
+            ("--accept-license", "--config", "trp_Latn"),
+            ("--files", "data/train.jsonl", "--config", "trp_Latn", "--split", "train"),
+        ):
+            with self.subTest(arguments=arguments), self.assertRaises(CommandError):
+                self.run_command(*arguments)
+        self.assertEqual(self.specs, [])
