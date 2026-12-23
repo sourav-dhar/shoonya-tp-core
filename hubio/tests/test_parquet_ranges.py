@@ -14,7 +14,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from hubio import contract, egress, fetch, files, parquet, sampling, viewer
+from hubio import columns, contract, egress, fetch, files, parquet, sampling, viewer
 from hubio.egress import HubHttp
 
 from conftest import Resolver
@@ -518,10 +518,9 @@ def test_rows_are_those_of_the_sampling_plan(run, mode):
     chosen = options(mode=mode, row_cap=60, block_size=20)
     messages = run(hub, options=chosen)
     assert summary(messages)["found"] == 60
-    wanted = planned(1000, mode=mode, row_cap=60, block_size=20)
     got = [row["row_index"] + (600 if row["file"] else 0) for row in run.rows()]
-    assert got == wanted
-    assert run.texts() == [f"text {n}" for n in wanted]
+    assert sorted(got) == planned(1000, mode=mode, row_cap=60, block_size=20)
+    assert run.texts() == [f"text {n}" for n in got]
 
 
 def test_spread_reads_only_the_row_groups_of_its_blocks(run):
@@ -560,6 +559,73 @@ def test_spread_with_a_filter_goes_on_and_resumes(run, monkeypatch):
     again = [json.loads(line)["row_index"] for path in sorted(directory.glob("chunk-*.jsonl"),
              key=lambda p: int(p.stem.split("-")[1])) for line in path.read_bytes().split(b"\n") if line]
     assert again == first
+
+
+@pytest.mark.parametrize("mode", ["spread", "random"])
+def test_a_filtered_sample_reads_each_row_group_once(run, mode):
+    """A filter that drops most rows must not have the same row groups downloaded again and again."""
+    hub = FakeFiles({"a.parquet": made(texts(10_000))})
+    chosen = options(mode=mode, row_cap=1500, block_size=10, filters=[{"column": "score", "op": "min", "value": 8}])
+    assert summary(run(hub, options=chosen))["found"] == 1500
+    assert len(hub.ranges) == len(set(hub.ranges))
+    got = indices(run)
+    assert len(set(got)) == 1500 and all(n % 10 >= 8 for n in got)
+    # the row groups come in random order, so stopping at the cap does not favour the start of the file
+    assert min(got) < 1000 and max(got) > 9000
+
+
+def test_a_filtered_sample_takes_rows_of_every_file(run):
+    hub = FakeFiles({"a.parquet": made(texts(2000)), "b.parquet": made(texts(2000, start=2000))})
+    chosen = options(mode="spread", row_cap=400, block_size=100, filters=[{"column": "score", "op": "min", "value": 8}])
+    assert summary(run(hub, options=chosen))["found"] == 400
+    assert {row["file"] for row in run.rows()} == {0, 1}
+
+
+@pytest.mark.parametrize("mode", ["head", "spread"])
+def test_drops_far_apart_do_not_fail_the_job(run, mode):
+    data = made(texts(5000))
+    hub = FakeFiles({"a.parquet": data})
+
+    def flaky(name, first, length):
+        if len(hub.ranges) % 20 == 10 and first + length < footer_start(data):
+
+            def body():
+                yield data[first : first + 1]
+                raise httpx2.ReadError("dropped")
+
+            return httpx2.Response(
+                206, headers={"content-range": f"bytes {first}-{first + length - 1}/{len(data)}"}, content=body()
+            )
+
+    hub.on_range = flaky
+    assert summary(run(hub, row_cap=5000, options=options(mode=mode, row_cap=5000)))["found"] == 5000
+    assert sorted(indices(run)) == list(range(5000))
+
+
+def test_a_range_that_always_drops_fails_the_job(run):
+    data = made(texts(1000))
+
+    def broken(name, first, length):
+        if first + length < footer_start(data) and first > len(data) // 3:
+            return httpx2.Response(
+                206, headers={"content-range": f"bytes {first}-{first + length - 1}/{len(data)}"}, content=iter([b"x"])
+            )
+
+    assert failure(run(FakeFiles({"a.parquet": data}, on_range=broken), row_cap=1000)) == "network"
+
+
+def test_the_label_names_of_a_row_share_one_budget(run, monkeypatch):
+    """As for the viewer: else a row of many label columns grows by the whole budget in each of them."""
+    names = ["n" * 100]
+    feature = {"feature": {"names": names, "_type": "ClassLabel"}, "_type": "Sequence"}
+    table = pa.table({"text": ["a", "b"], "one": [[0] * 30, []], "two": [[0] * 30, []]})
+    table = table.replace_schema_metadata(
+        {"huggingface": json.dumps({"info": {"features": {"one": feature, "two": feature}}})}
+    )
+    monkeypatch.setattr(columns, "MAX_ROW_CHARS", 5000)
+    mapping = {"columns": {"text": "text", "one": "one", "two": "two"}, "text_column": "text"}
+    messages = run(FakeFiles({"a.parquet": made(table)}), mapping=mapping)
+    assert run.texts() == ["b"] and counts(messages)["errors"] == 1
 
 
 @pytest.mark.parametrize("mode", ["spread", "random"])
