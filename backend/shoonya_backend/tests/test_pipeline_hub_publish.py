@@ -13,7 +13,7 @@ from django.core.cache import cache
 from django.utils import timezone
 
 from dataset.models import DocumentRecord
-from hub import broker, contract, export_jobs, export_publish, export_push, import_tasks
+from hub import contract, export_bundle, export_jobs, export_publish, export_push, import_tasks
 from hub import tasks as hub_tasks
 from hub.models import ContributionExclusion, HubExportJob, HubExportPublication, HubImportJob
 from hub.worker import MAINTENANCE, HubOff, app
@@ -47,7 +47,7 @@ class PublishCase(PushCase):
         self.acknowledge(job, user)
         return job
 
-    def body(self, job, **changes):
+    def publish_body(self, job, **changes):
         body = {
             "confirm_repo_id": job.target.repo_id,
             "visibility": "public",
@@ -64,11 +64,11 @@ class PublishCase(PushCase):
         cache.clear()
         with self.captureOnCommitCallbacks(execute=True):
             return self.client_for(user or self.owner).post(
-                self.publish_url(job), self.body(job) if body is None else body, format="json"
+                self.publish_url(job), self.publish_body(job) if body is None else body, format="json"
             )
 
     def accepted(self, job, **changes):
-        response = self.publish_it(job, body=self.body(job, **changes))
+        response = self.publish_it(job, body=self.publish_body(job, **changes))
         self.assertEqual(response.status_code, 202, response.content[:600])
         return HubExportPublication.objects.filter(job=job).order_by("-pk").first()
 
@@ -184,7 +184,7 @@ class PublishRoleTests(PublishCase):
             with self.subTest(user=user.email):
                 self.not_published(job, status=403, user=user)
         self.not_published(job, status=404, user=self.other_owner)
-        response = self.client_for().post(self.publish_url(job), self.body(job), format="json")
+        response = self.client_for().post(self.publish_url(job), self.publish_body(job), format="json")
         self.assertEqual(response.status_code, 401)
         self.assertFalse(HubExportPublication.objects.exists())
 
@@ -201,7 +201,7 @@ class PublishRoleTests(PublishCase):
         for user in (self.admin_a, self.manager, self.other_owner):
             with self.subTest(user=user.email):
                 with self.assertRaises(export_publish.PublishRefused):
-                    export_publish.request_publish(job.pk, user, self.body(job))
+                    export_publish.request_publish(job.pk, user, self.publish_body(job))
         self.assertFalse(HubExportPublication.objects.exists())
 
 
@@ -228,11 +228,11 @@ class ConfirmationTests(PublishCase):
             (dict(attestation=dict(statement, text_version=99)), "attestation"),
             (dict(attestation=dict(statement, text="I agree.")), "attestation"),
             (dict(attestation=dict(statement, confirmed=True)), "attestation"),
-            (dict(force=True), "force"),
+            (dict(force=True), "not known"),
         )
         for changes, says in cases:
             with self.subTest(changes=changes):
-                body = self.body(job)
+                body = self.publish_body(job)
                 body.update(changes)
                 body = {key: value for key, value in body.items() if value is not None}
                 self.not_published(job, says, body=body)
@@ -279,7 +279,7 @@ class LicenceTests(PublishCase):
         for visibility in ("gated", "public"):
             for license_id in ("cc-by-4.0", "cc-by-nc-4.0"):
                 with self.subTest(visibility=visibility, license=license_id):
-                    self.not_published(job, "private", body=self.body(job, visibility=visibility, license=license_id))
+                    self.not_published(job, "private", body=self.publish_body(job, visibility=visibility, license=license_id))
         self.assertEqual(self.detail(job)["publish"]["visibility_choices"], [])
 
     def test_publish_refused_for_an_incompatible_licence(self):
@@ -293,8 +293,8 @@ class LicenceTests(PublishCase):
         self.done(1, [choice("decision", "keep"), typed("fixed", "A better heading")])
         job = self.ready()
         self.assertEqual(self.detail(job)["publish"]["visibility_choices"], ["gated"])
-        self.not_published(job, "public", body=self.body(job, license="cc-by-nc-4.0"))
-        self.not_published(job, "Build again", body=self.body(job, visibility="gated"))
+        self.not_published(job, "public", body=self.publish_body(job, license="cc-by-nc-4.0"))
+        self.not_published(job, "Build again", body=self.publish_body(job, visibility="gated"))
         publication = self.accepted(job, visibility="gated", license="cc-by-nc-4.0")
         spec = self.left(publication)
         self.assertEqual((spec["visibility"], spec["community"]), ("gated", True))
@@ -395,9 +395,16 @@ class HistoryTests(PublishCase):
         self.refused_for_history(self.two_versions(change), "1 row")
 
     def test_names_of_annotators_as_codes_do_not_make_rows_differ(self):
+        # codes are drawn anew for every build: here the second build numbers the two people the other way round
         codes = {"options": {"annotator_codes": True}}
-        job = self.two_versions(lambda: None, first=codes, second=codes)
-        self.assertEqual(self.publish_it(job).status_code, 202)
+        self.done(1, user=self.reviewer)
+        draws = iter((lambda people: people.sort(), lambda people: people.sort(reverse=True)))
+        with mock.patch.object(export_bundle._RANDOM, "shuffle", lambda people: next(draws)(people)):
+            first = self.pushed(self.built(**codes))
+            second = self.pushed(self.built(**codes))
+        self.assertEqual(first.row_digests, second.row_digests)
+        self.acknowledge(second)
+        self.assertEqual(self.publish_it(second).status_code, 202)
 
     def test_codes_that_were_published_and_no_longer_are(self):
         job = self.two_versions(lambda: None, first={"options": {"annotator_codes": True}})
@@ -467,7 +474,7 @@ class RepeatTests(PublishCase):
     def test_another_choice_while_one_is_waiting(self):
         job = self.ready()
         self.accepted(job)
-        self.not_published(job, export_publish.ALREADY_PUBLISHING, status=409, body=self.body(job, visibility="gated"))
+        self.not_published(job, export_publish.ALREADY_PUBLISHING, status=409, body=self.publish_body(job, visibility="gated"))
 
     def test_a_publish_can_be_asked_again_once_it_has_an_answer(self):
         job = self.ready()
@@ -597,6 +604,10 @@ class AnswerTests(PublishCase):
                 publication.refresh_from_db()
                 self.assertEqual((publication.state, publication.error_message),
                                  ("failed", export_publish.FAILURES[code]))
+                # the same answer twice changes nothing
+                hub_tasks.visibility_failed(publication.pk, code, False)
+                publication.refresh_from_db()
+                self.assertFalse(publication.may_be_public)
         self.assertEqual(self.detail(job)["repository_visibility"], "private")
 
     def test_a_failure_that_may_have_left_it_open(self):
@@ -679,6 +690,9 @@ class WorkerTests(PublishCase):
         self.assertIn("hub.tasks.publish_exports", [entry["task"] for entry in app.conf.beat_schedule.values()])
         self.assertIn("hubio.set_visibility", contract.TO_HUBIO)
 
-    def test_django_sends_hubio_nothing_the_contract_does_not_allow(self):
-        with self.assertRaises(contract.ContractError):
-            broker.send("hubio.set_visibility", [{"publication_id": 1, "token": "x"}])
+    def test_the_contract_allows_no_other_visibility_and_no_extra_value(self):
+        job = self.ready()
+        spec = self.left(self.accepted(job))
+        for changes in ({"visibility": "private"}, {"token": "x"}, {"commit_sha": "main"}):
+            with self.subTest(changes=changes), self.assertRaises(contract.ContractError):
+                contract.validate("hubio.set_visibility", [dict(spec, **changes)])

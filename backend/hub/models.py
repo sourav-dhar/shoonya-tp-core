@@ -203,6 +203,14 @@ class HubExportJob(models.Model):
     manifest_json = models.JSONField(null=True, blank=True)
     #: internal ids of the records in this version, to compare a later one with. Never shown or exported
     record_ids = models.JSONField(default=list, blank=True)
+    #: a digest of every row as it went into the files, without the codes of the annotators: whether a later version
+    #: still holds what this one put into the history of the repository (``hub.export_publish``). Never shown
+    row_digests = models.JSONField(default=list, blank=True)
+    #: who last read the report of what was removed as personal data: publishing asks for that person's own look
+    scrub_acknowledged_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    scrub_acknowledged_at = models.DateTimeField(null=True, blank=True)
     error_message = models.TextField(blank=True, default="")
     #: the name of the job's folder on the volume shared with hub-io
     job_key = models.CharField(max_length=32, unique=True, default=new_job_key, editable=False)
@@ -248,6 +256,52 @@ class HubExportJob(models.Model):
 
     def __str__(self):
         return "export #%s" % self.pk
+
+
+class HubExportPublication(models.Model):
+    """One request to make the repository of a pushed version gated or public (card P5-3b): who asked, what they
+    confirmed, and what came of it (``hub.export_publish``)."""
+
+    PENDING = "pending"
+    DONE = "done"
+    FAILED = "failed"
+    STATES = (PENDING, DONE, FAILED)
+
+    organization = models.ForeignKey(
+        "organizations.Organization", on_delete=models.CASCADE, related_name="+"
+    )
+    target = models.ForeignKey(HubExportTarget, on_delete=models.CASCADE, related_name="publications")
+    job = models.ForeignKey(HubExportJob, on_delete=models.CASCADE, related_name="publications")
+    visibility = models.CharField(max_length=10)
+    license = models.CharField(max_length=40)
+    #: the words that were confirmed, and their version
+    statement_version = models.PositiveSmallIntegerField()
+    statement = models.TextField()
+    requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    #: stays when the account is deleted
+    requested_by_user_id = models.PositiveIntegerField()
+    requested_at = models.DateTimeField(auto_now_add=True)
+    #: when ``celery-hub`` took it to send it to hub-io
+    sent_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    state = models.CharField(max_length=10, choices=[(s, s) for s in STATES], default=PENDING)
+    error_message = models.TextField(blank=True, default="")
+    #: it failed and the repository may be open all the same
+    may_be_public = models.BooleanField(default=False)
+
+    class Meta:
+        verbose_name = "Hub export publication"
+        verbose_name_plural = "Hub export publications"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["target"], condition=models.Q(state="pending"), name="hub_one_pending_publication"
+            )
+        ]
+
+    def __str__(self):
+        return "publication #%s" % self.pk
 
 
 class HubExportPrivateCopy(models.Model):

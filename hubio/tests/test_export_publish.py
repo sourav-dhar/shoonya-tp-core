@@ -125,8 +125,8 @@ def test_without_the_gate_the_repository_is_never_opened(hub, answer):
     hub.hub.hooks["settings"] = answer
     assert hub.refused(community=True) == ("gate_failed", False)
     assert hub.state() == (True, False)
-    assert not any("visibility" in json.loads(r.content) and "public" in r.content.decode()
-                   for r in hub.hub.requests if r.url.path.endswith("/settings"))
+    sent = [json.loads(r.content) for r in hub.hub.requests if r.url.path.endswith("/settings")]
+    assert sent and all("visibility" not in body for body in sent)
 
 
 def test_a_gate_that_is_gone_once_the_repository_is_open_closes_it_again(hub):

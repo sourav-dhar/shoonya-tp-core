@@ -293,6 +293,10 @@ deploy/linode/compose.sh exec web python manage.py migrate hub 0002
 This deletes the history of exports, with the confirmations of consent and the private copies. Without it, deleting a
 project or a user that has an export fails under the old code.
 
+And for the publications: if the tree you go back to has `0004_export_push.py` but no
+`backend/hub/migrations/0005_export_publish.py`, first run `deploy/linode/compose.sh exec web python manage.py migrate
+hub 0004` (it deletes the record of who published what). Without it the old code cannot store a new export.
+
 **If hub-io is switched on and the tree you go back to has no `hubio` service**, switch it off first, while the new
 compose file is still on the server, and delete the `COMPOSE_PROFILES=hub` line from `.env.prod`:
 
@@ -525,9 +529,11 @@ first being the default: `HUB_EXPORT_NAMESPACES=your-organisation` (comma separa
 503. A built export stays on the volume `hubjobs` for 7 days. The private copy of an export (who wrote what, with
 names) and the confirmation of consent are in the database, and so are in its backups.
 
-**Pushing.** A built export goes into a **private** dataset repository; nothing makes it public. `hubio` needs two more
+**Pushing.** A built export goes into a **private** dataset repository; a push never makes it public. `hubio` needs two more
 lines in `hub.env` (see "Tokens"): `HUB_WRITE_TOKEN=` and `HUB_EXPORT_NAMESPACES=`, the same namespaces as in
-`.env.prod` (each side checks its own). Until there is a screen for it:
+`.env.prod` (each side checks its own). The routes are `POST /hub/exports/<id>/push/` (owner and Admin) and, to make a
+pushed version gated or public, `POST /hub/exports/<id>/publish/` (the organisation's owner or a superuser, with the
+repository's name typed and a statement confirmed; `hubio/README.md`, "Publishing a version"). Until there is a screen:
 
 ```
 deploy/linode/compose.sh exec web python manage.py hub_push <export id> --as-user <owner or Admin user id>
@@ -535,6 +541,10 @@ deploy/linode/compose.sh exec web python manage.py hub_push <export id> --as-use
 
 It asks again whether the export may still go out, then prints the commit and the tag, or why nothing was pushed. A
 push that fails can be asked for again while the built files are kept (7 days).
+
+**Publishing** keeps the history of the repository, so a version that drops or changes anything an earlier one held is
+not published: build it into a new repository name. To close a published repository again, do it on Hugging Face (its
+settings, "Change visibility"); this platform does not unpublish.
 
 ### Switch it on
 
@@ -600,7 +610,7 @@ install -m 600 /dev/null /opt/shoonya/hub.env   # once, as the deploy user; then
 | Line in `hub.env` | What it is for |
 |---|---|
 | `HUB_READ_TOKEN=` | reading private and gated datasets |
-| `HUB_WRITE_TOKEN=` | pushing exports; without it nothing is pushed |
+| `HUB_WRITE_TOKEN=` | pushing and publishing exports; without it nothing is pushed or published |
 | `HUB_EXPORT_NAMESPACES=` | the namespaces a push may go into, comma separated; without it nothing is pushed |
 
 Create the read token on Hugging Face as a **fine-grained token with read access only**, limited to the repositories (or the one
@@ -611,8 +621,8 @@ recreate `hubio` (the command below, without the revoking). A wrong or expired t
 remove the line to go back to anonymous reading.
 
 The write token is a second fine-grained token, with write access to the export namespace **only** (a push creates
-repositories there, so it cannot be limited to one repository that already exists). It is used for pushes and nothing
-else.
+repositories there, so it cannot be limited to one repository that already exists). It also has to be allowed to change
+the settings of those repositories (gated access, visibility). It is used for pushes and publications and nothing else.
 
 To rotate a token: create the new one on Hugging Face, put it in `hub.env`, run
 `deploy/linode/compose.sh up -d --force-recreate --no-deps hubio`, check `hub_ping`, then revoke the old one on Hugging

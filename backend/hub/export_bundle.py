@@ -129,7 +129,7 @@ def build(
     rows do not allow is refused. ``community_texts``: the owner says that the community wrote the texts that are not
     from Hugging Face. ``consented_at``: when the consent was confirmed; now when left out.
     The report's ``form_text`` lists every word of the owner's form that does, as published. Its ``record_ids`` are
-    internal ids, for the server to compare versions with: they go into no file.
+    internal ids, for the server to compare versions with: they go into no file. ``row_digests`` are kept for the same.
     """
     version = _checked_project(project, requested_by)
     if consent_confirmed is not True:
@@ -184,6 +184,7 @@ def build(
         "licensing": licensing,
         "manifest": manifest,
         "record_ids": sorted(run.record_ids),
+        "row_digests": sorted(run.row_digests),
     }
 
 
@@ -291,6 +292,13 @@ def _licensing(run, license_id, community_texts):
         if not ok:
             raise ExportRefused(" ".join(reasons))
     return dict(found, license=license_id, card=licenses.card_arguments(found, license_id))
+
+
+def _row_digest(public):
+    """A row as it goes out, in short. The codes of the annotators are left out: they are drawn anew for every build,
+    so they would make every row differ."""
+    row = {key: value for key, value in public.items() if key not in _PEOPLE}
+    return hashlib.sha256(json.dumps(row, sort_keys=True).encode("ascii")).hexdigest()[:32]
 
 
 # ---- what may be asked ----
@@ -472,6 +480,7 @@ class _Run:
         self.written_rows = 0
         #: internal ids of the records that go out
         self.record_ids = set()
+        self.row_digests = set()
 
     def left_out(self):
         return {
@@ -579,6 +588,7 @@ class _Run:
                 private_copy.write(self._private_line(row, task, annotations, public["record_id"], names, codes))
             self.count += 1
             self.record_ids.add(row["record_id"])
+            self.row_digests.add(_row_digest(public))
             yield public
 
     def _record_id(self, row):

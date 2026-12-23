@@ -1,4 +1,4 @@
-"""Tasks hub-io runs: `ping`, `inspect`, `preview`, `fetch` and `push`.
+"""Tasks hub-io runs: `ping`, `inspect`, `preview`, `fetch`, `push` and `set_visibility`.
 
 The server's read token, when there is one, is read from `HUB_READ_TOKEN` each time a job starts and goes into the
 HTTP client only (owner decision D2): never into a message, a file or a log line.
@@ -9,6 +9,10 @@ leaves this container. The cancel flag of the job is looked at before every call
 
 A push (`hubio/export.py`) sends `hub.tasks.export_heartbeat` when it starts and every minute, and answers with `export_pushed` or `export_failed(job_id, attempt, code, on_hub)`. It uses the write
 token, `HUB_WRITE_TOKEN`, and no other. It may be handed out again: it then finds its own files in the repository.
+
+Publishing (`hubio/publish.py`) answers with `visibility_changed` or `visibility_failed(publication_id, code,
+may_be_public)`. It changes the repository with the write token and asks the source datasets without any token. It is
+a few calls only, so it sends no heartbeat.
 
 A fetch keeps its last answer in Redis for a day. Its message can be handed out again (the Django side sends a silent
 job once more, and Redis restores a message whose worker died): the answer is then repeated and nothing is read again,
@@ -25,7 +29,7 @@ from contextlib import contextmanager
 import redis
 from celery.exceptions import SoftTimeLimitExceeded
 
-from hubio import contract, egress, export, fetch, files, jobs, viewer
+from hubio import contract, egress, export, fetch, files, jobs, publish, viewer
 from hubio.app import app, send_back
 
 logger = logging.getLogger(__name__)
@@ -53,6 +57,10 @@ def read_token():
 
 def new_http():
     return egress.HubHttp(token=read_token())
+
+
+def new_anonymous_http():
+    return egress.HubHttp()
 
 
 def new_job_dirs():
@@ -193,4 +201,17 @@ def push(spec):
         # only the kind of the error: its text can quote what was read or sent
         logger.warning("hub export %s failed: %s (%s)", job_id, code, type(error).__name__)
         answer = ["hub.tasks.export_failed", [job_id, spec["attempt"], code, on_hub]]
+    send_back(*answer)
+
+
+@app.task(name="hubio.set_visibility")
+def set_visibility(spec):
+    contract.validate("hubio.set_visibility", [spec])
+    publication_id = spec["publication_id"]
+    try:
+        publish.set_visibility(spec, new_anonymous_http)
+        answer = ["hub.tasks.visibility_changed", [publication_id]]
+    except publish.PublishFailed as failed:
+        logger.warning("hub publication %s failed: %s", publication_id, failed.code)
+        answer = ["hub.tasks.visibility_failed", [publication_id, failed.code, failed.may_be_public]]
     send_back(*answer)

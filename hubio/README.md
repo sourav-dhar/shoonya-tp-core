@@ -4,7 +4,7 @@ The only part of the platform that talks to Hugging Face: a small Celery worker 
 its own image, with no database credentials. The service is off by default on the server (profile `hub`; switching it
 on, limits and tokens: `docs/DEPLOY_LINODE.md`, "hub-io"). Public datasets need no token; private and gated ones need
 the server's read token (`HUB_READ_TOKEN` in `hub.env`); a push of an export needs the write token (`HUB_WRITE_TOKEN`).
-Tasks: `ping`, `inspect`, `preview`, `fetch`, `push`.
+Tasks: `ping`, `inspect`, `preview`, `fetch`, `push`, `set_visibility`.
 
 | File | What it holds |
 |---|---|
@@ -18,6 +18,7 @@ Tasks: `ping`, `inspect`, `preview`, `fetch`, `push`.
 | `hubio/fetch.py` | the fetch of an import: paced calls within a budget, filters, chunk files, resume |
 | `hubio/files.py` | raw data files, for datasets the viewer cannot show: the file list of a commit, and the fetch of chosen files |
 | `hubio/export.py` | the push of a built export into a private dataset repository ("Pushing an export") |
+| `hubio/publish.py` | making a pushed version's repository gated or public ("Publishing a version") |
 | `hubio/parquet.py`, `hubio/parquet_child.py` | Parquet files by byte ranges: the file is parsed in a process of its own with a memory limit |
 | `hubio/app.py`, `hubio/tasks.py` | the Celery app and its tasks; `tasks.py` reads the token |
 
@@ -45,7 +46,7 @@ JSON; columns typed by `schema.json`, a column of mixed values being text) and c
 
 - **Only** in a namespace of `HUB_EXPORT_NAMESPACES` (hub-io's own setting, in `hub.env`), and only with
   `HUB_WRITE_TOKEN`, which goes to `huggingface.co` and nowhere else. The read token is never used to write.
-- **Private.** A repository that is not there is created private. A public one is refused, and nothing here changes a
+- **Private.** A repository that is not there is created private. A public one is refused, and a push never changes a
   repository's visibility. For texts written by the community, manual gating is turned on **before** any data goes up
   (and the push fails if the Hub does not turn it on).
 - **Ours.** An existing repository is written into only when it still has this name, and is empty, or its head is the
@@ -63,6 +64,25 @@ JSON; columns typed by `schema.json`, a column of mixed values being text) and c
 - `export_heartbeat` when a push starts and every minute, so that an import waiting behind it is not taken for lost.
 - The answer is `export_pushed` (commit, tag, the files and their hashes) or `export_failed(job_id, attempt, code, on_hub)`;
   `on_hub` says that the commit may have been made. Django has the words for each code.
+
+## Publishing a version
+
+`set_visibility` makes the repository of a **pushed** version gated or public. Django (`backend/hub/export_publish.py`)
+has checked that the organisation's owner (or a superuser) asked and typed the repository's name, that they confirmed
+the statement and saw the scrub report, that the licence is the card's and allowed for every source, that the version
+is the latest and not stale, and that the history of the repository holds nothing the version does not.
+
+- The head has to be the pushed commit and carry the version's tag.
+- The source datasets are asked again **without a token**: still public, not gated, the same licence as at the build.
+- The gate first: `manual` (public: off) is set and read back while the repository is private; only then is it made
+  public, and visibility, gate and head are read back. Community texts never go out without the gate.
+- When a change cannot be read back, or gets no answer, the repository is made private again. `visibility_failed` says
+  in `may_be_public` when that could not be seen done, or the repository was open already.
+- Nothing is done for a message older than 10 minutes (`not_after`); a repository that is as asked for already is
+  reported done.
+- **History.** Hugging Face keeps every commit, and whoever may see a repository may see its history. Nothing here
+  rewrites or removes history: Django refuses to publish a version when an earlier one held something it does not, and
+  the owner builds into a new repository name.
 
 ## Raw files
 
@@ -221,8 +241,10 @@ Dependencies are locked with hashes; the commands are at the top of `requirement
 - Response headers that trickle are not covered by the 10-minute deadline (it is checked when they have arrived and
   while the body is read); the task time limit ends such a job.
 - The deadline is counted from the start of a request: 10 minutes, and 30 for one upload to storage.
-- The push has been tested against a made-up Hub only. Not yet seen with a real write token: the storage hosts the
-  Hub hands out to an LFS client, whether it gates a private repository, and the timings.
+- The push and the publication have been tested against a made-up Hub only. Not yet seen with a real write token: the
+  storage hosts the Hub hands out to an LFS client, whether it gates a private repository (a push of community texts
+  and a gated publication both need that, and fail closed without it), whether a fine-grained token may change a
+  repository's settings, and the timings.
 - A library response is limited to 64 MiB (`LIBRARY_MAX_BYTES`). Larger files are read with `HubHttp`, whose caller
   states a cap, or the cap is raised on purpose.
 - The history of a repository keeps earlier versions; removing them is the owner's action on Hugging Face. After a
