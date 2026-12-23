@@ -12,7 +12,7 @@ The promise kept afterwards: **the latest version can normalise every earlier re
 ====================================================  ================================================================
 remove a question                                     ``retired``: kept in the schema, not in the form
 remove an option                                      ``deprecated``: kept in its place, not in the form, no hotkey
-put either back (same name or code)                   allowed; it has to be what it was
+put either back (same name or code)                   refused: see "Nothing comes back" below
 add a question or an option                           allowed
 a field: add, remove, ``source``, ``type``            refused (task data holds the fields' texts)
 a question's ``type``, ``target``, ``prefill_field``  refused (another name is another question)
@@ -25,31 +25,52 @@ a span label that stored marks have                   cannot be removed
 everything else                                       allowed, with a warning where the meaning or an old answer is touched
 ====================================================  ================================================================
 
+**Nothing comes back.** A screen that was open while a question or option was retired does not have its answers, and
+a save carries no version of the form it was made from. Were the thing put back, the save would be taken to have
+deleted those answers (``carry``). So it takes a new name or code. Before the first annotation there is nothing to lose.
+
 **Conditions.** Narrowing would export the old answers of the question as missing, so an option that the condition of
 a live question names cannot be removed: the owner removes the whole condition or retires the question in the same
 change. A retired question keeps its condition as it was, also when it names deprecated codes or a retired question.
 
-**Span labels.** Label Studio 1.4.0 takes a label that the form no longer has off a mark it loads, and
-``results.check_result`` then drops the mark from what is saved. ``labels_in_use`` is the set of ``(question name,
-label code)`` of every mark of every stored annotation of the project, drafts included; ``None`` (not known) refuses
-every removal of a span label.
+**Span labels.** A label that marks use stays in the form: the screen could no longer show those marks.
+``labels_in_use`` is the set of ``(question name, label code)`` of every mark of every stored annotation of the
+project, drafts included; ``None`` (not known) refuses every removal of a span label.
 
-The same screen also leaves out the answers of a retired question when it loads an annotation, and cannot show a
-deprecated option. These rules cannot prevent that: it is said in the change's ``warning``, and keeping such answers
-when an old annotation is saved again is the write path's business.
+The screen cannot show the answers of a retired question or a deprecated option. Keeping them when an old annotation
+is saved again is the write path's business (``carry``).
 
 A ``Change`` names parts by the schema's names and codes only, never by a text the owner wrote. ``apply`` and ``diff``
-raise ``SchemaError`` when the schema to store breaks a limit of the validator (what is kept counts towards them).
+raise ``SchemaError`` when the schema to store breaks a limit of the validator (what is kept counts towards them). Its
+paths point into ``proposed``, not into the merged document.
 
 Pure Python, no Django.
 """
 
+import re
 from dataclasses import dataclass
 
+from .errors import Problem, SchemaError
 from .spec import Schema, canonical_dict, parse_schema
 
-_RESAVE = "Answers given before stay in exports, but an annotation that is opened and saved again loses this one."
-_RESAVE_OPTION = "Answers given before keep it. An annotation that is opened and saved again cannot choose it."
+_RESAVE = (
+    "Answers given before are kept, also when an old annotation is saved again. The question is no longer shown, so "
+    "they cannot be changed, and it cannot be put back."
+)
+_RESAVE_OPTION = (
+    "Answers given before keep it, also when an annotation is saved again. It is no longer shown, so it cannot be "
+    "chosen or taken out, and it cannot be put back."
+)
+_RESTORE = (
+    "cannot be put back once there are annotations: a screen that was open while it was removed does not have its "
+    "answers, and saving from it would delete them."
+)
+_RESTORE_QUESTION = (
+    f"A removed question {_RESTORE} Add a new question with another name."
+)
+_RESTORE_OPTION = (
+    f"A removed option {_RESTORE} Add a new option with another code and label."
+)
 _MEANING = "Answers given before were given to the old wording."
 _STRICTER = (
     "An answer given before may have to be changed when it is opened and saved again."
@@ -72,13 +93,10 @@ _RESULT_TYPE = (
 )
 _NOW_REQUIRED = "It is required and now applies where it did not: an answer given before may not have it."
 _LABEL_IN_USE = (
-    "There may be marks with this label, and the annotation screen would drop them when their annotation is saved "
-    "again. Rename the label instead."
+    "There may be marks with this label, and the annotation screen could not show them any more. Rename the label "
+    "instead."
 )
-_LABEL_TAKEN = (
-    "An option that has been removed has this label, and old answers hold its code. Keep that code, or use another "
-    "label."
-)
+_LABEL_TAKEN = "An option that has been removed has this label, and old answers hold its code. Use another label."
 
 
 @dataclass(frozen=True)
@@ -264,7 +282,7 @@ def _options(previous, proposed, key, changes, labels_in_use):
             changes.add("option_added", f"{path}.{code}")
         else:
             if before.get("deprecated"):
-                changes.add("option_restored", f"{path}.{code}")
+                changes.add("option_restored", f"{path}.{code}", refuse=_RESTORE_OPTION)
             for attribute in _different(before, option, ("code", "deprecated")):
                 wording = attribute in ("label", "description")
                 changes.add(
@@ -316,8 +334,7 @@ def _questions(previous, proposed, changes, labels_in_use):
             changes.add("question_added", path, warn=warn)
             continue
         if before.get("retired"):
-            warn = _NOW_REQUIRED if question["required"] else ""
-            changes.add("question_restored", path, warn=warn)
+            changes.add("question_restored", path, refuse=_RESTORE_QUESTION)
         if before["type"] != question["type"]:
             changes.add("question_changed", f"{path}.type", refuse=_IDENTITY)
             continue
@@ -332,6 +349,57 @@ def _questions(previous, proposed, changes, labels_in_use):
     if reordered:
         changes.add("questions_reordered", "questions")
     _put_back(proposed, previous, "name", _retired)
+
+
+# ---- where a problem of the merged document is in the owner's ----
+
+_IN_QUESTION = re.compile(
+    r"questions\[(\d+)\](?:\.(options|labels)(?:\[(\d+)\])?)?(.*)"
+)
+_COUNTS = "What has been removed is kept for old answers and counts towards this limit."
+#: the problems about the size of the whole document
+_SIZES = ("too_many", "too_large", "form_too_large")
+
+
+def _in_the_draft(problem, merged, draft):
+    """``problem`` of the ``merged`` document with its path in ``draft``, the document the owner sent."""
+    message = problem.message
+    if problem.code in _SIZES:
+        message = f"{message} {_COUNTS}"
+    match = _IN_QUESTION.fullmatch(problem.path)
+    if match is None:
+        return Problem(problem.path, problem.code, message)
+    index, key, position, rest = match.groups()
+    question = merged["questions"][int(index)]
+    names = [q["name"] for q in draft["questions"]]
+    name = question["name"]
+    if name not in names:
+        message = (
+            f"The removed question {name}, which is kept for old answers: {message}"
+        )
+        return Problem("questions", problem.code, message)
+    path = f"questions[{names.index(name)}]"
+    if key:
+        path += f".{key}"
+        if position is not None:
+            code = question[key][int(position)]["code"]
+            codes = [o["code"] for o in draft["questions"][names.index(name)][key]]
+            if code in codes:
+                path += f"[{codes.index(code)}]"
+            else:
+                message = f"The removed option {code}, which is kept for old answers: {message}"
+                rest = ""
+    return Problem(path + rest, problem.code, message)
+
+
+def _checked(merged, proposed):
+    """The ``Schema`` of the merged document, or ``SchemaError`` with its paths in ``proposed``."""
+    try:
+        return parse_schema(merged, server_managed=True)
+    except SchemaError as error:
+        draft = canonical_dict(proposed)
+        problems = [_in_the_draft(p, merged, draft) for p in error.problems]
+        raise SchemaError(problems, error.total) from None
 
 
 # ---- the two functions ----
@@ -362,7 +430,7 @@ def diff(previous, proposed, has_annotations, labels_in_use=None):
     """
     changes, merged = _compare(previous, proposed, has_annotations, labels_in_use)
     if has_annotations and all(change.allowed for change in changes):
-        parse_schema(merged, server_managed=True)
+        _checked(merged, proposed)
     return changes
 
 
@@ -375,4 +443,4 @@ def apply(previous, proposed, has_annotations, labels_in_use=None):
         raise EvolutionRefused(refused)
     if not has_annotations:
         return proposed
-    return parse_schema(merged, server_managed=True)
+    return _checked(merged, proposed)

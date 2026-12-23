@@ -11,6 +11,7 @@ Who reaches what (every other organisation gets 404 for an object of ours; unaut
                                             public to managers), organisation owner, superuser
   GET  /projects/<id>/schema/               members who may see the project; only editors get history, author and
                                             ``has_annotations``, everybody else only the active version and schema
+  POST /projects/<id>/schema/diff/          as publishing (``test_pipeline_evolution_routes``)
   POST /projects/<id>/schema/               ``can_edit_project`` and not archived; 10/min per user. A version that
                                             reads a new column needs access to every dataset of the project (404)
 
@@ -618,7 +619,7 @@ class PublishRouteTests(SchemaRoutesCase):
         )
         self.assertEqual(
             version.changes_json,
-            [{"kind": "question_changed", "path": "questions.decision"}],
+            [{"kind": "question_changed", "path": "questions.decision.title"}],
         )
         # and version 1 is untouched
         first = ProjectSchemaVersion.objects.get(project=self.project, version=1)
@@ -647,15 +648,19 @@ class PublishRouteTests(SchemaRoutesCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(self.versions(self.project), [1])
 
-    def test_publish_after_annotations_answers_409_until_evolution_exists(self):
+    def test_publish_after_annotations_allows_what_evolution_allows(self):
         task = Task.objects.filter(project_id=self.project).first()
         Annotation.objects.create(task=task, result=[], completed_by=self.annotator)
         response = self.publish(
             self.owner, self.project, with_question_title(keep_drop(), "New?")
         )
+        self.assertEqual(response.status_code, 201, response.content)
+        response = self.publish(
+            self.owner, self.project, with_field(keep_drop()), expected=2
+        )
         self.assertEqual(response.status_code, 409, response.content)
         self.assertIn("annotat", response.json()["message"].lower())
-        self.assertEqual(self.versions(self.project), [1])
+        self.assertEqual(self.versions(self.project), [1, 2])
 
     def test_an_annotation_of_another_project_does_not_block(self):
         response = self.publish(
@@ -716,7 +721,7 @@ class PublishRouteTests(SchemaRoutesCase):
         self.assertEqual(version.preset_id, "")
         self.assertEqual(
             version.changes_json,
-            [{"kind": "question_changed", "path": "questions.decision"}],
+            [{"kind": "question_changed", "path": "questions.decision.title"}],
         )
         self.assertEqual(
             ProjectSchemaVersion.objects.filter(project=self.project_b).count(), 0
@@ -846,34 +851,20 @@ class PublishRouteTests(SchemaRoutesCase):
         def position(predicate):
             return next(i for i, text in enumerate(sql) if predicate(text))
 
+        # "no key": a request that only refers to the project (a foreign key check) is not held up, so that it cannot
+        # deadlock with the task locks below
         project_lock = position(
-            lambda s: 'FROM "projects_project"' in s and "FOR UPDATE" in s
+            lambda s: 'FROM "projects_project"' in s and "FOR NO KEY UPDATE" in s
         )
         task_lock = position(lambda s: 'FROM "tasks_task"' in s and "FOR UPDATE" in s)
         checks = [i for i, s in enumerate(sql) if 'FROM "tasks_annotation"' in s]
         insert = position(
             lambda s: s.startswith('INSERT INTO "projects_projectschemaversion"')
         )
-        # once before the tasks are locked (to refuse cheaply) and once more under the lock
-        self.assertEqual(len(checks), 2)
-        self.assertLess(project_lock, checks[0])
-        self.assertLess(checks[0], task_lock)
-        self.assertLess(task_lock, checks[1])
-        self.assertLess(checks[1], insert)
-
-    def test_an_annotated_project_is_refused_without_locking_its_tasks(self):
-        task = Task.objects.filter(project_id=self.project).first()
-        Annotation.objects.create(task=task, result=[], completed_by=self.annotator)
-        with CaptureQueriesContext(connection) as queries:
-            response = self.publish(self.owner, self.project, keep_drop())
-        self.assertEqual(response.status_code, 409)
-        self.assertFalse(
-            [
-                q
-                for q in queries
-                if 'FROM "tasks_task"' in q["sql"] and "FOR UPDATE" in q["sql"]
-            ]
-        )
+        self.assertEqual(len(checks), 1)
+        self.assertLess(project_lock, task_lock)
+        self.assertLess(task_lock, checks[0])
+        self.assertLess(checks[0], insert)
 
     def test_task_creation_takes_the_same_project_lock(self):
         from projects.tasks import create_custom_tasks
@@ -1211,6 +1202,10 @@ class RouteTableTests(SimpleTestCase):
                     "projects/^(?P<pk>[0-9]+)/schema/$": (
                         "ProjectViewSet",
                         ["get", "post"],
+                    ),
+                    "projects/^(?P<pk>[0-9]+)/schema/diff/$": (
+                        "ProjectViewSet",
+                        ["post"],
                     ),
                     "data/^instances/(?P<pk>[0-9]+)/columns/$": (
                         "DatasetInstanceViewSet",
