@@ -130,7 +130,7 @@ def counts(messages):
 def test_tree_listing_paging_and_extension_allow_list(run):
     allowed = ["a.jsonl", "data/b.json", "data/c.csv", "data/d.tsv", "data/e.jsonl.gz", "f.csv.gz"]
     refused = [
-        "load.py", "model.pkl", "all.zip", "data/x.arrow", "data/y.parquet", "../x.jsonl", "data/../x.jsonl",
+        "load.py", "model.pkl", "all.zip", "data/x.arrow", "data/y.parquet.gz", "../x.jsonl", "data/../x.jsonl",
         "./x.jsonl", "/x.jsonl", "data//x.jsonl", "a\\b.jsonl", "bad\nname.jsonl", "x.tar.gz", "x.gz", "README.md",
     ]
     hub = FakeFiles({name: b"x" for name in [*refused, *allowed]}, page_size=4)

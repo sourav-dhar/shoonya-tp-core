@@ -1,0 +1,536 @@
+"""`hubio.parquet`: Parquet files of a repository, read by byte ranges (card P4-4b). Every file is made here, the Hub
+is made up (`fake_hf.FakeFiles`), and the reading runs in the real child process."""
+
+import datetime
+import decimal
+import io
+import json
+import os
+import struct
+import sys
+
+import httpx2
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+
+from hubio import contract, egress, fetch, files, parquet, sampling, viewer
+from hubio.egress import HubHttp
+
+from conftest import Resolver
+from fake_hf import CDN, FILES_REPO, SHA, FakeFiles
+from test_files import CANCEL, JOB_KEY, OTHER_KEY, Run, counts, failure, jsonl, some_rows, spec, summary
+
+MIB = 1024**2
+
+
+@pytest.fixture
+def run(monkeypatch, tmp_path):
+    return Run(monkeypatch, tmp_path)
+
+
+def made(table, row_group_size=100, **options):
+    out = io.BytesIO()
+    pq.write_table(table, out, row_group_size=row_group_size, **options)
+    return out.getvalue()
+
+
+def texts(count, start=0):
+    return pa.table({
+        "id": [f"doc-{n}" for n in range(start, start + count)],
+        "text": [f"text {n}" for n in range(start, start + count)],
+        "score": pa.array([n % 10 for n in range(start, start + count)], pa.int64()),
+    })
+
+
+def chunks_of(data, group, column):
+    """`(first byte, bytes)` of one column chunk."""
+    meta = pq.ParquetFile(io.BytesIO(data)).metadata.row_group(group).column(column)
+    start = meta.data_page_offset
+    if meta.has_dictionary_page:
+        start = min(start, meta.dictionary_page_offset)
+    return start, meta.total_compressed_size
+
+
+def footer_start(data):
+    return len(data) - 8 - struct.unpack("<I", data[-8:-4])[0]
+
+
+def options(mode="head", row_cap=50, seed=7, block_size=100, filters=()):
+    return {"row_cap": row_cap, "mode": mode, "seed": seed, "block_size": block_size, "filters": list(filters)}
+
+
+def indices(run):
+    return [row["row_index"] for row in run.rows()]
+
+
+# ---- only the bytes that are needed ----
+
+
+def test_parquet_row_groups_by_ranges(run):
+    """Five row groups of 100 rows with a large column nobody mapped: only the footer and the chunks of the mapped
+    columns in the first two groups are asked for."""
+    table = texts(500).append_column("unused", pa.array([os.urandom(2000).hex() for _ in range(500)]))
+    data = made(table, compression="none", use_dictionary=False)
+    hub = FakeFiles({"data/a.parquet": data})
+    messages = run(hub, row_cap=150)
+    assert summary(messages) == {"requested": 150, "found": 150, "chunks": 1}
+    assert run.texts() == [f"text {n}" for n in range(150)]
+    assert [(row["file"], row["row_index"]) for row in run.rows()] == [(0, n) for n in range(150)]
+    assert run.rows()[3]["cells"] == {"text": "text 3", "id": "doc-3"}
+
+    wanted = [chunks_of(data, group, column) for group in (0, 1) for column in (0, 1)]
+    asked = [(first, length) for _, first, length in hub.ranges]
+    for first, length in asked:
+        inside = [first >= start and first + length <= start + size for start, size in wanted]
+        assert first >= len(data) - 64 * 1024 or first >= footer_start(data) or any(inside), (first, length)
+    assert all(chunk in asked for chunk in wanted)
+    assert sum(length for _, length in asked) < len(data) // 4
+    # every download is a range of the pinned commit
+    cdn = [request for request in hub.requests if request.url.host == CDN]
+    assert all(request.headers["range"].startswith("bytes=") for request in cdn)
+    assert all(f"/resolve/{SHA}/" in request.url.path for request in hub.requests if "/resolve/" in request.url.path)
+
+
+def test_inspect_lists_parquet_files(run):
+    hub = FakeFiles({"data/a.parquet": b"x", "b.parquet.gz": b"x", "c.PARQUET": b"x"})
+    inspect = run.inspect(hub)
+    assert [entry["path"] for entry in inspect["files"]] == ["data/a.parquet"]
+    contract.validate("hub.tasks.inspect_ready", [1, inspect])
+
+
+def test_a_file_larger_than_the_download_budget_is_read_by_ranges(run, monkeypatch):
+    table = texts(2000).append_column("unused", pa.array([os.urandom(1000).hex() for _ in range(2000)]))
+    data = made(table, compression="none", use_dictionary=False)
+    monkeypatch.setattr(files, "MAX_DOWNLOAD_BYTES", len(data) // 4)
+    assert summary(run(FakeFiles({"a.parquet": data}), row_cap=100))["found"] == 100
+
+
+def test_the_job_ends_normally_when_the_download_budget_is_spent(run, monkeypatch):
+    data = made(texts(2000), compression="none", use_dictionary=False)
+    monkeypatch.setattr(files, "MAX_DOWNLOAD_BYTES", len(data) // 2)
+    hub = FakeFiles({"a.parquet": data})
+    done = summary(run(hub, row_cap=2000))
+    assert 0 < done["found"] < 2000 and done["found"] == len(run.rows())
+    assert sum(length for _, _, length in hub.ranges) <= len(data) // 2
+
+
+def test_the_range_budget_ends_the_job_normally(run, monkeypatch):
+    monkeypatch.setattr(parquet, "MAX_RANGE_REQUESTS", 8)
+    hub = FakeFiles({"a.parquet": made(texts(2000))})
+    assert 0 < summary(run(hub, row_cap=2000))["found"] < 2000
+    assert len(hub.ranges) <= 8
+
+
+# ---- budgets of a hostile file ----
+
+
+def test_row_group_over_budget_refused(run, monkeypatch):
+    data = made(texts(500), compression="none", use_dictionary=False)
+    monkeypatch.setattr(parquet, "MAX_ROW_GROUP_BYTES", 1000)
+    hub = FakeFiles({"a.parquet": data})
+    assert failure(run(hub)) == "parquet_too_large"
+    assert all(first >= footer_start(data) or first >= len(data) - 64 * 1024 for _, first, _ in hub.ranges)
+
+
+def test_a_column_nobody_mapped_does_not_count_against_the_row_group(run, monkeypatch):
+    table = texts(100).append_column("unused", pa.array(["y" * 1000] * 100))
+    monkeypatch.setattr(parquet, "MAX_ROW_GROUP_BYTES", 20_000)
+    assert summary(run(FakeFiles({"a.parquet": made(table, compression="none", use_dictionary=False)})))["found"] == 50
+
+
+def test_a_row_group_of_very_many_values_is_refused(run, monkeypatch):
+    """Run-length encoding: millions of values in a few bytes."""
+    table = pa.table({"text": pa.repeat("x", 2_000_000), "n": pa.repeat(1, 2_000_000)})
+    data = made(table, row_group_size=2_000_000)
+    assert len(data) < 100_000
+    monkeypatch.setattr(parquet, "MAX_ROW_GROUP_VALUES", 1_000_000)
+    mapping = {"columns": {"text": "text", "n": "n"}, "text_column": "text"}
+    assert failure(run(FakeFiles({"a.parquet": data}), mapping=mapping)) == "parquet_too_large"
+
+
+def test_a_decompression_bomb_stops_at_the_memory_limit_of_the_reader(run):
+    """One 8 MiB string that every row refers to: small as stored and as the footer says, gigabytes when read. The
+    reader is a process of its own with a hard memory limit; the worker lives on."""
+    table = pa.table({"text": pa.DictionaryArray.from_arrays(
+        pa.array([0] * 2000, pa.int32()), pa.array(["x" * (8 * MIB)])
+    )})
+    data = made(table, row_group_size=2000, compression="zstd", store_schema=False, dictionary_pagesize_limit=32 * MIB)
+    assert len(data) < MIB
+    mapping = {"columns": {"text": "text"}, "text_column": "text"}
+    assert failure(run(FakeFiles({"a.parquet": data}), mapping=mapping)) == "parquet_too_large"
+    # and the next job runs
+    assert summary(run(FakeFiles({"b.parquet": made(texts(5))}), job_key=OTHER_KEY))["found"] == 5
+
+
+def test_a_footer_over_budget_is_refused_before_it_is_read(run, monkeypatch):
+    data = made(texts(1000), row_group_size=1)
+    monkeypatch.setattr(parquet, "MAX_FOOTER_BYTES", 10_000)
+    hub = FakeFiles({"a.parquet": data})
+    assert failure(run(hub)) == "parquet_too_large"
+    assert sum(length for _, _, length in hub.ranges) <= 16
+
+
+def test_too_many_columns_are_refused(run):
+    table = pa.table({"text": ["a"], **{f"c{n}": [1] for n in range(parquet.MAX_COLUMNS)}})
+    mapping = {"columns": {"text": "text"}, "text_column": "text"}
+    assert failure(run(FakeFiles({"a.parquet": made(table)}), mapping=mapping)) == "parquet_too_large"
+
+
+def test_a_deeply_nested_type_is_refused(run):
+    kind, value = pa.int64(), 1
+    for _ in range(300):
+        kind, value = pa.struct([("a", kind)]), {"a": value}
+    table = pa.table({"text": ["a"], "deep": pa.array([value], kind)})
+    mapping = {"columns": {"text": "text", "deep": "deep"}, "text_column": "text"}
+    data = made(table, store_schema=False)
+    assert failure(run(FakeFiles({"a.parquet": data}), mapping=mapping)) in ("bad_file", "parquet_too_large")
+
+
+GOOD = made(texts(20))
+
+
+def footer_of(data, footer):
+    return data[: footer_start(data)] + footer + struct.pack("<I", len(footer)) + b"PAR1"
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"",
+        b"PAR1",
+        b"not a parquet file at all, only some text",
+        GOOD[:-1],
+        GOOD[: len(GOOD) // 2],
+        GOOD[:-8] + struct.pack("<I", 2**32 - 1) + b"PAR1",
+        GOOD[:-8] + struct.pack("<I", len(GOOD)) + b"PAR1",
+        GOOD[:-4] + b"PARE",
+        footer_of(GOOD, b"\xff" * 500),
+        footer_of(GOOD, os.urandom(500)),
+        footer_of(GOOD, b""),
+    ],
+    ids=["empty", "magic only", "text", "cut by a byte", "cut in half", "footer 4 GiB", "footer past the start",
+         "encrypted", "footer of ones", "random footer", "empty footer"],
+)
+def test_a_broken_footer_is_refused(run, data):
+    assert failure(run(FakeFiles({"a.parquet": data}))) in ("bad_file", "parquet_too_large")
+    assert run.rows() == []
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_damaged_bytes_never_break_the_worker(run, seed):
+    import random
+
+    rng = random.Random(seed)
+    data = bytearray(GOOD)
+    for _ in range(1 + seed % 5):
+        data[rng.randrange(4, len(data) - 4)] = rng.randrange(256)
+    name, args = run(FakeFiles({"a.parquet": bytes(data)}))[-1]
+    assert name in ("hub.tasks.fetch_finished", "hub.tasks.job_failed"), (name, args)
+    if name == "hub.tasks.job_failed":
+        assert args[1] in ("bad_file", "parquet_too_large", "bad_mapping")
+
+
+# ---- the reader process ----
+
+
+def stand_in(monkeypatch, code):
+    monkeypatch.setattr(parquet, "child_command", lambda: [sys.executable, "-c", code])
+
+
+@pytest.mark.parametrize(
+    "code, expected",
+    [
+        ("import os, signal; os.kill(os.getpid(), signal.SIGSEGV)", "bad_file"),
+        ("import os, signal; os.kill(os.getpid(), signal.SIGKILL)", "parquet_too_large"),
+        ("import os, signal; os.kill(os.getpid(), signal.SIGABRT)", "parquet_too_large"),
+        ("print('not a message')", "bad_file"),
+        ("print('[1, 2]')", "bad_file"),
+        ("print('{\"read\": [0, 10000000000]}')", "bad_file"),
+        ("print('{\"read\": [-5, 3]}')", "bad_file"),
+        ("print('{\"error\": \"made_up_code\"}')", "bad_file"),
+        ("import sys; sys.stdout.write('x' * 20_000_000)", "bad_file"),
+    ],
+)
+def test_a_reader_that_dies_or_misbehaves_fails_the_job(run, monkeypatch, code, expected):
+    stand_in(monkeypatch, code)
+    hub = FakeFiles({"a.parquet": GOOD})
+    assert failure(run(hub)) == expected
+    assert hub.ranges == []
+
+
+def test_a_reader_that_hangs_is_stopped(run, monkeypatch):
+    stand_in(monkeypatch, "import time; time.sleep(600)")
+    monkeypatch.setattr(parquet, "CHILD_SILENCE_SECONDS", 1)
+    assert failure(run(FakeFiles({"a.parquet": GOOD}))) == "bad_file"
+
+
+def test_cancel_stops_a_reader_that_is_silent(run, monkeypatch):
+    stand_in(monkeypatch, "import time; time.sleep(600)")
+    real = parquet.child_command
+
+    def cancel_then_start():
+        run.redis.set(CANCEL, "1")
+        return real()
+
+    monkeypatch.setattr(parquet, "child_command", cancel_then_start)
+    assert failure(run(FakeFiles({"a.parquet": GOOD}))) == "cancelled"
+
+
+def test_cancel_stops_between_two_ranges(run):
+    hub = FakeFiles({"a.parquet": made(texts(2000))})
+
+    def cancel(name, first, length):
+        if len(hub.ranges) == 4:
+            run.redis.set(CANCEL, "1")
+
+    hub.on_range = cancel
+    assert failure(run(hub, row_cap=2000)) == "cancelled"
+    assert len(hub.ranges) == 4
+
+
+def test_the_reader_has_no_token_and_no_broker(monkeypatch):
+    monkeypatch.setenv("HUB_READ_TOKEN", "made-up-token")
+    monkeypatch.setenv("CELERY_BROKER_URL", "redis://:made-up-password@hubredis")
+    assert not {"HUB_READ_TOKEN", "CELERY_BROKER_URL"} & set(parquet.child_env())
+    assert "made-up" not in json.dumps(parquet.child_env())
+
+
+# ---- ranges on the wire ----
+
+
+def test_a_server_that_ignores_the_range_is_refused(run):
+    hub = FakeFiles({"a.parquet": GOOD}, on_range=lambda name, first, length: httpx2.Response(200, content=GOOD))
+    assert failure(run(hub)) == "bad_response"
+
+
+@pytest.mark.parametrize("header", ["bytes 0-7/1", "bytes */100", "", "elephants"])
+def test_another_range_than_the_one_asked_for_is_refused(run, header):
+    hub = FakeFiles(
+        {"a.parquet": GOOD},
+        on_range=lambda name, first, length: httpx2.Response(
+            206, headers={"content-range": header}, content=GOOD[first : first + length]
+        ),
+    )
+    assert failure(run(hub)) == "bad_response"
+
+
+@pytest.mark.parametrize("change", [lambda body: body[:-1], lambda body: body + b"x" * 100_000])
+def test_a_range_of_another_length_is_refused(run, change):
+    hub = FakeFiles({"a.parquet": GOOD})
+    hub.on_range = lambda name, first, length: httpx2.Response(
+        206,
+        headers={"content-range": f"bytes {first}-{first + length - 1}/{len(GOOD)}"},
+        content=iter([change(GOOD[first : first + length])]),
+    )
+    assert failure(run(hub)) in ("network", "too_large")
+
+
+@pytest.mark.parametrize("status, code", [(401, "not_accessible"), (404, "not_found"), (500, "unavailable")])
+def test_a_range_that_fails(run, status, code):
+    hub = FakeFiles({"a.parquet": GOOD}, on_range=lambda name, first, length: httpx2.Response(status, content=b"no"))
+    assert failure(run(hub)) == code
+
+
+def test_a_dropped_connection_is_taken_up_where_it_was(run):
+    data = made(texts(1000))
+    hub = FakeFiles({"a.parquet": data})
+    dropped = []
+
+    def flaky(name, first, length):
+        if len(hub.ranges) == 9 and not dropped:
+            dropped.append(1)
+
+            def body():
+                yield data[first : first + 1]
+                raise httpx2.ReadError("dropped https://cdn?sig=secret")
+
+            return httpx2.Response(
+                206, headers={"content-range": f"bytes {first}-{first + length - 1}/{len(data)}"}, content=body()
+            )
+
+    hub.on_range = flaky
+    assert summary(run(hub, row_cap=1000))["found"] == 1000
+    assert dropped and indices(run) == list(range(1000))
+
+
+def test_token_on_ranges_goes_to_the_hub_only(run, monkeypatch):
+    token = "made-up-read-token-for-tests"
+    hub = FakeFiles({"a.parquet": GOOD}, token=token)
+    monkeypatch.setattr(
+        "hubio.tasks.new_http",
+        lambda: HubHttp(transport=hub.transport, resolve=Resolver(), sleep=run.clock.sleep, token=token),
+    )
+    assert summary(run(hub))["found"] == 20
+    assert all("authorization" not in request.headers for request in hub.requests if request.url.host == CDN)
+    assert all("authorization" in request.headers for request in hub.requests if request.url.host != CDN)
+    assert token not in json.dumps([run.sent, run.redis.data])
+
+
+# ---- rows ----
+
+
+def test_types_nested_values_and_bad_cells(run):
+    table = pa.table({
+        "text": pa.array(["a", "b", None]),
+        "translation": pa.array([{"en": "hello", "trp": "khulumkha"}, {"en": "x", "trp": None}, None]),
+        "tags": pa.array([["a", "b"], [], None]),
+        "when": pa.array([datetime.datetime(2026, 1, 2, 3, 4, 5), None, None], pa.timestamp("us")),
+        "money": pa.array([decimal.Decimal("1.50"), None, None]),
+        "score": pa.array([float("nan"), float("inf"), 0.5]),
+        "raw": pa.array(["কক".encode(), b"\xff\xfe", b""], pa.binary()),
+    })
+    mapping = {
+        "columns": {
+            "text": "text", "translation_trp": "trp", "translation": "both", "tags": "tags", "when": "when",
+            "money": "money", "score": "score", "raw": "raw",
+        },
+        "text_column": "text",
+    }
+    messages = run(FakeFiles({"a.parquet": made(table)}), mapping=mapping)
+    assert run.rows()[0]["cells"] == {
+        "text": "a", "translation_trp": "khulumkha", "translation": '{"en":"hello","trp":"khulumkha"}',
+        "tags": '["a","b"]', "when": "2026-01-02 03:04:05", "money": "1.50", "score": None, "raw": "কক",
+    }
+    # bytes that are no text: the row is left out and counted
+    assert [row["row_index"] for row in run.rows()] == [0, 2]
+    assert counts(messages)["errors"] == 1
+
+
+def test_label_numbers_become_their_names(run):
+    """As `datasets` writes a ClassLabel: the number in the column, the names in the metadata of the file."""
+    features = {"info": {"features": {
+        "text": {"dtype": "string", "_type": "Value"},
+        "kind": {"names": ["bad", "good"], "_type": "ClassLabel"},
+        "kinds": {"feature": {"names": ["bad", "good"], "_type": "ClassLabel"}, "_type": "Sequence"},
+    }}}
+    table = pa.table({"text": ["a", "b", "c"], "kind": [1, -1, 7], "kinds": [[0, 1], [], [1]]})
+    table = table.replace_schema_metadata({"huggingface": json.dumps(features)})
+    mapping = {"columns": {"text": "text", "kind": "kind", "kinds": "kinds"}, "text_column": "text"}
+    run(FakeFiles({"a.parquet": made(table)}), mapping=mapping)
+    assert [(row["cells"]["kind"], row["cells"]["kinds"]) for row in run.rows()] == [
+        ("good", '["bad","good"]'), (None, "[]"), (7, '["good"]'),
+    ]
+
+
+@pytest.mark.parametrize(
+    "metadata", ["not json", "[1]", '{"info": {"features": {"text": {"_type": 3}, "kind": []}}}', "[" * 100_000]
+)
+def test_odd_metadata_is_passed_over(run, metadata):
+    table = pa.table({"text": ["a"], "kind": [1]}).replace_schema_metadata({"huggingface": metadata})
+    mapping = {"columns": {"text": "text", "kind": "kind"}, "text_column": "text"}
+    run(FakeFiles({"a.parquet": made(table)}), mapping=mapping)
+    assert run.rows()[0]["cells"] == {"text": "a", "kind": 1}
+
+
+def test_a_mapped_column_the_file_does_not_have(run):
+    mapping = {"columns": {"body": "text"}, "text_column": "body"}
+    hub = FakeFiles({"a.parquet": GOOD})
+    assert failure(run(hub, mapping=mapping)) == "bad_mapping"
+    assert run.rows() == []
+
+
+def test_filters_read_typed_values_and_the_cap_holds(run):
+    hub = FakeFiles({"a.parquet": made(texts(300))})
+    messages = run(hub, row_cap=4, filters=[{"column": "score", "op": "min", "value": 8}])
+    assert indices(run) == [8, 9, 18, 19]
+    assert counts(messages)["filtered_out"] == 16
+
+
+def test_hostile_text_and_a_row_over_the_line_cap(run):
+    table = pa.table({"text": ["<script>x</script> a\x00b " + "y" * 200_000, "z" * (9 * MIB), "ok"]})
+    mapping = {"columns": {"text": "text"}, "text_column": "text"}
+    messages = run(FakeFiles({"a.parquet": made(table, row_group_size=1)}), mapping=mapping)
+    assert run.texts()[0].startswith("<script>x</script> a�b ") and len(run.texts()[0]) == fetch.MAX_CELL_CHARS
+    assert run.texts()[1] == "ok" and counts(messages)["errors"] == 1
+
+
+def test_parquet_and_text_files_in_one_import(run):
+    hub = FakeFiles({"a.parquet": made(texts(3)), "b.jsonl": jsonl(*some_rows(2, start=3))})
+    assert summary(run(hub))["found"] == 5
+    assert [(row["file"], row["row_index"]) for row in run.rows()] == [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1)]
+    assert run.texts() == [f"text {n}" for n in range(5)]
+
+
+def test_resume_after_a_crash_skips_the_groups_that_are_done(run):
+    class Crash(BaseException):
+        pass
+
+    contents = {"a.parquet": made(texts(700), compression="none"), "b.parquet": made(texts(600, start=700))}
+
+    def die(name, first, length):
+        if name == "b.parquet":
+            raise Crash
+
+    with pytest.raises(Crash):
+        run(FakeFiles(contents, on_range=die), row_cap=1200)
+    again = FakeFiles(contents)
+    assert summary(run(again, row_cap=1200)) == {"requested": 1200, "found": 1200, "chunks": 3}
+    assert run.texts() == [f"text {n}" for n in range(1200)]
+    first_group = chunks_of(contents["a.parquet"], 0, 0)
+    assert ("a.parquet", *first_group) not in again.ranges
+
+
+# ---- row groups chosen by the sampling plan ----
+
+
+def planned(num_rows, **chosen):
+    calls = sampling.plan(options(**chosen), num_rows, parquet.MAX_PLANNED_CALLS)
+    return sorted(row for offset, length in calls for row in range(offset, offset + length))
+
+
+@pytest.mark.parametrize("mode", ["spread", "random"])
+def test_rows_are_those_of_the_sampling_plan(run, mode):
+    hub = FakeFiles({"a.parquet": made(texts(600)), "b.parquet": made(texts(400, start=600))})
+    chosen = options(mode=mode, row_cap=60, block_size=20)
+    messages = run(hub, options=chosen)
+    assert summary(messages)["found"] == 60
+    wanted = planned(1000, mode=mode, row_cap=60, block_size=20)
+    got = [row["row_index"] + (600 if row["file"] else 0) for row in run.rows()]
+    assert got == wanted
+    assert run.texts() == [f"text {n}" for n in wanted]
+
+
+def test_spread_reads_only_the_row_groups_of_its_blocks(run):
+    data = made(texts(5000), compression="none", use_dictionary=False)
+    hub = FakeFiles({"a.parquet": data})
+    run(hub, options=options(mode="spread", row_cap=200, block_size=100))
+    groups = {row // 100 for row in planned(5000, mode="spread", row_cap=200, block_size=100)}
+    wanted = {chunks_of(data, group, column) for group in groups for column in (0, 1)}
+    read = {(first, length) for _, first, length in hub.ranges if first < footer_start(data) - 64 * 1024}
+    assert read == {chunk for chunk in wanted if chunk[0] < footer_start(data) - 64 * 1024}
+    # the footer is fetched once for the count of rows and the reading
+    assert sum(1 for _, first, length in hub.ranges if first + length == len(data) - 8) == 1
+
+
+def test_spread_with_a_filter_goes_on_and_resumes(run, monkeypatch):
+    contents = {"a.parquet": made(texts(3000))}
+    chosen = options(mode="spread", row_cap=50, block_size=10, filters=[{"column": "score", "op": "min", "value": 8}])
+    assert summary(run(FakeFiles(contents), options=chosen))["found"] == 50
+    first = indices(run)
+    assert len(set(first)) == 50 and all(n % 10 >= 8 for n in first) and max(first) > 1000
+
+    class Crash(BaseException):
+        pass
+
+    monkeypatch.setattr(files, "ROWS_LOOKED_PER_CHUNK", 30)
+
+    def die(name, first, length):
+        if sum(1 for *_, size in hub.ranges) == 9:
+            raise Crash
+
+    hub = FakeFiles(contents, on_range=die)
+    with pytest.raises(Crash):
+        run(hub, options=chosen, job_key=OTHER_KEY)
+    run(FakeFiles(contents), options=chosen, job_key=OTHER_KEY)
+    directory = run.dirs.path(OTHER_KEY)
+    again = [json.loads(line)["row_index"] for path in sorted(directory.glob("chunk-*.jsonl"),
+             key=lambda p: int(p.stem.split("-")[1])) for line in path.read_bytes().split(b"\n") if line]
+    assert again == first
+
+
+@pytest.mark.parametrize("mode", ["spread", "random"])
+def test_other_formats_are_read_from_their_start_only(run, mode):
+    hub = FakeFiles({"a.parquet": GOOD, "b.jsonl": jsonl(*some_rows(3))})
+    assert failure(run(hub, options=options(mode=mode))) == "internal"
+    assert hub.resolved == []

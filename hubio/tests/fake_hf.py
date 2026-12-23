@@ -116,7 +116,7 @@ class FakeFiles:
 
     def __init__(
         self, files, sha=SHA, token=None, private=False, gated=False, page_size=1000, sizes=None, on_resolve=None,
-        on_cdn=None,
+        on_cdn=None, on_range=None,
     ):
         self.files, self.sha, self.token, self.private, self.gated = dict(files), sha, token, private, gated
         #: sizes the tree and `x-linked-size` claim, where they are not the true ones
@@ -124,6 +124,8 @@ class FakeFiles:
         self.page_size, self.on_resolve, self.on_cdn = page_size, on_resolve, on_cdn
         #: every request, the paths `/resolve/` was asked for, and the files the CDN served
         self.requests, self.resolved, self.served = [], [], []
+        #: (file, first byte, bytes) of every range the CDN served; `on_range` may answer one itself
+        self.ranges, self.on_range = [], on_range
         self.transport = httpx2.MockTransport(self.handle)
 
     def _size(self, path):
@@ -139,7 +141,11 @@ class FakeFiles:
             name = list(self.files)[int(path.rsplit("/", 1)[1])]
             self.served.append(name)
             made = self.on_cdn(name) if self.on_cdn else None
-            return made if made is not None else httpx2.Response(200, content=self.files[name])
+            if made is not None:
+                return made
+            if "range" in request.headers:
+                return self._range(name, request.headers["range"])
+            return httpx2.Response(200, content=self.files[name])
         if host == "datasets-server.huggingface.co":
             if (self.private or self.gated) and not self._allowed(request):
                 return answer({"error": "not accessible"}, 401, revision=None)
@@ -179,6 +185,17 @@ class FakeFiles:
             },
             revision=None,
         )
+
+    def _range(self, name, asked):
+        data = self.files[name]
+        first, last = (int(part) for part in asked.removeprefix("bytes=").split("-"))
+        assert 0 <= first <= last < len(data), asked
+        self.ranges.append((name, first, last - first + 1))
+        made = self.on_range(name, first, last - first + 1) if self.on_range else None
+        if made is not None:
+            return made
+        headers = {"content-range": f"bytes {first}-{last}/{len(data)}"}
+        return httpx2.Response(206, headers=headers, content=data[first : last + 1])
 
     def _tree(self, request):
         start = int(request.url.params.get("cursor", "0"))
