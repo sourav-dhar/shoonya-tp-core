@@ -618,6 +618,17 @@ class CheckedSourceTests(ExportRouteCase):
         self.assertEqual(self.built().state, HubExportJob.FAILED)
 
 
+class TurnedPrivateTests(ExportRouteCase):
+    def test_a_repository_that_a_later_check_found_private_is_restricted(self):
+        """Pull request 48: a check that finds a repository private keeps nothing but that it did."""
+        self.done(0)
+        HubImportJob.objects.create(
+            organization=self.org, kind=HubImportJob.INSPECT, state=HubImportJob.FAILED,
+            repo_id="huggingfacefw/fineweb-2", progress_json={"private": True},
+        )
+        self.assertEqual(self.built().state, HubExportJob.FAILED)
+
+
 class AdminExportTests(ExportRouteCase):
     def test_jobs_are_shown_to_their_organisation_only_and_without_secrets(self):
         self.done(0)
