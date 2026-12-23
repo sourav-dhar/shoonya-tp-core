@@ -381,6 +381,7 @@ class WhatTheCardSaysTests(SimpleTestCase):
         self.assertIn("## Credits", body)
         self.assertIn("- Anima D\\.\n- Bijoy\n", body)
         self.assertIn("does not say who wrote which answer", body)
+        self.assertIn("Apart from the names under Credits, the export adds no name", body)
 
     def test_the_manifest_and_the_rows_must_belong_together(self):
         rows = demo_rows()
@@ -435,7 +436,7 @@ class HostileTextTests(SimpleTestCase):
             )
         self.assertNotIn("![", body)
         self.assertNotRegex(body, r"(?i)https?://evil|www\.evil|ask@|javascript:x\)")
-        self.assertNotRegex(body, r"(?<!\\)```|(?<!\\)\$|(?m)^~~~")
+        self.assertNotRegex(body, r"(?m)(?<!\\)```|(?<!\\)\$|^~~~")
         # no heading, rule or table row that the card did not write itself
         headings = [line for line in body.split("\n") if line.startswith("#")]
         self.assertEqual(len(headings), len([line for line in plain.split("\n") if line.startswith("#")]))
