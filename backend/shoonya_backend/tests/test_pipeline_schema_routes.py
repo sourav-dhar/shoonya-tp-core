@@ -470,7 +470,7 @@ class ColumnRouteTests(SchemaRoutesCase):
             (self.manager, 200),
             (self.other_manager, 404),
             (self.owner, 200),
-            (self.admin_a, 403),  # DatasetInstancePermission refuses the Admin role
+            (self.admin_a, 200),  # an Admin reads the datasets of their organisation
             (self.superuser_a, 200),
             (self.other_owner, 404),
             (self.manager_b, 404),

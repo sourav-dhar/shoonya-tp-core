@@ -320,6 +320,13 @@ def test_a_mapped_column_no_file_has_fails_the_job(run, name, data):
     assert run.rows() == []
 
 
+def test_the_message_for_a_wrong_column_does_not_ask_for_a_preview_of_files(run):
+    # one code for both kinds of import, and an import of files has no preview to run again
+    mapping = {"columns": {"body": "text"}, "text_column": "body"}
+    messages = run(FakeFiles({"a.csv": b"id,other\n1,x\n"}), mapping=mapping)
+    assert "preview" not in messages[-1][1][2].lower()
+
+
 def test_hostile_cells_survive_as_text(run):
     row = {"id": 10**120, "text": "<script>x</script> a\x00b\ud800c " + "y" * 200_000}
     messages = run(FakeFiles({"a.jsonl": jsonl(row)}))

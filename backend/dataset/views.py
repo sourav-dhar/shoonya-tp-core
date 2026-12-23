@@ -30,12 +30,14 @@ from rest_framework.views import APIView
 from organizations.decorators import (
     is_particular_organization_owner,
     is_organization_owner,
+    is_organization_owner_or_admin,
 )
 from drf_yasg.utils import swagger_auto_schema
 from drf_yasg import openapi
 from rest_framework.permissions import IsAuthenticated
 from users.models import User
 from shoonya_backend.scope import (
+    ORG_WIDE_ROLES,
     ScopedViewSetMixin,
     bounded_id_filter,
     dataset_ids_in_scope,
@@ -266,7 +268,7 @@ class DatasetInstanceViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
         # a record may hold 512 KB: read them a few at a time
         return Response(summarise_columns(rows.iterator(chunk_size=20)))
 
-    @is_organization_owner
+    @is_organization_owner_or_admin
     def retrieve(self, request, pk, *args, **kwargs):
         """Retrieves a DatasetInstance given its ID"""
 
@@ -309,10 +311,10 @@ class DatasetInstanceViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
         ],
     )
     def list(self, request, *args, **kwargs):
-        # Org Owners and superusers see all datasets
+        # Superusers see all datasets, Org Owners and Admins those of their organisation
         if request.user.is_superuser:
             queryset = DatasetInstance.objects.all()
-        elif request.user.role == User.ORGANIZATION_OWNER:
+        elif request.user.role in ORG_WIDE_ROLES:
             queryset = DatasetInstance.objects.filter(
                 organisation_id=request.user.organization
             )
@@ -561,7 +563,7 @@ class DatasetInstanceViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
             status=status.HTTP_201_CREATED,
         )
 
-    @is_organization_owner
+    @is_organization_owner_or_admin
     @action(methods=["GET"], detail=True, name="Upload history of a Dataset")
     def upload_history(self, request, pk):
         """
@@ -585,7 +587,7 @@ class DatasetInstanceViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
             ]
         )
 
-    @is_organization_owner
+    @is_organization_owner_or_admin
     @action(methods=["GET"], detail=True, name="List all Projects using Dataset")
     def projects(self, request, pk):
         """
@@ -1402,7 +1404,7 @@ class DatasetItemsViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
             return visible_datasets(self.request.user)  # this route's id is a dataset instance id
         return super().scoped_id_objects()
 
-    @is_organization_owner
+    @is_organization_owner_or_admin
     def list(self, request):
         dataset_instances = visible_datasets(request.user).filter(
             instance_id__in=self.get_queryset()
@@ -1411,7 +1413,7 @@ class DatasetItemsViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
         ).values("instance_id", "dataset_type")
         return Response(data=dataset_instances, status=status.HTTP_200_OK)
 
-    @is_organization_owner
+    @is_organization_owner_or_admin
     @action(detail=False, methods=["POST"], name="Get data Items")
     def get_data_items(self, request, *args, **kwargs):
         try:

@@ -422,6 +422,11 @@ class UploadHistoryTests(TenantTestCase):
             {"sha256", "filename", "rows_imported", "repeat_count", "created_at"},
         )
 
+    def test_an_admin_reads_it_like_the_rest_of_their_organisations_datasets(self):
+        response = self.get(self.admin_a)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json(), self.get(self.owner).json())
+
     def test_everybody_else_gets_the_same_answers_as_the_other_instance_routes(self):
         self.ds.users.add(self.manager)
         for user, expected in (
@@ -429,7 +434,6 @@ class UploadHistoryTests(TenantTestCase):
             (self.reviewer, 403),
             (self.manager, 403),
             (self.other_manager, 404),
-            (self.admin_a, 403),
             (self.other_owner, 404),
             (self.annotator_b, 403),
         ):

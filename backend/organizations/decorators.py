@@ -23,6 +23,21 @@ def is_organization_owner(f):
     return wrapper
 
 
+# Allow view only if is a organization owner or Admin. For views that only read; the view limits them to their
+# own organisation.
+def is_organization_owner_or_admin(f):
+    @wraps(f)
+    def wrapper(self, request, *args, **kwargs):
+        if request.user.is_authenticated and (
+            request.user.role in (User.ORGANIZATION_OWNER, User.ADMIN)
+            or request.user.is_superuser
+        ):
+            return f(self, request, *args, **kwargs)
+        return Response(PERMISSION_ERROR, status=403)
+
+    return wrapper
+
+
 # Allow detail view only if user is a particular organization's owner.
 def is_particular_organization_owner(f):
     @wraps(f)
