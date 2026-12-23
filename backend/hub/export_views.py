@@ -45,7 +45,7 @@ from shoonya_backend.throttling import GlobalUserThrottle, HubJobThrottle
 from tasks.models import Annotation
 from users.models import User
 
-from . import broker, export_bundle, export_jobs, export_payload
+from . import broker, export_bundle, export_jobs, export_payload, export_push
 from .models import (
     ConsentAttestation,
     ContributionExclusion,
@@ -138,6 +138,9 @@ def job_data(job, detail=True):
         "finished_at": job.finished_at,
         "error_message": job.error_message,
         "files_until": export_jobs.files_until(job),
+        "tag": export_push.TAG % job.version if job.state == HubExportJob.PUSHED and job.version else None,
+        "commit_sha": job.commit_sha or None,
+        "pushed_at": job.pushed_at,
     }
     if not detail:
         return data
@@ -172,7 +175,7 @@ def _target(project, repo_id, user):
     if target.organization_id != project.organization_id_id:
         raise _Refusal(NAME_TAKEN)
     if target.project_id != project.pk:
-        if target.jobs.filter(state__in=HubExportJob.PUBLISHED_STATES).exists():
+        if target.jobs.filter(HubExportJob.on_hub()).exists():
             raise _Refusal(OTHER_PROJECT)
         # nothing of another project is in it: a build that failed or was never pushed holds no name
         target.project = project
