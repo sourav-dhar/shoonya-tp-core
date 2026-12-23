@@ -7,7 +7,7 @@ import json
 import httpx2
 import pytest
 
-from hubio import contract, fetch, files, tasks, viewer
+from hubio import columns, contract, fetch, files, tasks, viewer
 from hubio.app import app
 from hubio.egress import HubHttp
 from hubio.jobs import JobDirs
@@ -17,6 +17,7 @@ from fake_hf import CDN, FILES_REPO, SHA, FakeFiles
 
 JOB_KEY = "0123456789ab4cde8f0123456789abcd"
 CANCEL = f"hubjob:{JOB_KEY}:cancel"
+OTHER_KEY = "1123456789ab4cde8f0123456789abcd"
 MIB = 1024**2
 
 
@@ -50,7 +51,9 @@ class Run:
         monkeypatch.setattr(tasks, "new_job_dirs", lambda: self.dirs)
         monkeypatch.setattr(
             tasks, "new_http",
-            lambda: HubHttp(transport=self.hub.transport, resolve=Resolver(), sleep=self.clock.sleep),
+            lambda: HubHttp(
+                transport=self.hub.transport, resolve=Resolver(), sleep=self.clock.sleep, clock=self.clock
+            ),
         )
         monkeypatch.setattr(fetch, "sleep", self.clock.sleep)
         monkeypatch.setattr(fetch, "clock", self.clock)
@@ -451,3 +454,124 @@ def test_a_fast_file_waits_for_django_to_load_the_chunks(run, monkeypatch):
     rows = [{"id": n, "text": "y" * 100} for n in range(3000)]
     messages = run(FakeFiles({"a.jsonl": jsonl(*rows)}), row_cap=3000)
     assert summary(messages)["found"] == 3000 and waited
+
+
+# ---- stalls a stranger's file could cause ----
+
+
+def test_a_header_over_1000_columns_is_refused_before_naming(run, monkeypatch):
+    """Naming repeated columns takes time that grows with the square of their number (review of pull request 48)."""
+    named = []
+    monkeypatch.setattr(columns, "_free", lambda name, taken: named.append(name) or name)
+    data = b"text," + b"a," * 200_000 + b"a\n1\n"
+    assert failure(run(FakeFiles({"a.csv": data}))) == "bad_file"
+    assert named == []
+    assert failure(run(FakeFiles({"a.tsv": data.replace(b",", b"\t")}), job_key=OTHER_KEY)) == "bad_file"
+
+
+def test_a_header_of_1000_repeated_columns_is_read(run):
+    data = b"text" + b",a" * 999 + b"\nhello" + b",x" * 999 + b"\n"
+    mapping = {"columns": {"text": "text", "a_999": "last"}, "text_column": "text"}
+    run(FakeFiles({"a.csv": data}), mapping=mapping)
+    assert run.rows()[0]["cells"] == {"text": "hello", "a_999": "x"}
+
+
+def test_naming_columns_looks_at_the_cancel_flag(run, monkeypatch):
+    real = columns._free
+
+    def cancel_during_the_header(name, taken):
+        run.redis.set(CANCEL, "1")
+        return real(name, taken)
+
+    monkeypatch.setattr(columns, "_free", cancel_during_the_header)
+    data = b"text" + b",a" * 500 + b"\nhello" + b",x" * 500 + b"\n"
+    assert failure(run(FakeFiles({"a.csv": data}))) == "cancelled"
+    assert run.rows() == []
+
+
+def test_a_row_of_very_many_keys_is_not_searched_key_by_key():
+    class Unlisted(dict):
+        def items(self):
+            raise AssertionError("every key of the row was looked at, for every wanted column")
+
+        def __iter__(self):
+            raise AssertionError("every key of the row was looked at, for every wanted column")
+
+    row = Unlisted(translation_x={"en_us": "hello"}, meta={"a": 1})
+    assert files._found(row, {"translation_x_en_us", "meta_a", "absent_column"}) == {
+        "translation_x_en_us": "hello",
+        "meta_a": 1,
+    }
+
+
+def test_a_json_element_that_comes_in_tiny_pieces_is_not_parsed_again_for_each(monkeypatch):
+    attempts = []
+
+    class Counting(json.JSONDecoder):
+        def raw_decode(self, *args):
+            attempts.append(1)
+            return super().raw_decode(*args)
+
+    monkeypatch.setattr(files.json, "JSONDecoder", Counting)
+    data = json.dumps([{"text": "x" * 200_000}]).encode()
+    pieces = (data[start : start + 100] for start in range(0, len(data), 100))
+    assert [len(row["text"]) for row in files.rows(pieces, "a.json", set(), [10**9], lambda: None)] == [200_000]
+    assert len(attempts) < 10
+
+
+def test_a_gzip_file_of_too_many_members_is_refused(run, monkeypatch):
+    monkeypatch.setattr(files, "MAX_GZIP_MEMBERS", 5)
+    data = b"".join(gzip.compress(jsonl(row)) for row in some_rows(6))
+    assert failure(run(FakeFiles({"a.jsonl.gz": data}))) == "bad_file"
+    five = b"".join(gzip.compress(jsonl(row)) for row in some_rows(5))
+    assert summary(run(FakeFiles({"a.jsonl.gz": five}), job_key=OTHER_KEY))["found"] == 5
+
+
+def test_the_cap_of_a_json_file_holds_for_a_gzipped_one(run, monkeypatch):
+    monkeypatch.setattr(files, "MAX_JSON_FILE_BYTES", 500)
+    data = gzip.compress(json.dumps(some_rows(20)).encode())
+    assert len(data) < 500
+    assert failure(run(FakeFiles({"a.json.gz": data}))) == "files_too_large"
+    # a line format of the same size is under its own cap
+    lines = gzip.compress(jsonl(*some_rows(20)))
+    assert summary(run(FakeFiles({"a.jsonl.gz": lines}), job_key=OTHER_KEY))["found"] == 20
+
+
+# ---- waiting for Django ----
+
+
+def loaded_after(run, monkeypatch, seconds):
+    """Django loads the chunks only when hub-io waits, `seconds` after it began to."""
+    waited = []
+
+    def sleep(asked):
+        waited.append(asked)
+        run.clock.now += seconds if asked == files.ROOM_WAIT_SECONDS else asked
+        for path in run.dirs.path(JOB_KEY).glob("chunk-*"):
+            path.unlink()
+
+    monkeypatch.setattr(fetch, "sleep", sleep)
+    return waited
+
+
+def in_pieces(data, size=4096):
+    return lambda name: httpx2.Response(200, content=(data[start : start + size] for start in range(0, len(data), size)))
+
+
+def test_room_is_waited_for_also_after_a_chunk_closed_by_its_size(run, monkeypatch):
+    run.dirs.job_budget = 100_000
+    monkeypatch.setattr(fetch, "CHUNK_BYTES", 30_000)
+    waited = loaded_after(run, monkeypatch, 2)
+    rows = [{"id": n, "text": "y" * 1000} for n in range(400)]
+    assert summary(run(FakeFiles({"a.jsonl": jsonl(*rows)}), row_cap=400))["found"] == 400
+    assert files.ROOM_WAIT_SECONDS in waited
+
+
+def test_waiting_for_django_does_not_count_against_the_download_deadline(run, monkeypatch):
+    run.dirs.job_budget = 100_000
+    waited = loaded_after(run, monkeypatch, 400)
+    data = jsonl(*({"id": n, "text": "y" * 100} for n in range(3000)))
+    hub = FakeFiles({"a.jsonl": data}, on_cdn=in_pieces(data))
+    assert summary(run(hub, row_cap=3000))["found"] == 3000
+    assert waited.count(files.ROOM_WAIT_SECONDS) >= 3
+    assert hub.served == ["a.jsonl"]  # not downloaded a second time

@@ -21,7 +21,7 @@ from .test_pipeline_hub_import import REPO, SHA, mapping
 FILES = [{"path": "data/train.jsonl", "size": 120}, {"path": "data/more.csv.gz", "size": 40}]
 LISTED = {
     "revision_sha": SHA,
-    "private": True,
+    "private": False,
     "gated": False,
     "license": "odc-by",
     "viewer": False,
@@ -168,6 +168,113 @@ class IngestTests(FilesCase):
             {"kind": "hf", "repo_id": REPO, "revision": SHA, "file": "data/train.jsonl", "row_index": 3,
              "license": "odc-by"},
         )
+
+
+PRIVATE = dict(LISTED, private=True)
+PRIVATE_VIEWED = dict(
+    PRIVATE, viewer=True, files=[], splits=[{"config": "trp_Latn", "split": "train", "num_rows": 3}]
+)
+NOT_SEEN = "Hugging Face has no such dataset or revision, or it is private."
+
+
+class PrivateRepositoryTests(FilesCase):
+    """The server's read token reads whatever its account can: a private repository is the superuser's alone (security
+    review of pull request 48)."""
+
+    def checked(self, user, inspect, ds=None):
+        body = self.inspect_body(dataset_instance_id=(ds or self.ds).pk)
+        response = self.post(user, body)
+        self.assertEqual(response.status_code, 201, response.content)
+        results.save_inspect(response.data["id"], dict(inspect))
+        self.send.reset_mock()
+        return HubImportJob.objects.get(pk=response.data["id"])
+
+    def bodies(self, ds=None):
+        dataset = (ds or self.ds).pk
+        return (
+            self.files_body(dataset_instance_id=dataset),
+            self.preview_body(dataset_instance_id=dataset),
+            self.import_body(dataset_instance_id=dataset),
+        )
+
+    def test_the_check_of_a_private_repository_fails_for_everyone_but_the_superuser(self):
+        for user in (self.owner, self.admin_a):
+            for inspect in (PRIVATE, PRIVATE_VIEWED):
+                with self.subTest(user=user.email, viewer=inspect["viewer"]):
+                    job = self.checked(user, inspect)
+                    self.assertEqual((job.state, job.revision_sha, job.inspect_json), ("failed", "", None))
+                    self.assertIn(NOT_SEEN, job.error_message)
+        for body in self.bodies():
+            self.assert_refused(body)
+
+    def test_a_name_that_is_not_there_reads_the_same(self):
+        """Else the two messages would tell which private repositories exist."""
+        private = self.checked(self.owner, PRIVATE)
+        for code, message in (("not_found", "no such"), ("not_accessible", "no access")):
+            missing = self.make_job(kind="inspect", state="running")
+            tasks.job_failed(missing.pk, code, message)
+            missing.refresh_from_db()
+            self.assertEqual(missing.error_message, private.error_message)
+        theirs = self.make_job(kind="inspect", state="running", created_by=self.superuser)
+        tasks.job_failed(theirs.pk, "not_found", "no such")
+        theirs.refresh_from_db()
+        self.assertEqual(theirs.error_message, "no such")
+
+    def test_a_check_without_a_creator_is_nobodys_superuser(self):
+        job = self.make_job(kind="inspect", state="running", created_by=None)
+        results.save_inspect(job.pk, dict(PRIVATE))
+        job.refresh_from_db()
+        self.assertEqual((job.state, job.inspect_json), ("failed", None))
+
+    def test_the_superuser_checks_previews_and_imports_it(self):
+        job = self.checked(self.superuser, PRIVATE)
+        self.assertEqual((job.state, job.inspect_json["files"]), ("done", FILES))
+        response = self.post(self.superuser, self.files_body())
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertIs(HubImportJob.objects.get(pk=response.data["id"]).options_json["private"], True)
+        _, (spec,) = self.send.call_args[0]
+        contract.validate("hubio.fetch", [spec])
+        self.assertNotIn("private", spec["options"])
+
+    def test_nobody_else_builds_on_the_superusers_check(self):
+        self.checked(self.superuser, PRIVATE)
+        for user in (self.owner, self.admin_a):
+            response = self.assert_refused(self.files_body(), user=user)
+            self.assertIn("private", response.data["message"])
+        self.checked(self.superuser, PRIVATE_VIEWED)
+        for body in self.bodies()[1:]:
+            self.assert_refused(body)
+
+    def test_nor_does_another_organisation_or_another_dataset(self):
+        self.checked(self.superuser, PRIVATE)
+        for body in self.bodies(self.ds_b):
+            # their own dataset has no check; the other organisation's dataset does not exist for them
+            self.assert_refused(body, user=self.admin_b)
+            self.assert_refused(body, user=self.superuser)
+        for body in self.bodies():
+            self.assert_refused(body, status=404, user=self.admin_b)
+
+    def test_what_the_superuser_saw_is_not_shown_to_others(self):
+        check = self.checked(self.superuser, PRIVATE_VIEWED)
+        response = self.post(self.superuser, self.preview_body())
+        self.assertEqual(response.status_code, 201, response.content)
+        preview = HubImportJob.objects.get(pk=response.data["id"])
+        results.save_preview(preview.pk, {"columns": [{"name": "text", "type": "string"}],
+                                          "rows": [{"text": "a private row"}]})
+        for job in (check, preview):
+            url = "/hub/imports/%d/" % job.pk
+            seen = self.get(self.superuser, url)
+            self.assertTrue(seen.data["inspect"] or seen.data["preview"])
+            hidden = self.get(self.owner, url)
+            self.assertEqual(hidden.status_code, 200)
+            self.assertEqual((hidden.data["inspect"], hidden.data["preview"]), (None, None))
+            self.assertNotIn(b"a private row", hidden.content)
+            self.assertNotIn(b"data/train.jsonl", hidden.content)
+
+    def test_a_gated_public_repository_stays_open_to_the_organisation(self):
+        job = self.checked(self.owner, dict(LISTED, gated=True))
+        self.assertEqual(job.state, "done")
+        self.assertEqual(self.post(self.owner, self.files_body()).status_code, 201)
 
 
 class CommandTests(FilesCase):
