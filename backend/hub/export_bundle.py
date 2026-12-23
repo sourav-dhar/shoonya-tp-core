@@ -806,6 +806,13 @@ def _public_form(version, fields, questions, clean, leave_out_guidance):
     question_names = {question.name for question in questions}
     if leave_out_guidance:
         _without_guidance(form)
+    # a field that stays here is not named either
+    for question in form["questions"]:
+        if question.get("suggestion_field") not in field_names:
+            question.pop("suggestion_field", None)
+            question.pop("suggestion_score_field", None)
+        elif question.get("suggestion_score_field") not in field_names:
+            question.pop("suggestion_score_field", None)
     return cleaned(
         {
             "format": form["format"],
