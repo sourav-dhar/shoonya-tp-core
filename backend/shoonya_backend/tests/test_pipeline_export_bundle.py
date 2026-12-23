@@ -917,3 +917,46 @@ class RefusalTests(BundleCase):
     def test_only_projects_with_custom_questions(self):
         self.project = Project.objects.exclude(pk=self.project.pk).filter(organization_id=self.org).first()
         self.refused("custom questions")
+
+
+class LicensingTests(BundleCase):
+    """P5-1b: the licence of the labels and how far the export may be published (``hub.licenses``)."""
+
+    def licensing(self, **options):
+        files = self.build(**options)
+        self.assertEqual(self.manifest(files)["licensing"], self.report["licensing"])
+        return self.report["licensing"]
+
+    def uploaded(self, number):
+        DocumentRecord.objects.filter(pk=self.records[number].pk).update(source_json={"kind": "upload"})
+
+    def test_labels_on_web_text_are_cc_by_and_the_source_keeps_its_terms(self):
+        self.done(1)
+        licensing = self.licensing()
+        self.assertEqual(licensing["license"], "cc-by-4.0")
+        self.assertEqual(licensing["allowed_visibility"], ["private", "gated", "public"])
+        self.assertFalse(licensing["community_written"])
+        self.assertIn("keeps its own terms", licensing["covers"])
+
+    def test_a_licence_that_the_rows_do_not_allow_writes_nothing(self):
+        self.done(1)
+        self.uploaded(1)
+        self.refused("cc-by-4.0", license_id="cc-by-4.0")
+
+    def test_uploaded_texts_stay_private_until_the_owner_says_whose_they_are(self):
+        self.done(1)
+        self.uploaded(1)
+        licensing = self.licensing()
+        self.assertEqual((licensing["license"], licensing["allowed_visibility"]), (None, ["private"]))
+        licensing = self.licensing(community_texts=True)
+        self.assertEqual((licensing["license"], licensing["allowed_visibility"]), ("cc-by-nc-4.0", ["private", "gated"]))
+
+    def test_written_answers_make_the_export_community_written(self):
+        self.done(1, [choice("decision", "keep"), typed("comment", "written by a person")])
+        licensing = self.licensing()
+        self.assertTrue(licensing["community_written"])
+        self.assertEqual(licensing["license"], "cc-by-nc-4.0")
+
+    def test_a_correction_left_as_it_was_is_not_writing(self):
+        self.done(1, [choice("decision", "keep"), typed("fixed", "Heading 1", "heading")])
+        self.assertEqual(self.licensing()["license"], "cc-by-4.0")

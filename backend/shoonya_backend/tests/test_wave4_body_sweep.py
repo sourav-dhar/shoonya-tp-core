@@ -25,7 +25,7 @@ from django.urls import get_resolver
 from django.urls.resolvers import URLPattern, URLResolver
 
 from dataset.models import DatasetInstance, SentenceText
-from hub.models import HubImportJob
+from hub.models import ContributionExclusion, HubExportJob, HubExportTarget, HubImportJob
 from notifications.models import Notification
 from organizations.models import Organization
 from projects.annotation_schema import presets
@@ -182,6 +182,24 @@ class IndependentBodyIdSweep(TenantTestCase):
             organization=c, dataset_instance=self.ds_c, kind="import", repo_id="c/d", error_message="org C secret",
             preview_json={"columns": [], "rows": [{"text": "org C secret"}]},
         )
+        # an export job and an exclusion on each side
+        self.export_a, _ = (
+            HubExportJob.objects.create(
+                organization=organization,
+                target=HubExportTarget.objects.create(
+                    organization=organization, repo_id=name, repo_key=name, pseudonym_secret=b"s" * 32
+                ),
+                project=project,
+                state=HubExportJob.BUILT,
+                report_json={"form_text": [{"where": "title", "text": marker}]},
+            )
+            for organization, project, name, marker in (
+                (self.org, self.project_a, "space/a", "org A text"),
+                (c, self.p_c, "space/c", "org C secret"),
+            )
+        )
+        self.exclusion_a = ContributionExclusion.objects.create(organization=self.org, user=self.outsider)
+        ContributionExclusion.objects.create(organization=c, user=self.u_c, reason="org C secret")
 
     # ---- state of org C and of links between org A and org C ----
     def snapshot(self):
@@ -243,6 +261,12 @@ class IndependentBodyIdSweep(TenantTestCase):
             list(HubImportJob.objects.filter(dataset_instance__organisation_id=c).order_by("pk").values_list(
                 "pk", "state", "organization", "created_by", "kind", "repo_id")),
             HubImportJob.objects.filter(organization=c).count(),
+            list(HubExportJob.objects.filter(organization=c).order_by("pk").values_list("pk", "state", "project", "target")),
+            list(HubExportTarget.objects.filter(organization=c).order_by("pk").values_list("pk", "project", "repo_id")),
+            list(ContributionExclusion.objects.filter(organization=c).order_by("pk").values_list("pk", "user")),
+            # no person of organisation C in the list of organisation A, and no export of C's project for A
+            ContributionExclusion.objects.filter(organization=self.org, user__organization=c).count(),
+            HubExportJob.objects.filter(organization=self.org, project__organization_id=c).count(),
         )
 
     def own_path_id(self, actor, cls_name, action):
@@ -258,6 +282,7 @@ class IndependentBodyIdSweep(TenantTestCase):
             "WorkspaceusersViewSet": self.ws_a.pk, "DatasetInstanceViewSet": self.ds_a.pk,
             "DatasetItemsViewSet": self.item_a.pk, "UserViewSet": actor.pk, "AnalyticsViewSet": actor.pk,
             "InviteViewSet": "QQQQ", "AuthViewSet": 1, "HubImportJobViewSet": self.job_a.pk,
+            "HubExportViewSet": self.export_a.pk, "ContributionExclusionViewSet": self.exclusion_a.pk,
         }.get(cls_name, self.project_a.pk)
 
     def build(self, route, actor, cls_name, action):

@@ -17,7 +17,7 @@ from django.urls import get_resolver
 from django.urls.resolvers import URLPattern, URLResolver
 
 from dataset.models import DatasetInstance, SentenceText
-from hub.models import HubImportJob
+from hub.models import ContributionExclusion, HubExportJob, HubExportTarget, HubImportJob
 from shoonya_backend.scope import PLAIN_ID_REGEX, ScopedViewSetMixin
 from tasks.models import Prediction
 
@@ -152,6 +152,25 @@ class RouteSweepBase(TenantTestCase):
         self.item_a = SentenceText.objects.create(
             instance_id=self.ds_a, language="English", text="org A text"
         )
+        self.export_a, self.export_b = (
+            HubExportJob.objects.create(
+                organization=organization,
+                target=HubExportTarget.objects.create(
+                    organization=organization, repo_id=name, repo_key=name, pseudonym_secret=b"s" * 32
+                ),
+                project=project,
+                state=HubExportJob.BUILT,
+                report_json={"form_text": [{"where": "title", "text": marker}]},
+            )
+            for organization, project, name, marker in (
+                (self.org, self.project_a, "space/a", "org A text"),
+                (self.other_org, self.project_b, "space/b", "org B secret"),
+            )
+        )
+        self.exclusion_a = ContributionExclusion.objects.create(organization=self.org, user=self.annotator)
+        self.exclusion_b = ContributionExclusion.objects.create(
+            organization=self.other_org, user=self.annotator_b, reason="org B secret"
+        )
 
     def foreign_ids(self):
         """view class name -> {action name or '*': id of an object of organisation B}"""
@@ -169,6 +188,8 @@ class RouteSweepBase(TenantTestCase):
             "UserViewSet": {"*": self.annotator_b.pk},
             "AnalyticsViewSet": {"*": self.manager_b.pk},
             "HubImportJobViewSet": {"*": self.job_b.pk},
+            "HubExportViewSet": {"*": self.export_b.pk},
+            "ContributionExclusionViewSet": {"*": self.exclusion_b.pk},
         }
 
     def in_org_ids(self):
@@ -179,6 +200,8 @@ class RouteSweepBase(TenantTestCase):
             "AnnotationViewSet": {"*": self.annotation_a.pk},
             "PredictionViewSet": {"*": self.prediction_a.pk},
             "HubImportJobViewSet": {"*": self.job_a.pk},
+            "HubExportViewSet": {"*": self.export_a.pk},
+            "ContributionExclusionViewSet": {"*": self.exclusion_a.pk},
         }
 
     def assert_no_foreign_data(self, response, context):
