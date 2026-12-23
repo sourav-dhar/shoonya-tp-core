@@ -193,6 +193,13 @@ class SchemaPublishThrottle(_UserRateThrottle):
         return super().get_cache_key(request, view)
 
 
+class SchemaDiffThrottle(_UserRateThrottle):
+    """The dry run of a publish reads the annotations of the project to count what a change touches."""
+
+    scope = "schema_diff"
+    rate = os.getenv("SCHEMA_DIFF_THROTTLE", "30/min")
+
+
 class HubJobThrottle(_UserRateThrottle):
     """Each new hub job makes hub-io call Hugging Face, whose limits the whole server shares."""
 
