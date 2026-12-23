@@ -157,7 +157,8 @@ def check_url(url, resolve=resolve_addresses):
 class _LimitedStream(httpx2.SyncByteStream):
     """A response body that fails once it is longer than the cap or later than the deadline."""
 
-    def __init__(self, stream, max_bytes, deadline, clock):
+    def __init__(self, stream, max_bytes, deadline, clock, waited):
+        self._waited = waited  # [seconds added to the deadline], or None
         self._stream = stream
         self._max_bytes = max_bytes
         self._deadline = deadline
@@ -169,7 +170,7 @@ class _LimitedStream(httpx2.SyncByteStream):
             received += len(chunk)
             if received > self._max_bytes:
                 raise ResponseTooLarge(f"the response is larger than {self._max_bytes} bytes")
-            if self._clock() > self._deadline:
+            if self._clock() > self._deadline + (self._waited[0] if self._waited else 0):
                 raise DeadlineExceeded("the response took too long")
             yield chunk
 
@@ -212,7 +213,9 @@ class GuardedTransport(httpx2.BaseTransport):
         return httpx2.Response(
             response.status_code,
             headers=response.headers,
-            stream=_LimitedStream(response.stream, max_bytes, deadline, self._clock),
+            stream=_LimitedStream(
+                response.stream, max_bytes, deadline, self._clock, request.extensions.get("hub_waited")
+            ),
             extensions=response.extensions,
         )
 
@@ -312,6 +315,11 @@ class HubStream:
     status: int
     headers: httpx2.Headers
     blocks: object
+    waited: list
+
+    def allow(self, seconds):
+        """The caller did not read for this long, of its own accord: it does not count against the deadline."""
+        self.waited[0] += seconds
 
 
 #: the pieces a streamed body is read in
@@ -352,15 +360,16 @@ class HubHttp:
         longer is cut off with ResponseTooLarge."""
         url, host = build(base, path_parts), httpx2.URL(base).host
         response = failure = None
+        waited = [0.0]
         try:
             # the floor: the body of a redirect or of an error can be longer than a tiny file
-            response = self._open(httpx2.URL(url), max(size, STREAM_BLOCK), file_size=size)
+            response = self._open(httpx2.URL(url), max(size, STREAM_BLOCK), file_size=size, waited=waited)
         except (httpx2.HTTPError, httpx2.InvalidURL, ValueError) as error:
             failure = RequestFailed(type(error).__name__, host)
         if failure:
             raise failure from None
         try:
-            yield HubStream(response.status_code, response.headers, self._blocks(response, size, host))
+            yield HubStream(response.status_code, response.headers, self._blocks(response, size, host), waited)
         finally:
             response.close()
 
@@ -380,14 +389,14 @@ class HubHttp:
         if received < size:  # a connection that ended early must not pass for the whole file
             raise RequestFailed("ShortBody", host)
 
-    def _open(self, url, max_bytes, file_size=None):
+    def _open(self, url, max_bytes, file_size=None, waited=None):
         """The final response with its body not yet read. The caller closes it."""
         deadline = self._clock() + REQUEST_DEADLINE_SECONDS
         redirects, attempt = 0, 1
         while True:
             headers = {"authorization": f"Bearer {self._token}"} if self._token and url.host in TOKEN_HOSTS else {}
             request = self._client.build_request("GET", url, headers=headers)
-            request.extensions.update(hub_max_bytes=max_bytes, hub_deadline=deadline)
+            request.extensions.update(hub_max_bytes=max_bytes, hub_deadline=deadline, hub_waited=waited)
             response = self._client.send(request, stream=True)
             keep = False
             try:

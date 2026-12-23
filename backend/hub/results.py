@@ -54,6 +54,12 @@ def _end(job_id, kind, apply):
 
 def save_inspect(job_id, inspect):
     def apply(job):
+        if inspect["private"] and not lifecycle.by_superuser(job):
+            # nothing of it is kept: no commit, no splits, no file names
+            job.state = HubImportJob.FAILED
+            job.error_message = lifecycle.NOT_SEEN
+            job.progress_json = {"private": True}
+            return
         sha = inspect["revision_sha"]
         if _COMMIT.fullmatch(job.revision_requested) and job.revision_requested != sha:
             job.state = HubImportJob.FAILED

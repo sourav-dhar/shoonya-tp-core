@@ -570,8 +570,9 @@ install -m 600 /dev/null /opt/shoonya/hub.env   # once, as the deploy user; then
 | `HUB_READ_TOKEN=` | reading private and gated datasets |
 
 Create it on Hugging Face as a **fine-grained token with read access only**, limited to the repositories (or the one
-organisation) whose data may be imported: every organisation owner and Admin on this server can import whatever this
-token can read. A gated dataset also needs its terms accepted by the account of the token. After editing the file,
+organisation) whose data may be imported. Private repositories the token can read are checked, previewed and imported
+by a superuser only; every organisation owner and Admin on this server can import any **gated** dataset the account of
+the token has been given access to. A gated dataset needs its terms accepted by that account. After editing the file,
 recreate `hubio` (the command below, without the revoking). A wrong or expired token can make public datasets fail too:
 remove the line to go back to anonymous reading.
 

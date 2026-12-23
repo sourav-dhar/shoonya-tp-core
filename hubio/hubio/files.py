@@ -29,7 +29,12 @@ MAX_DOWNLOAD_BYTES = 512 * MIB
 MAX_PLAIN_BYTES = 1024 * MIB
 #: one row: a line, a CSV record or an element of a JSON array
 MAX_LINE_BYTES = 1 * MIB
+#: of a `.json` file, as it is read (unpacked)
 MAX_JSON_FILE_BYTES = 50 * MIB
+#: of a CSV or TSV header: naming repeated columns takes time that grows with the square of their number
+MAX_TABLE_COLUMNS = 1000
+#: of one `.gz` file: each member costs a copy of what follows it
+MAX_GZIP_MEMBERS = 100_000
 #: the listing: pages of 1,000 entries, and the files kept of them (hub-contract.json)
 MAX_TREE_PAGES = 10
 MAX_LISTED_FILES = 500
@@ -171,6 +176,8 @@ def _unpacked(blocks, budget):
                 data = data.lstrip(b"\0") if members else data
                 if not data:
                     break
+                if members >= MAX_GZIP_MEMBERS:
+                    raise viewer.Failure("bad_file")
                 started = True
             try:
                 piece = unpacker.decompress(data, step)
@@ -236,12 +243,18 @@ def _array(blocks):
     text, at, ended = "", 0, False
 
     def more():
+        """At least as much again as is held: an element is then parsed a few times at most, however small the pieces
+        it comes in."""
         nonlocal text, at, ended
-        piece = next(pieces, None)
-        if piece is None:
-            ended = True
-        else:
-            text, at = text[at:] + piece, 0
+        wanted, got, size = max(64 * 1024, len(text) - at), [], 0
+        while size < wanted and not ended:
+            piece = next(pieces, None)
+            if piece is None:
+                ended = True
+            else:
+                got.append(piece)
+                size += len(piece)
+        text, at = text[at:] + "".join(got), 0
 
     def peek():
         """The next character that is not white space; "" at the end."""
@@ -332,14 +345,17 @@ def _records(blocks, delimiter, quoting):
             yield record
 
 
-def _table(blocks, delimiter, quoting, needed):
+def _table(blocks, delimiter, quoting, needed, check):
     """The rows of a CSV or TSV file as {column: text}."""
     records = _records(blocks, delimiter, quoting)
     header = next(records, None)
-    if header is None:
+    if header is None or len(header) > MAX_TABLE_COLUMNS:
         raise viewer.Failure("bad_file")
-    taken = set()
-    names = [columns._free(columns._clean_name(name.lstrip("\ufeff")), taken) for name in header]
+    taken, names = set(), []
+    for number, name in enumerate(header):
+        if not number % 100:
+            check()
+        names.append(columns._free(columns._clean_name(name.lstrip("\ufeff")), taken))
     if not needed <= taken:
         raise viewer.Failure("bad_mapping")
     for record in records:
@@ -349,6 +365,14 @@ def _table(blocks, delimiter, quoting, needed):
 def _watched(blocks, check):
     for block in blocks:
         check()
+        yield block
+
+
+def _capped(blocks, most):
+    for block in blocks:
+        most -= len(block)
+        if most < 0:
+            raise viewer.Failure("files_too_large")
         yield block
 
 
@@ -362,9 +386,9 @@ def rows(blocks, path, needed, budget, check):
     if kind == "jsonl":
         return _jsonl(blocks)
     if kind == "json":
-        return _array(blocks)
+        return _array(_capped(blocks, MAX_JSON_FILE_BYTES))
     delimiter, quoting = (",", csv.QUOTE_MINIMAL) if kind == "csv" else ("\t", csv.QUOTE_NONE)
-    return _table(blocks, delimiter, quoting, needed)
+    return _table(blocks, delimiter, quoting, needed, check)
 
 
 # ---- the job ----
@@ -378,11 +402,14 @@ def _found(row, names):
         if name in row:
             found[name] = row[name]
             continue
-        for outer, inner in row.items():
-            rest = name[len(outer) + 1 :]
-            if isinstance(inner, dict) and name.startswith(outer + "_") and rest in inner:
+        # by the places the name can be cut, not through the keys of the row, of which there can be very many
+        at = name.find("_")
+        while at >= 0:
+            inner, rest = row.get(name[:at]), name[at + 1 :]
+            if isinstance(inner, dict) and rest in inner:
                 found[name] = inner[rest]
                 break
+            at = name.find("_", at + 1)
     return found
 
 
@@ -406,6 +433,8 @@ class FileFetch(fetch.Fetch):
         self.paths = spec["files"]
         self.seen, self.good_rows, self.looked = set(), 0, 0
         self.plain_left = MAX_PLAIN_BYTES
+        #: the chunks written when room was last looked for
+        self.chunks_seen = 0
         self.file_no, self.table = 0, False
 
     def _check_source(self):
@@ -478,7 +507,12 @@ class FileFetch(fetch.Fetch):
                     break
                 if len(self.buffer) >= fetch.MAX_ROWS_PER_CHUNK or self.looked >= ROWS_LOOKED_PER_CHUNK:
                     self._flush(self.position)
+                # after every chunk, also one that `_take` closed for its size
+                if self.progress["chunks"] != self.chunks_seen:
+                    self.chunks_seen = self.progress["chunks"]
+                    started = fetch.clock()
                     self._wait_for_room()
+                    stream.allow(fetch.clock() - started)
         self.plain_left = budget[0]
 
     def _see(self, row):

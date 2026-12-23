@@ -181,6 +181,9 @@ def job_failed(job_id, code, message):
             if job.state == HubImportJob.CANCEL_REQUESTED or code == "cancelled":
                 lifecycle.end(job, HubImportJob.CANCELLED)
             else:
+                unseen = job.kind == HubImportJob.INSPECT and code in ("not_found", "not_accessible")
+                if unseen and not lifecycle.by_superuser(job):
+                    message = lifecycle.NOT_SEEN
                 lifecycle.end(
                     job, HubImportJob.FAILED, lifecycle.sanitise(message) or lifecycle.FAILED_WITHOUT_TEXT
                 )

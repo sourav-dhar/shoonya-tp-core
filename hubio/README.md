@@ -23,6 +23,10 @@ Settings: `CELERY_BROKER_URL` (in compose: `hubredis`, the worker's own Redis), 
 
 ## The read token
 
+Private repositories are for superusers only (`backend/hub`): the check of one by anyone else fails like that of a name
+that is not there, their preview or import is refused whoever checked it, and what a superuser's job found in it is
+shown to superusers. Gated public repositories stay open to organisation owners and Admins.
+
 `HUB_READ_TOKEN` is read from the environment when a job starts (`tasks.new_http`) and handed to `HubHttp` only. It goes
 to `huggingface.co` and `datasets-server.huggingface.co`, never along a redirect to the CDN, and never into a message, a
 file of a job or a log line. Django has no token and no setting for one. Without a token, everything public works.
@@ -37,8 +41,9 @@ or `hub_import --files`) reads them from their start, in the order given, until 
 
 - At most 50 files and 512 MiB of them as stored, checked from the tree listing before the first download; the download
   is refused when `x-linked-size` or the body is larger than listed, and a shorter body counts as a broken connection.
-- `.gz` files may unpack to 1 GiB per job. A line, record or array element may be 1 MiB; a `.json` file 50 MiB, and it
-  must be an array (read element by element, never as a whole).
+- `.gz` files may unpack to 1 GiB per job and hold 100,000 members each. A line, record or array element may be 1 MiB;
+  a `.json` file 50 MiB unpacked, and it must be an array (read element by element, never as a whole). A CSV or TSV
+  header may name 1,000 columns.
 - A line that cannot be read is left out and counted (`errors`). A JSON array or a quoted CSV record that cannot be
   followed any further fails the job (`bad_file`); the rows before it are kept.
 - A `.tsv` has no quoting: a `"` is part of the text. CSV is read strictly. UTF-8 only.
@@ -133,8 +138,8 @@ Dependencies are locked with hashes; the commands are at the top of `requirement
   Past that the job fails with `too_large`, so a preview of very long documents can fail.
 - A split the viewer converted only in part has `partial: true` and, when known, `estimated_num_rows`; `num_rows`
   is what can be read.
-- A file that takes more than 10 minutes to download fails the job after its retries (the guard's deadline), and waiting
-  for Django to load chunks counts into it.
+- A file that takes more than 10 minutes to download fails the job after its retries (the guard's deadline; the time
+  hub-io waits for Django to load chunks is not counted).
 - Parquet files cannot be read yet (card P4-4b).
 - Xet transfers are switched off: `hf_xet` is native code and would not pass the guard.
 - The guard is in-process. It stops mistakes and hostile redirects, not code that opens its own sockets; a host
