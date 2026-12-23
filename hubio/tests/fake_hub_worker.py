@@ -5,6 +5,9 @@
 A dataset without a viewer (`fake/rawfiles`) is there too: two data files, one of them gzipped, downloaded through a
 redirect to a made-up CDN.
 
+A push goes to made-up repositories (`fake_hub_repos.py`) through the real `huggingface_hub`; the write token it
+expects is the one in `HUB_WRITE_TOKEN`, a made-up one.
+
 Everything else is what runs on the server: the Celery app and its tasks, the egress guard, the job volume and hub-io's
 Redis. The guard's name resolver is made up too, so nothing has to resolve. Every `/rows` call is printed.
 
@@ -25,11 +28,12 @@ import pyarrow.parquet as pq
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from hubio import fetch, tasks  # noqa: E402
+from hubio import egress, fetch, tasks  # noqa: E402
 from hubio.app import app  # noqa: E402
 from hubio.egress import HubHttp  # noqa: E402
 
 from fake_hf import CDN, FILES_REPO, FakeFiles, FakeHf, value  # noqa: E402
+from fake_hub_repos import FakeHubRepos  # noqa: E402
 
 FEATURES = [
     {"name": "id", "type": value("string")},
@@ -99,6 +103,9 @@ def new_http():
 
 
 tasks.new_http = new_http
+# the library's calls, which only a push makes
+repos = FakeHubRepos(os.environ.get("HUB_WRITE_TOKEN"))
+egress.install_guard(transport=repos.transport, resolve=lambda host: ["1.1.1.1"])
 # the made-up viewer has no rate limit; still slow enough for a cancel to arrive between two calls
 fetch.PACE_SECONDS = float(os.environ.get("FAKE_PACE_SECONDS", "0.5"))
 

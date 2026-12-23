@@ -21,7 +21,7 @@ from kombu import Connection
 from hub import contract, worker
 
 BACKEND = Path(__file__).resolve().parents[2]
-MAINTENANCE = {"hub.tasks.reap_stale_jobs", "hub.tasks.cleanup_job_dirs", "hub.tasks.build_exports"}
+MAINTENANCE = {"hub.tasks.reap_stale_jobs", "hub.tasks.cleanup_job_dirs", "hub.tasks.build_exports", "hub.tasks.push_exports"}
 
 
 class BrokerTests(SimpleTestCase):
