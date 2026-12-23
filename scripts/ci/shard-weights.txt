@@ -14,9 +14,11 @@ shoonya_backend.tests.test_login_and_throttling 9.3
 shoonya_backend.tests.test_next_task_plan 19.0
 shoonya_backend.tests.test_password_reset 6.8
 shoonya_backend.tests.test_pipeline_agreement 1.0
+shoonya_backend.tests.test_pipeline_carry 8.0
 shoonya_backend.tests.test_pipeline_custom_export 0.1
 shoonya_backend.tests.test_pipeline_demo_rows 0.1
 shoonya_backend.tests.test_pipeline_evolution 8.0
+shoonya_backend.tests.test_pipeline_evolution_routes 90.0
 shoonya_backend.tests.test_pipeline_export_routes 40.0
 shoonya_backend.tests.test_pipeline_generator 7.8
 shoonya_backend.tests.test_pipeline_hub_import 35.0
