@@ -229,7 +229,6 @@ class PublicBundleTests(BundleCase):
                     "decision": "drop",
                     "places": [{"start": 0, "end": 7, "text": "Udaipur", "labels": ["place"]}],
                     "fixed": "A better heading",
-                    "why": None,
                 },
                 "source": {
                     "kind": "hf",
@@ -268,11 +267,12 @@ class PublicBundleTests(BundleCase):
         for hidden in ("COMMENT-TEXT", "Secret comment box", "Internal mood", "glum", "merry"):
             self.assertNotIn(hidden, everything)
         (row,) = self.rows(files)
-        self.assertEqual(row["answers"]["why"], "tea")
+        # asked only after an answer that is not published, so having an answer would tell it
+        self.assertNotIn("why", row["answers"])
+        self.assertNotIn("Why so?", everything)
+        self.assertTrue(any("why" in warning for warning in self.report["warnings"]))
         form = json.loads(files["schema.json"])
-        self.assertEqual([q["name"] for q in form["questions"]], ["decision", "places", "fixed", "why"])
-        # a condition on a question that is not published goes with it
-        self.assertNotIn("visible_when", form["questions"][3])
+        self.assertEqual([q["name"] for q in form["questions"]], ["decision", "places", "fixed"])
         self.assertEqual([f["name"] for f in form["fields"]], ["text", "heading", "contact"])
         self.assertEqual(form["schema_version"], 1)
         self.assertNotIn("source", form["fields"][0])
@@ -283,11 +283,11 @@ class PublicBundleTests(BundleCase):
         files = self.build(leave_out_fields=["text", "heading"])
         (row,) = self.rows(files)
         self.assertEqual(sorted(row["fields"]), ["contact"])
-        self.assertEqual(sorted(row["answers"]), ["decision", "why"])
+        self.assertEqual(sorted(row["answers"]), ["decision"])
         everything = self.everything(files)
         for gone in ("Udaipur", "A better heading", "Heading 1"):
             self.assertNotIn(gone, everything)
-        self.assertEqual([q["name"] for q in json.loads(files["schema.json"])["questions"]], ["decision", "why"])
+        self.assertEqual([q["name"] for q in json.loads(files["schema.json"])["questions"]], ["decision"])
         self.refused("no field", leave_out_fields=["secret_note"])
 
     def test_contacts_are_removed_and_marks_stay_on_their_words(self):
@@ -379,6 +379,53 @@ class PublicBundleTests(BundleCase):
         self.assertNotIn("shown_fields", row)
         self.assertNotIn("Udaipur", self.everything(files))
         self.assertEqual(self.report["marks_dropped"], 1)
+
+    def test_a_correction_of_a_text_that_changed_since_is_dropped(self):
+        record = self.records[1]
+        self.done(1, [choice("decision", "keep"), typed("fixed", "Heading 1 by Meena Debbarma")])
+        record.fields_json["heading"] = "[removed]"
+        record.save()
+        files = self.build()
+        (row,) = self.rows(files)
+        self.assertEqual(row["answers"]["fixed"], None)
+        self.assertNotIn("Debbarma", self.everything(files))
+        self.assertEqual(self.report["corrections_dropped"], 1)
+        self.assertTrue(self.report["warnings"])
+
+    def test_a_correction_of_a_text_cut_inside_a_contact_is_dropped(self):
+        form = json.loads(json.dumps(FORM))
+        form["fields"][1]["max_display_chars"] = 30
+        record = self.records[1]
+        record.fields_json["heading"] = "teh road is bad, phone 98765 43210 today"
+        record.save()
+        self.project = self.made(self.create(self.manager, self.body(schema=form, title="cut")))
+        self.stage(ANNOTATION_STAGE)
+        self.tasks = list(Task.objects.filter(project_id=self.project).order_by("input_data_id"))
+        shown = self.tasks[1].data["f_heading"]
+        self.assertEqual(shown, "teh road is bad, phone 98765 4 [truncated]")
+        self.done(1, [choice("decision", "keep"), typed("fixed", shown.replace("teh", "the"))])
+        files = self.build()
+        self.assertNotIn("98765", self.everything(files))
+        (row,) = self.rows(files)
+        self.assertEqual(row["answers"]["fixed"], None)
+        self.assertEqual(row["fields"]["heading"], "teh road is bad, phone <PHONE> today")
+
+    def test_a_field_left_out_cannot_come_back_through_the_id_or_another_field(self):
+        form = json.loads(json.dumps(FORM))
+        form["fields"].append({"name": "again", "title": "Again", "type": "metadata", "source": "contact"})
+        record = self.records[1]
+        record.fields_json["contact"] = "meena-debbarma"
+        record.external_id = "https://blog.example/meena-debbarma/post"
+        record.save()
+        self.project = self.made(self.create(self.manager, self.body(schema=form, title="two")))
+        self.stage(ANNOTATION_STAGE)
+        self.tasks = list(Task.objects.filter(project_id=self.project).order_by("input_data_id"))
+        self.done(1)
+        files = self.build(leave_out_fields=["contact"])
+        self.assertNotIn("meena-debbarma", self.everything(files))
+        (row,) = self.rows(files)
+        self.assertEqual(sorted(row["fields"]), ["heading", "text"])
+        self.assertEqual(self.manifest(files)["options"]["left_out_fields"], ["again", "contact"])
 
     def test_an_id_of_an_upload_is_not_published_and_ids_are_unique(self):
         upload = self.records[0]
@@ -587,6 +634,20 @@ class ConsentAndCreditTests(BundleCase):
             with self.subTest(name=name):
                 self.refused("exclusion list", credit_names=[name])
 
+    def test_an_excluded_name_written_another_way_is_still_refused(self):
+        self.done(0)
+        self.reviewer.first_name, self.reviewer.last_name = "সুন\u09df", "Yarrowby"
+        self.reviewer.save()
+        self.exclude(self.reviewer)
+        for name in (
+            "সুন\u09af\u09bc Yarrowby",
+            "Yarrowby সুন\u09df",
+            "Dr. সুন\u09df Yarrowby",
+            "সুন\u200d\u09df Yarrowby",
+        ):
+            with self.subTest(name=name):
+                self.refused("exclusion list", credit_names=[name])
+
     def test_a_credit_with_a_single_contributor_is_warned_about(self):
         self.done(0)
         self.build(credit_names=["Zelenka Zorkul"])
@@ -670,6 +731,13 @@ class RefusalTests(BundleCase):
         self.refused("already", folder=folder)
         with open(os.path.join(folder, "rows.jsonl")) as handle:
             self.assertEqual(handle.read(), "older")
+
+    def test_the_folder_must_be_empty(self):
+        self.done(0)
+        folder = tempfile.mkdtemp()
+        with open(os.path.join(folder, "notes.txt"), "w") as handle:
+            handle.write("not for the Hub")
+        self.refused("already", folder=folder)
 
     def test_a_link_is_not_followed(self):
         self.done(0)

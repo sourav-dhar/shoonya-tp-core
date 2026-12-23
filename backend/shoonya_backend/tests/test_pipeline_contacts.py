@@ -30,6 +30,14 @@ EMAILS = (
     "ram @example.com",
     "ram%40example.com",
     "ram&#64;example.com",
+    # one name in two scripts
+    "rahul.রায়@example.com",
+    "রাহুল-das@example.com",
+    # as it is said in India, and written without its ending or with a comma
+    "rahul at the rate gmail.com",
+    "rahul(at the rate)example.com",
+    "rahul@gmail",
+    "rahul@gmail,com",
 )
 
 PHONES = (
@@ -74,6 +82,13 @@ PHONES = (
     "98765\u200b43210",
     "98765\u00a043210",
     "98765_43210",
+    "98765  -  43210",
+    "98765/43210",
+    "880 2 9661920",
+    # keycap digits, and other invisible characters between them
+    "9\ufe0f\u20e38\ufe0f\u20e37\ufe0f\u20e36543210",
+    "98765\u206343210",
+    "98765\u034f43210",
 )
 
 #: text that looks a little like a contact and must come through unchanged
@@ -96,6 +111,21 @@ UNTOUCHED = (
     "price @ 5.50 each",
     "follow @ramdas and me @ram.official",
     "কক্ষ র‍্যাব বাংলা 🙂 Kókborok",
+    # a full stop is not the dot of an address
+    "I stayed @ Taj. In the morning we left.",
+    "আজ @ আগরতলা. In the evening we left.",
+    "Dinner @ home. Me and Ram went.",
+    "Watch him at Live. Me and my friends went.",
+    "He works at Proton. Co-founder of it.",
+    "logo@2x.png and icon@3x.webp",
+    # rows of short numbers are not phone numbers
+    "7.5 8.0 8.5 9.0 9.5",
+    "৭.৫ ৮.০ ৮.৫ ৯.০ ৯.৫",
+    "Marks: 75 80 85 90 95",
+    "পৃষ্ঠা 72 73 74 75 76",
+    "(60) (70) (80) (90) (95)",
+    "C++ 11 14 17 20 23",
+    "ISBN 81-7530-123-4 and 984-458-123-4",
 )
 
 #: contacts this removal does not find: the limits it states
@@ -107,6 +137,7 @@ MISSED = (
     "ram at example dot com",
     "@ramdas",
     "Ram Das, 12 Market Road, Agartala",
+    "98 765 43210",
 )
 
 
@@ -136,7 +167,7 @@ class FindingTests(SimpleTestCase):
             with self.subTest(written=written):
                 self.assertEqual(contacts.scrub(written)[0], written)
         stated = " ".join(contacts.CANNOT_CATCH).lower()
-        for word in ("words", "letter o", "area code", "name", "address", "handle", "image"):
+        for word in ("words", "letter o", "area code", "name", "address", "handle", "image", "groups"):
             self.assertIn(word, stated)
 
     def test_several_in_one_text(self):
@@ -147,6 +178,21 @@ class FindingTests(SimpleTestCase):
             text, "Ram: <PHONE> / <PHONE>, call <PHONE> 2 times in 2024 or write <EMAIL>."
         )
         self.assertEqual(found, {"email": 1, "phone": 3})
+
+    def test_the_items_of_a_numbered_list(self):
+        for written, expected in (
+            ("No.1.9876543210", "No.1.<PHONE>"),
+            ("2.৯৮৭৬৫৪৩২১০", "2.<PHONE>"),
+            ("১.০১৭১২৩৪৫৬৭৮", "১.<PHONE>"),
+            ("9876543210.9123456780", "<PHONE>.<PHONE>"),
+        ):
+            with self.subTest(written=written):
+                self.assertEqual(contacts.scrub(written)[0], expected)
+
+    def test_a_number_after_a_foreign_one_is_not_left_half(self):
+        text = contacts.scrub("+65 9123 4567 98765 43210 end")[0]
+        self.assertNotRegex(text, "[0-9]")
+        self.assertTrue(text.endswith(" end"))
 
     def test_two_numbers_side_by_side(self):
         self.assertEqual(contacts.scrub("9876543210 9123456780")[0], "<PHONE> <PHONE>")
