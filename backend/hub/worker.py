@@ -24,9 +24,11 @@ from hub import contract
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "shoonya_backend.settings")
 
 # Tasks of this app that are not messages of hub-io, all without arguments: its own beat schedule sends them, and the
-# web app sends build_exports to have a queued export built at once. (hub-io could send them too, so they must stay
-# harmless to run at any time: what they do is in the database.)
-MAINTENANCE = frozenset({"hub.tasks.reap_stale_jobs", "hub.tasks.cleanup_job_dirs", "hub.tasks.build_exports"})
+# web app sends build_exports and push_exports to have a queued export built or pushed at once. (hub-io could send them
+# too, so they must stay harmless to run at any time: what they do is in the database.)
+MAINTENANCE = frozenset(
+    {"hub.tasks.reap_stale_jobs", "hub.tasks.cleanup_job_dirs", "hub.tasks.build_exports", "hub.tasks.push_exports"}
+)
 ALLOWED = frozenset(contract.TO_DJANGO) | MAINTENANCE
 # never True: a shared task would register on the platform's app as well
 SHARED = False
@@ -83,6 +85,7 @@ def create_app():
             "reap-stale-hub-jobs": {"task": "hub.tasks.reap_stale_jobs", "schedule": crontab(minute="*/10")},
             # in case the message that wakes the worker for an export was lost
             "build-queued-hub-exports": {"task": "hub.tasks.build_exports", "schedule": crontab(minute="*/5")},
+            "send-waiting-hub-pushes": {"task": "hub.tasks.push_exports", "schedule": crontab(minute="*/5")},
             "cleanup-hub-job-folders": {
                 "task": "hub.tasks.cleanup_job_dirs",
                 "schedule": crontab(hour=3, minute=40),

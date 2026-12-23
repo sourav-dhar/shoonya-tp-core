@@ -497,7 +497,7 @@ Then revert the change in the repository, or keep the two excludes on every `rsy
 `hubio` is the only container that talks to Hugging Face (`hubio/README.md`): a small Celery worker on the queue
 `hubio`, one job at a time, in its own image (`hubio/Dockerfile`). Two more services belong to it: `hubredis`, a Redis
 of its own, and `celery-hub`, the Django worker that receives its messages. Its tasks: `ping`, and `inspect`, `preview`
-and `fetch` (the import of a sample; exports come later).
+and `fetch` (the import of a sample), and `push` (an export into a private dataset repository).
 
 - **Off by default.** All three are in the compose profile `hub`: without it, `up` neither builds nor starts them and
   needs no `hub.env`.
@@ -524,6 +524,17 @@ Hugging Face by the build. To let owners ask for exports, add to `.env.prod` the
 first being the default: `HUB_EXPORT_NAMESPACES=your-organisation` (comma separated). Without it the route answers
 503. A built export stays on the volume `hubjobs` for 7 days. The private copy of an export (who wrote what, with
 names) and the confirmation of consent are in the database, and so are in its backups.
+
+**Pushing.** A built export goes into a **private** dataset repository; nothing makes it public. `hubio` needs two more
+lines in `hub.env` (see "Tokens"): `HUB_WRITE_TOKEN=` and `HUB_EXPORT_NAMESPACES=`, the same namespaces as in
+`.env.prod` (each side checks its own). Until there is a screen for it:
+
+```
+deploy/linode/compose.sh exec web python manage.py hub_push <export id> --as-user <owner or Admin user id>
+```
+
+It asks again whether the export may still go out, then prints the commit and the tag, or why nothing was pushed. A
+push that fails can be asked for again while the built files are kept (7 days).
 
 ### Switch it on
 
@@ -589,13 +600,19 @@ install -m 600 /dev/null /opt/shoonya/hub.env   # once, as the deploy user; then
 | Line in `hub.env` | What it is for |
 |---|---|
 | `HUB_READ_TOKEN=` | reading private and gated datasets |
+| `HUB_WRITE_TOKEN=` | pushing exports; without it nothing is pushed |
+| `HUB_EXPORT_NAMESPACES=` | the namespaces a push may go into, comma separated; without it nothing is pushed |
 
-Create it on Hugging Face as a **fine-grained token with read access only**, limited to the repositories (or the one
+Create the read token on Hugging Face as a **fine-grained token with read access only**, limited to the repositories (or the one
 organisation) whose data may be imported. Private repositories the token can read are checked, previewed and imported
 by a superuser only; every organisation owner and Admin on this server can import any **gated** dataset the account of
 the token has been given access to. A gated dataset needs its terms accepted by that account. After editing the file,
 recreate `hubio` (the command below, without the revoking). A wrong or expired token can make public datasets fail too:
 remove the line to go back to anonymous reading.
+
+The write token is a second fine-grained token, with write access to the export namespace **only** (a push creates
+repositories there, so it cannot be limited to one repository that already exists). It is used for pushes and nothing
+else.
 
 To rotate a token: create the new one on Hugging Face, put it in `hub.env`, run
 `deploy/linode/compose.sh up -d --force-recreate --no-deps hubio`, check `hub_ping`, then revoke the old one on Hugging

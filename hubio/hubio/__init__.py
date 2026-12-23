@@ -11,6 +11,8 @@ os.environ["HF_HUB_DISABLE_XET"] = "1"
 os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
 # a token is only ever sent where the code passes it explicitly
 os.environ["HF_HUB_DISABLE_IMPLICIT_TOKEN"] = "1"
+# no progress bars in the worker's log
+os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
 
 from hubio import redact  # noqa: E402  (after the switches)
 from hubio.egress import install_guard  # noqa: E402

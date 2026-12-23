@@ -3,7 +3,8 @@
 The only part of the platform that talks to Hugging Face: a small Celery worker (queue `hubio`, one job at a time) in
 its own image, with no database credentials. The service is off by default on the server (profile `hub`; switching it
 on, limits and tokens: `docs/DEPLOY_LINODE.md`, "hub-io"). Public datasets need no token; private and gated ones need
-the server's read token (`HUB_READ_TOKEN` in `hub.env`). Tasks: `ping`, `inspect`, `preview`, `fetch`.
+the server's read token (`HUB_READ_TOKEN` in `hub.env`); a push of an export needs the write token (`HUB_WRITE_TOKEN`).
+Tasks: `ping`, `inspect`, `preview`, `fetch`, `push`.
 
 | File | What it holds |
 |---|---|
@@ -16,6 +17,7 @@ the server's read token (`HUB_READ_TOKEN` in `hub.env`). Tasks: `ping`, `inspect
 | `hubio/sampling.py` | which rows a fetch asks for: `head`, `spread` (random blocks) or `random`, from the seed and the row count alone |
 | `hubio/fetch.py` | the fetch of an import: paced calls within a budget, filters, chunk files, resume |
 | `hubio/files.py` | raw data files, for datasets the viewer cannot show: the file list of a commit, and the fetch of chosen files |
+| `hubio/export.py` | the push of a built export into a private dataset repository ("Pushing an export") |
 | `hubio/parquet.py`, `hubio/parquet_child.py` | Parquet files by byte ranges: the file is parsed in a process of its own with a memory limit |
 | `hubio/app.py`, `hubio/tasks.py` | the Celery app and its tasks; `tasks.py` reads the token |
 
@@ -32,6 +34,32 @@ shown to superusers. Gated public repositories stay open to organisation owners 
 to `huggingface.co` and `datasets-server.huggingface.co`, never along a redirect to the CDN, and never into a message, a
 file of a job or a log line. Django has no token and no setting for one. Without a token, everything public works.
 Tests use made-up tokens only.
+
+## Pushing an export
+
+`push` puts an export that `celery-hub` built (card P5-1) into a dataset repository. Django checks that it may go out,
+writes the card (`README.md`) into the job folder and names the sha256 and size of each file; hub-io turns `rows.jsonl`
+into `data/train-<n>-of-<m>.parquet` (zstd; shards of at most 256 MB, row groups of at most 10,000 rows or 16 MiB of
+JSON; columns typed by `schema.json`, a column of mixed values being text) and commits those, `schema.json`,
+`export_manifest.json` and the card.
+
+- **Only** in a namespace of `HUB_EXPORT_NAMESPACES` (hub-io's own setting, in `hub.env`), and only with
+  `HUB_WRITE_TOKEN`, which goes to `huggingface.co` and nowhere else. The read token is never used to write.
+- **Private.** A repository that is not there is created private. A public one is refused, and nothing here changes a
+  repository's visibility. For texts written by the community, manual gating is turned on **before** any data goes up
+  (and the push fails if the Hub does not turn it on).
+- **Ours.** An existing repository is written into only when it still has this name, and is empty, or its head is the
+  commit of the last push Django heard of, or carries the tag of an earlier push whose answer never came.
+- **One commit** with `parent_commit` set to the head that was checked, which also removes the previous version's
+  Parquet files, then the tag `shoonya-export-<version>`. Other files of the repository are left alone.
+- **Again.** A push that runs a second time finds its files at the head and only makes the missing tag.
+- **Not late.** A message is committed only within 30 minutes of Django's checks (`not_after`).
+- **Upload.** Parquet files go by the Git LFS protocol (Xet is off), whose storage is on Amazon S3: while a push runs,
+  and only then, `PUT` requests may go to the hosts of `egress.UPLOAD_HOSTS`, without any credential. One upload has 30
+  minutes.
+- `export_heartbeat` when a push starts and every minute, so that an import waiting behind it is not taken for lost.
+- The answer is `export_pushed` (commit, tag, the files and their hashes) or `export_failed(job_id, code, on_hub)`;
+  `on_hub` says that the commit may have been made. Django has the words for each code.
 
 ## Raw files
 
@@ -189,11 +217,13 @@ Dependencies are locked with hashes; the commands are at the top of `requirement
   certificate for an allowed name.
 - Response headers that trickle are not covered by the 10-minute deadline (it is checked when they have arrived and
   while the body is read); the task time limit ends such a job.
-- The deadline is counted from the start of a request, so an upload that takes longer than 10 minutes fails when the
-  answer arrives. Uploads through `huggingface_hub` also go to storage hosts outside the allowed list. The export
-  cards (P5-0, P5-3) have to measure both and decide.
+- The deadline is counted from the start of a request: 10 minutes, and 30 for one upload to storage.
+- The push has been tested against a made-up Hub only. Not yet seen with a real write token: the storage hosts the
+  Hub hands out to an LFS client, whether it gates a private repository, and the timings.
 - A library response is limited to 64 MiB (`LIBRARY_MAX_BYTES`). Larger files are read with `HubHttp`, whose caller
   states a cap, or the cap is raised on purpose.
+- The history of a repository keeps earlier versions; removing them is the owner's action on Hugging Face. After a
+  history squash the head is no longer the commit Django knows, and the next push is refused.
 - Redaction covers logging, not `print`, and knows tokens by `Bearer` and the `hf_` prefix.
 - The contract accepts ASCII config and split names only (`config`: letters, digits, `. _ + = -`). A dataset with
   other names cannot be imported until the pattern is widened.

@@ -1,6 +1,6 @@
 {
-  "version": 5,
-  "comment": "Messages between Django and hub-io (Celery, JSON, positional arguments as listed). They carry ids, small specs and counts only: rows travel as files on the shared volume, tokens never. Both containers run as uid 10001. A chunk file holds one JSON object per '\\n'-terminated line, UTF-8, each a chunk_row: the row number in the split and the cells by their source column (the mapped ones and the external id column). Chunks are numbered from 0 to fetch_summary.chunks - 1; the counts of an ingest_chunk message are those of its one chunk: errors are rows hub-io could not pass on, replaced_characters the NUL and lone surrogates it replaced. fetch_summary.partial: the viewer can read only a part of the split, and the sample is from that part. A fetch of files (fetch_spec.files, in place of config and split) says in every chunk_row which of them the row is from (file, its index in fetch_spec.files), and row_index is its number in that file. The sender of hubio.ping deletes the heartbeat key first and waits for it to appear. Change the shape of a message: raise the version.",
+  "version": 6,
+  "comment": "Messages between Django and hub-io (Celery, JSON, positional arguments as listed). They carry ids, small specs and counts only: rows travel as files on the shared volume, tokens never. Both containers run as uid 10001. A chunk file holds one JSON object per '\\n'-terminated line, UTF-8, each a chunk_row: the row number in the split and the cells by their source column (the mapped ones and the external id column). Chunks are numbered from 0 to fetch_summary.chunks - 1; the counts of an ingest_chunk message are those of its one chunk: errors are rows hub-io could not pass on, replaced_characters the NUL and lone surrogates it replaced. fetch_summary.partial: the viewer can read only a part of the split, and the sample is from that part. A fetch of files (fetch_spec.files, in place of config and split) says in every chunk_row which of them the row is from (file, its index in fetch_spec.files), and row_index is its number in that file. The sender of hubio.ping deletes the heartbeat key first and waits for it to appear. A push (hubio.push): Django has written schema.json, export_manifest.json, README.md (the dataset card) and rows.jsonl into the job folder and gives the sha256 and size of each; hub-io turns the rows into Parquet and puts them, with the other three, into the private dataset repository in one commit on top of what it found there, and tags it shoonya-export-<version>. parent: the commit Django last heard of; unconfirmed: versions whose push may have reached the repository without an answer; community: texts written by the community are in it, so the repository is gated as well; not_after: a time in seconds since 1970 after which nothing new is committed. hub-io sends export_heartbeat when it starts and every minute. The answer is export_pushed, or export_failed whose last argument says whether the commit may be there. Change the shape of a message: raise the version. Django and hub-io are deployed together.",
   "queues": {
     "to_hubio": "hubio",
     "to_django": "default"
@@ -45,6 +45,16 @@
           "name": "spec",
           "schema": {
             "$ref": "#/$defs/fetch_spec"
+          }
+        }
+      ]
+    },
+    "hubio.push": {
+      "args": [
+        {
+          "name": "spec",
+          "schema": {
+            "$ref": "#/$defs/push_spec"
           }
         }
       ]
@@ -151,6 +161,54 @@
           "name": "job_id",
           "schema": {
             "$ref": "#/$defs/job_id"
+          }
+        }
+      ]
+    },
+    "hub.tasks.export_heartbeat": {
+      "args": [
+        {
+          "name": "job_id",
+          "schema": {
+            "$ref": "#/$defs/job_id"
+          }
+        }
+      ]
+    },
+    "hub.tasks.export_pushed": {
+      "args": [
+        {
+          "name": "job_id",
+          "schema": {
+            "$ref": "#/$defs/job_id"
+          }
+        },
+        {
+          "name": "result",
+          "schema": {
+            "$ref": "#/$defs/push_result"
+          }
+        }
+      ]
+    },
+    "hub.tasks.export_failed": {
+      "args": [
+        {
+          "name": "job_id",
+          "schema": {
+            "$ref": "#/$defs/job_id"
+          }
+        },
+        {
+          "name": "code",
+          "schema": {
+            "$ref": "#/$defs/push_failure"
+          }
+        },
+        {
+          "name": "on_hub",
+          "schema": {
+            "type": "boolean"
           }
         }
       ]
@@ -622,6 +680,159 @@
           }
         }
       }
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000000
+    },
+    "job_file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sha256",
+        "bytes"
+      ],
+      "properties": {
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+        },
+        "bytes": {
+          "$ref": "#/$defs/count"
+        }
+      }
+    },
+    "push_spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "job_id",
+        "job_key",
+        "repo_id",
+        "version",
+        "community",
+        "not_after",
+        "files"
+      ],
+      "properties": {
+        "job_id": {
+          "$ref": "#/$defs/job_id"
+        },
+        "job_key": {
+          "$ref": "#/$defs/job_key"
+        },
+        "repo_id": {
+          "$ref": "#/$defs/repo_id"
+        },
+        "version": {
+          "$ref": "#/$defs/version"
+        },
+        "community": {
+          "type": "boolean"
+        },
+        "parent": {
+          "$ref": "#/$defs/sha"
+        },
+        "unconfirmed": {
+          "type": "array",
+          "maxItems": 1000,
+          "items": {
+            "$ref": "#/$defs/version"
+          }
+        },
+        "not_after": {
+          "$ref": "#/$defs/count"
+        },
+        "files": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "rows.jsonl",
+            "schema.json",
+            "export_manifest.json",
+            "README.md"
+          ],
+          "properties": {
+            "rows.jsonl": {
+              "$ref": "#/$defs/job_file"
+            },
+            "schema.json": {
+              "$ref": "#/$defs/job_file"
+            },
+            "export_manifest.json": {
+              "$ref": "#/$defs/job_file"
+            },
+            "README.md": {
+              "$ref": "#/$defs/job_file"
+            }
+          }
+        }
+      }
+    },
+    "push_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "commit_sha",
+        "tag",
+        "files"
+      ],
+      "properties": {
+        "commit_sha": {
+          "$ref": "#/$defs/sha"
+        },
+        "tag": {
+          "type": "string",
+          "pattern": "^shoonya-export-[1-9][0-9]{0,6}(?![\\s\\S])"
+        },
+        "files": {
+          "type": "array",
+          "maxItems": 500,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "sha256",
+              "bytes"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "pattern": "^(README\\.md|schema\\.json|export_manifest\\.json|data/train-[0-9]{5}-of-[0-9]{5}\\.parquet)(?![\\s\\S])"
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+              },
+              "bytes": {
+                "$ref": "#/$defs/count"
+              }
+            }
+          }
+        }
+      }
+    },
+    "push_failure": {
+      "type": "string",
+      "enum": [
+        "namespace_refused",
+        "no_token",
+        "files_changed",
+        "bad_rows",
+        "expired",
+        "repo_public",
+        "repo_not_ours",
+        "repo_changed",
+        "gate_failed",
+        "not_accessible",
+        "network",
+        "tag_taken",
+        "storage",
+        "timeout",
+        "internal"
+      ]
     },
     "config": {
       "type": "string",

@@ -84,7 +84,9 @@ the messages between it and Django. The services `hubio`, `hubredis` (its own Re
 treated as possibly taken over: it shares a network with `hubredis` only, and `celery-hub` runs `hub/worker.py`, a
 minimal Celery app for the contract's messages. The Django app `backend/hub` has only `manage.py hub_ping` so far. The
 Django image is built from `./backend`, so `backend/hub/hub-contract.json` is a copy of the root file (a test keeps them
-identical). See `hubio/README.md`.
+identical). See `hubio/README.md`. Exports: a built export is pushed to a **private** dataset repository by hub-io with a
+write token only that container has (`hub/export_push.py`, `hubio/export.py`, `manage.py hub_push`); contract version 6,
+migration `hub.0004_export_push`.
 
 ## Known issues
 ### "Mail all projects" (`POST /functions/download_all_projects`) does not work, and must not be fixed alone

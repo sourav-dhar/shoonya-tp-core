@@ -41,7 +41,12 @@ def _path(name):
 
 def open_chunk(job_key, number):
     """``chunk-<number>.jsonl`` of the job as a binary file, or None when there is none."""
-    name = contract.CHUNK_NAME.format(number=number)
+    return open_file(job_key, contract.CHUNK_NAME.format(number=number), MAX_CHUNK_BYTES)
+
+
+def open_file(job_key, name, max_bytes):
+    """A file of the job folder as a binary file, or None when there is none. ``name`` is one of the server's own,
+    never one found in the folder."""
     try:
         folder = os.open(_path(job_key), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
@@ -57,10 +62,26 @@ def open_chunk(job_key, number):
     if not stat.S_ISREG(info.st_mode):
         os.close(handle)
         raise Unreadable("not a regular file")
-    if info.st_size > MAX_CHUNK_BYTES:
+    if info.st_size > max_bytes:
         os.close(handle)
         raise Unreadable("too large")
     return os.fdopen(handle, "rb")
+
+
+def write_new(job_key, name, data):
+    """Write ``name`` into the job folder as a new file: whatever lies there under the name (a link, say) is removed
+    first and never written through."""
+    folder = os.open(_path(job_key), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            os.unlink(name, dir_fd=folder)
+        except FileNotFoundError:
+            pass
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        with os.fdopen(os.open(name, flags, 0o644, dir_fd=folder), "wb") as handle:
+            handle.write(data)
+    finally:
+        os.close(folder)
 
 
 def lines(handle):

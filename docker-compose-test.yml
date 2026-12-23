@@ -119,6 +119,8 @@ services:
       DEFAULT_CELERY_LOCK_TIMEOUT: "60"
       ALLOWED_HOSTS: testserver,localhost
       EXPORT_DIR: /tmp/exports
+      # set by scripts/ci/hub_roundtrip.sh only, for its export
+      HUB_EXPORT_NAMESPACES: ${HUB_EXPORT_NAMESPACES:-}
     depends_on:
       db:
         condition: service_healthy

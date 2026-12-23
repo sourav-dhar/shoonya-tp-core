@@ -20,9 +20,9 @@ from django.test import override_settings
 from django.utils import timezone
 
 from dataset.models import DocumentRecord
-from hub import broker, contract, export_jobs, export_push
+from hub import broker, contract, export_jobs, export_push, import_tasks
 from hub import tasks as hub_tasks
-from hub.models import ContributionExclusion, HubExportJob
+from hub.models import ContributionExclusion, HubExportJob, HubImportJob
 from hub.worker import MAINTENANCE, HubOff, app
 from projects.models import Project
 
@@ -207,8 +207,6 @@ class SendTests(PushCase):
         self.to_hubio.assert_not_called()
 
     def test_written_answers_make_it_a_community_export(self):
-        HubExportJob.objects.all().delete()
-        self.tasks[1].refresh_from_db()
         self.done(1, self.written_answer())
         job, spec = self.sent()
         self.assertTrue(spec["community"])
@@ -218,7 +216,7 @@ class SendTests(PushCase):
     def written_answer(self):
         from .test_pipeline_export_bundle import choice, typed
 
-        return [choice("decision", "keep"), typed("comment", "A written answer.")]
+        return [choice("decision", "keep"), typed("fixed", "A better heading")]
 
     def test_the_next_version_names_the_last_commit_and_the_pushes_without_an_answer(self):
         self.pushed()
@@ -392,21 +390,21 @@ class ReapTests(PushCase):
 
     def test_a_push_that_never_left(self):
         job = self.requested()
-        export_jobs.reap()
+        import_tasks.reap_stale_jobs()
         job.refresh_from_db()
         self.assertEqual(job.state, HubExportJob.PUSHING)
         self.age(job, push_requested_at=True)
-        export_jobs.reap()
+        import_tasks.reap_stale_jobs()
         job = self.back_to_built(job, export_push.NOT_STARTED)
         self.assertFalse(job.may_be_on_hub)
 
     def test_a_push_without_an_answer_may_be_on_the_hub_and_a_late_answer_counts(self):
         job, _ = self.sent()
-        export_jobs.reap()
+        import_tasks.reap_stale_jobs()
         job.refresh_from_db()
         self.assertEqual(job.state, HubExportJob.PUSHING)
         self.age(job, push_requested_at=True, push_sent_at=True)
-        export_jobs.reap()
+        import_tasks.reap_stale_jobs()
         job = self.back_to_built(job, export_push.NO_ANSWER)
         self.assertTrue(job.may_be_on_hub)
         hub_tasks.export_pushed(job.pk, self.result(job))
@@ -420,10 +418,37 @@ class ReapTests(PushCase):
         self.assertIn(job.job_key, export_jobs.folders_in_use())
 
 
+class HeartbeatTests(PushCase):
+    def test_an_import_waits_its_turn_behind_a_push(self):
+        job, _ = self.sent()
+        then = timezone.now() - datetime.timedelta(minutes=30)
+        waiting = HubImportJob.objects.create(
+            organization=self.org, dataset_instance=self.ds, kind=HubImportJob.INSPECT, repo_id="org/name",
+            state=HubImportJob.QUEUED,
+        )
+        HubImportJob.objects.filter(pk=waiting.pk).update(created_at=then)
+        hub_tasks.export_heartbeat(job.pk)
+        import_tasks.reap_stale_jobs()
+        waiting.refresh_from_db()
+        self.assertEqual((waiting.state, waiting.progress_json), (HubImportJob.QUEUED, {}))
+
+    def test_only_a_push_that_is_waited_for_has_a_heartbeat(self):
+        job = self.built()
+        hub_tasks.export_heartbeat(job.pk)
+        hub_tasks.export_heartbeat(10**30)
+        job.refresh_from_db()
+        self.assertIsNone(job.push_heartbeat_at)
+        job, _ = self.sent(job)
+        hub_tasks.export_heartbeat(job.pk)
+        job.refresh_from_db()
+        self.assertIsNotNone(job.push_heartbeat_at)
+
+
 class WorkerTests(PushCase):
     def test_the_hub_worker_runs_the_push(self):
         self.assertIn("hub.tasks.push_exports", MAINTENANCE)
-        for name in ("hub.tasks.push_exports", "hub.tasks.export_pushed", "hub.tasks.export_failed"):
+        for name in ("hub.tasks.push_exports", "hub.tasks.export_pushed", "hub.tasks.export_failed",
+                     "hub.tasks.export_heartbeat"):
             self.assertIn(name, app.tasks)
         self.assertIn("hub.tasks.push_exports", [entry["task"] for entry in app.conf.beat_schedule.values()])
 

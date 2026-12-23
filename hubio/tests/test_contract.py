@@ -70,6 +70,7 @@ GOOD = {
         },
     ],
     "hub.tasks.export_failed": [1, "repo_public", False],
+    "hub.tasks.export_heartbeat": [1],
 }
 
 

@@ -14,7 +14,7 @@ from django.utils.dateparse import parse_datetime
 from redis import RedisError
 
 from . import export_jobs, jobfiles, messages
-from .models import HubImportJob
+from .models import HubExportJob, HubImportJob
 from .worker import HubOff
 
 logger = logging.getLogger(__name__)
@@ -155,6 +155,8 @@ def _heard_from_hubio(now):
         # a sign from before the job was sent again is not about that message
         if heartbeat_at > sent and (latest is None or sent > latest):
             latest = sent
+    # busy pushing an export is alive too
+    alive = alive or HubExportJob.objects.filter(push_heartbeat_at__gt=now - STALE_AFTER).exists()
     return alive, latest
 
 

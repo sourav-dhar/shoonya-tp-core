@@ -118,8 +118,11 @@ class Push:
     def __call__(self, **changes):
         self.sent.clear()
         tasks.push(self.spec(**changes))
-        assert len(self.sent) == 1, self.sent
-        return self.sent[0]
+        # a sign of life when it starts, then one answer
+        assert self.sent[0] == ("hub.tasks.export_heartbeat", [JOB_ID]), self.sent
+        answers = [each for each in self.sent if each[0] != "hub.tasks.export_heartbeat"]
+        assert len(answers) == 1 and self.sent[-1] == answers[0], self.sent
+        return answers[0]
 
     def done(self, **changes):
         name, args = self(**changes)
@@ -250,13 +253,13 @@ def test_an_integer_question_with_an_older_fraction_stays_a_number(push):
 
 def test_shards_respect_the_size_limit(push, monkeypatch):
     monkeypatch.setattr(export, "ROW_GROUP_ROWS", 10)
-    monkeypatch.setattr(export, "MAX_SHARD_BYTES", 40_000)
+    monkeypatch.setattr(export, "MAX_SHARD_BYTES", 25_000)
     push.files([row(number) for number in range(200)])
     push.done()
     names = push.repo().data_files()
     count = len(names)
     assert count > 2 and names == [f"data/train-{n:05d}-of-{count:05d}.parquet" for n in range(count)]
-    assert all(len(push.repo().files[name]) <= 40_000 for name in names)
+    assert all(len(push.repo().files[name]) <= 25_000 for name in names)
     assert [each["record_id"] for each in push.table().to_pylist()] == [each["record_id"] for each in push.rows]
     assert push.hub.made("commit") == 1
 
@@ -502,8 +505,7 @@ def test_token_never_in_messages_errors_or_logs(push, caplog, call, answer, monk
     caplog.set_level(logging.DEBUG)
     monkeypatch.setattr("time.sleep", lambda seconds: None)  # the library's retries
     push.hub.hooks[call] = answer
-    push()
-    name, args = push.sent[0]
+    name, args = push()
     assert name == "hub.tasks.export_failed", (name, args)
     said = everything(push, caplog)
     assert TOKEN not in said and "signed-secret" not in said
@@ -512,6 +514,14 @@ def test_token_never_in_messages_errors_or_logs(push, caplog, call, answer, monk
 def test_a_wrong_token_is_not_accessible(push, monkeypatch):
     monkeypatch.setenv("HUB_WRITE_TOKEN", "made-up-old-token")
     assert push.failed() == ("not_accessible", False)
+
+
+def test_a_long_upload_keeps_saying_that_it_is_alive(push, monkeypatch):
+    """Django takes a queued import for lost when hub-io shows no life for ten minutes."""
+    monkeypatch.setattr(tasks, "HEARTBEAT_SECONDS", 0.01)
+    push.hub.hooks["upload"] = lambda request: time.sleep(0.2)
+    push.done()
+    assert push.sent.count(("hub.tasks.export_heartbeat", [JOB_ID])) > 2
 
 
 def test_the_task_and_its_answers_are_in_the_contract():

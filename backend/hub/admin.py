@@ -88,6 +88,13 @@ class HubExportJobAdmin(admin.ModelAdmin):
         "report_json",
         "manifest_json",
         "error_message",
+        "version",
+        "push_requested_by",
+        "push_requested_at",
+        "commit_sha",
+        "pushed_files",
+        "pushed_at",
+        "may_be_on_hub",
     )
     inlines = [ConsentAttestationInline]
 

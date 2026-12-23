@@ -1,4 +1,4 @@
-"""Tasks hub-io runs: `ping`, `inspect`, `preview` and `fetch`.
+"""Tasks hub-io runs: `ping`, `inspect`, `preview`, `fetch` and `push`.
 
 The server's read token, when there is one, is read from `HUB_READ_TOKEN` each time a job starts and goes into the
 HTTP client only (owner decision D2): never into a message, a file or a log line.
@@ -6,6 +6,9 @@ HTTP client only (owner decision D2): never into a message, a file or a log line
 A job task answers with a heartbeat when it starts and every minute while it works, then with its result or
 `hub.tasks.job_failed(job_id, code, message)`. The message is one of `viewer.MESSAGES`: the text of an error never
 leaves this container. The cancel flag of the job is looked at before every call to Hugging Face.
+
+A push (`hubio/export.py`) sends `hub.tasks.export_heartbeat` when it starts and every minute, and answers with `export_pushed` or `export_failed(job_id, code, on_hub)`. It uses the write
+token, `HUB_WRITE_TOKEN`, and no other. It may be handed out again: it then finds its own files in the repository.
 
 A fetch keeps its last answer in Redis for a day. Its message can be handed out again (the Django side sends a silent
 job once more, and Redis restores a message whose worker died): the answer is then repeated and nothing is read again,
@@ -22,7 +25,7 @@ from contextlib import contextmanager
 import redis
 from celery.exceptions import SoftTimeLimitExceeded
 
-from hubio import contract, egress, fetch, files, jobs, viewer
+from hubio import contract, egress, export, fetch, files, jobs, viewer
 from hubio.app import app, send_back
 
 logger = logging.getLogger(__name__)
@@ -79,15 +82,15 @@ def _code(error):
 
 
 @contextmanager
-def heartbeats(job_id):
-    """Send `hub.tasks.heartbeat` for the job until the block ends: a few slow calls can take longer than the Django
+def heartbeats(job_id, name="hub.tasks.heartbeat"):
+    """Send `name` for the job until the block ends: a few slow calls can take longer than the Django
     side waits."""
     stop = threading.Event()
 
     def beat():
         while not stop.wait(HEARTBEAT_SECONDS):
             try:
-                send_back("hub.tasks.heartbeat", [job_id])
+                send_back(name, [job_id])
             except Exception as error:  # the work goes on; its answer is what counts
                 logger.warning("hub job %s: no heartbeat (%s)", job_id, type(error).__name__)
 
@@ -174,3 +177,20 @@ def preview(spec):
 @app.task(name="hubio.fetch")
 def fetch_rows(spec):
     _answer("hubio.fetch", spec, _fetch, "hub.tasks.fetch_finished", keep=True)
+
+
+@app.task(name="hubio.push")
+def push(spec):
+    contract.validate("hubio.push", [spec])
+    job_id = spec["job_id"]
+    send_back("hub.tasks.export_heartbeat", [job_id])
+    try:
+        with heartbeats(job_id, "hub.tasks.export_heartbeat"):
+            result = export.push(spec, new_job_dirs())
+        answer = ["hub.tasks.export_pushed", [job_id, result]]
+    except Exception as error:  # SoftTimeLimitExceeded is one too
+        code, on_hub = export.failure(error)
+        # only the kind of the error: its text can quote what was read or sent
+        logger.warning("hub export %s failed: %s (%s)", job_id, code, type(error).__name__)
+        answer = ["hub.tasks.export_failed", [job_id, code, on_hub]]
+    send_back(*answer)

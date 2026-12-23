@@ -1074,6 +1074,7 @@ class BeatTests(HubCase):
                 "hub.tasks.reap_stale_jobs": crontab(minute="*/10"),
                 "hub.tasks.cleanup_job_dirs": crontab(hour=3, minute=40),
                 "hub.tasks.build_exports": crontab(minute="*/5"),
+                "hub.tasks.push_exports": crontab(minute="*/5"),
             },
         )
         self.assertIn("hub.import_tasks", worker.app.conf.include)
@@ -1085,6 +1086,7 @@ class BeatTests(HubCase):
             "hub.tasks.reap_stale_jobs",
             "hub.tasks.cleanup_job_dirs",
             "hub.tasks.build_exports",
+            "hub.tasks.push_exports",
         ):
             self.assertIn(name, worker.app.tasks)
             self.assertEqual(name in contract.TO_DJANGO, name not in worker.MAINTENANCE)

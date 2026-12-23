@@ -170,9 +170,7 @@ def changes_since_published(job):
     it."""
     if job.manifest_json is None:
         return None
-    published = HubExportJob.objects.filter(
-        target_id=job.target_id, state__in=HubExportJob.PUBLISHED_STATES
-    ).exclude(pk=job.pk)
+    published = HubExportJob.objects.filter(HubExportJob.on_hub(), target_id=job.target_id).exclude(pk=job.pk)
     if job.state in HubExportJob.PUBLISHED_STATES:
         published = published.filter(created_at__lt=job.created_at)
     earlier = list(published.values_list("record_ids", "manifest_json"))
@@ -207,10 +205,10 @@ def change_warnings(changes):
 
 
 def stale(job):
-    """Why the files of a built export may no longer go out: since it was built someone said no, a record was
-    withdrawn, a source turned private or gated, or the repository went to another project. Card P5-3 must ask this
-    before it pushes."""
-    if job.state != HubExportJob.BUILT:
+    """Why a built export may no longer go out: since it was built someone said no, a record was withdrawn, a source
+    turned private or gated, or the repository went to another project. Asked before a push (``hub.export_push``),
+    and to be asked again before a pushed version is made gated or public (card P5-3b)."""
+    if job.state not in (HubExportJob.BUILT, HubExportJob.PUSHING, HubExportJob.PUSHED):
         return []
     reasons = []
     if ContributionExclusion.objects.filter(

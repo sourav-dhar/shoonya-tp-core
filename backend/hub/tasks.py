@@ -4,7 +4,7 @@ Register them with `hub.worker.task("hub.tasks.<name>")`, never with `shared_tas
 only this worker may run them. Its beat schedule is `beat_schedule` in hub/worker.py.
 """
 
-from hub import export_jobs, results, worker
+from hub import export_jobs, export_push, results, worker
 
 
 @worker.task("hub.tasks.inspect_ready")
@@ -20,3 +20,23 @@ def preview_ready(job_id, preview):
 @worker.task("hub.tasks.build_exports")
 def build_exports():
     export_jobs.run_next()
+
+
+@worker.task("hub.tasks.push_exports")
+def push_exports():
+    export_push.send_next()
+
+
+@worker.task("hub.tasks.export_heartbeat")
+def export_heartbeat(job_id):
+    export_push.heartbeat(job_id)
+
+
+@worker.task("hub.tasks.export_pushed")
+def export_pushed(job_id, result):
+    export_push.pushed(job_id, result)
+
+
+@worker.task("hub.tasks.export_failed")
+def export_failed(job_id, code, on_hub):
+    export_push.failed(job_id, code, on_hub)

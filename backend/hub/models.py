@@ -171,8 +171,8 @@ class HubExportTarget(models.Model):
 
 
 class HubExportJob(models.Model):
-    """One version of an export: asked for by the owner, built by ``celery-hub`` (``hub.export_jobs``), pushed by
-    card P5-3."""
+    """One version of an export: asked for by the owner, built by ``celery-hub`` (``hub.export_jobs``), pushed to a
+    private repository by hub-io (``hub.export_push``)."""
 
     QUEUED = "queued"
     BUILDING = "building"
@@ -206,6 +206,22 @@ class HubExportJob(models.Model):
     error_message = models.TextField(blank=True, default="")
     #: the name of the job's folder on the volume shared with hub-io
     job_key = models.CharField(max_length=32, unique=True, default=new_job_key, editable=False)
+    #: the number in its tag, ``shoonya-export-<version>``, counted per repository; kept when a push is tried again
+    version = models.PositiveIntegerField(null=True, blank=True)
+    push_requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    push_requested_at = models.DateTimeField(null=True, blank=True)
+    #: when ``celery-hub`` took it to send it to hub-io
+    push_sent_at = models.DateTimeField(null=True, blank=True)
+    #: hub-io's last sign of life while it pushes
+    push_heartbeat_at = models.DateTimeField(null=True, blank=True)
+    commit_sha = models.CharField(max_length=40, blank=True, default="")
+    #: ``[{"path", "sha256", "bytes"}]`` as hub-io put them into the repository
+    pushed_files = models.JSONField(null=True, blank=True)
+    pushed_at = models.DateTimeField(null=True, blank=True)
+    #: a push failed and may have committed all the same: its rows count as published (``on_hub``)
+    may_be_on_hub = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     started_at = models.DateTimeField(null=True, blank=True)
     finished_at = models.DateTimeField(null=True, blank=True)
@@ -220,6 +236,11 @@ class HubExportJob(models.Model):
                 name="hub_one_active_export",
             )
         ]
+
+    @classmethod
+    def on_hub(cls):
+        """The condition for jobs whose rows are, or may be, in the history of the repository."""
+        return models.Q(state__in=cls.PUBLISHED_STATES) | models.Q(may_be_on_hub=True)
 
     def __str__(self):
         return "export #%s" % self.pk

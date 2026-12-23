@@ -13,6 +13,8 @@ import time
 sys.path.insert(0, os.getcwd())
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "shoonya_backend.settings")
 
+from unittest import mock  # noqa: E402
+
 import django  # noqa: E402
 
 django.setup()
@@ -21,11 +23,15 @@ from django.utils import timezone  # noqa: E402
 from rest_framework.test import APIClient  # noqa: E402
 
 from dataset.models import DatasetInstance, DocumentRecord  # noqa: E402
-from hub import import_tasks  # noqa: E402
-from hub.models import HubImportJob  # noqa: E402
+from hub import export_bundle, import_tasks  # noqa: E402
+from hub.models import HubExportJob, HubImportJob  # noqa: E402
 from organizations.models import Organization  # noqa: E402
+from projects.models import Project  # noqa: E402
+from projects.tasks import create_parameters_for_task_creation  # noqa: E402
+from tasks.models import Annotation, Task  # noqa: E402
 from users.authentication import tokens_for  # noqa: E402
 from users.models import User  # noqa: E402
+from workspaces.models import Workspace  # noqa: E402
 
 EMAIL = "roundtrip@example.org"
 REPO = "fake/kokborok"
@@ -191,9 +197,65 @@ def cancel():
     print("ok: cancelled after 500 records")
 
 
+def build_export():
+    """A custom project over the records `hub_import` saved, three finished tasks, and its export built by
+    ``celery-hub``. Prints the id of the export."""
+    user = owner()
+    workspace = Workspace.objects.create(workspace_name="Round trip", organization=user.organization, created_by=user)
+    data = dataset("command")
+    data.users.add(user)
+    body = {
+        "title": "Round trip export", "description": "d", "organization_id": user.organization.pk,
+        "workspace_id": workspace.pk, "project_type": "CustomAnnotation", "project_mode": "Annotation",
+        "dataset_id": [data.pk], "required_annotators_per_task": 1, "label_config": "string", "sampling_mode": "f",
+        "sampling_parameters_json": {}, "variable_parameters": {}, "filter_string": "",
+        "annotation_schema": {
+            "format": 1, "title": "Keep or drop",
+            "fields": [{"name": "text", "title": "Document", "type": "long_text", "source": "text", "primary": True}],
+            "questions": [{"name": "decision", "title": "Keep?", "type": "single_choice",
+                           "options": [{"code": "keep", "label": "Keep"}, {"code": "drop", "label": "Drop"}]}],
+        },
+    }
+    # the platform's Celery worker is not part of this stack: make the tasks here, when the request is committed
+    with mock.patch(
+        "projects.views.create_parameters_for_task_creation.delay",
+        side_effect=lambda **arguments: create_parameters_for_task_creation.run(**arguments),
+    ):
+        made = post("/projects/", body)
+    project = Project.objects.get(pk=made.get("id") or made["project_id"])
+    for task in Task.objects.filter(project_id=project).order_by("pk")[:3]:
+        answer = Annotation.objects.create(
+            task=task, completed_by=user, annotation_type=1, annotation_status="labeled",
+            result=[{"from_name": "q_decision", "to_name": "f_text", "type": "choices",
+                     "value": {"choices": ["keep"]}}],
+        )
+        task.task_status, task.correct_annotation = "annotated", answer
+        task.save()
+    job_id = post("/hub/exports/", {
+        "project_id": project.pk, "repo_name": "round-trip",
+        "consent": {"confirmed": True, "statement_version": export_bundle.CONSENT_VERSION}, "options": {},
+    })["id"]
+    end = time.monotonic() + 90
+    while HubExportJob.objects.get(pk=job_id).state in ("queued", "building"):
+        assert time.monotonic() < end, "the export was not built"
+        time.sleep(0.3)
+    job = HubExportJob.objects.get(pk=job_id)
+    assert job.state == "built", job.error_message
+    print("%d %d" % (owner().pk, job.pk))
+
+
+def export_done():
+    job = HubExportJob.objects.select_related("target").get()
+    assert job.state == "pushed" and job.version == 1 and len(job.commit_sha) == 40, (job.state, job.error_message)
+    paths = sorted(entry["path"] for entry in job.pushed_files)
+    assert paths == ["README.md", "data/train-00000-of-00001.parquet", "export_manifest.json", "schema.json"], paths
+    assert job.target.repo_id == "test-space/round-trip" and not job.may_be_on_hub
+    print("ok: an export of 3 records pushed to a private repository")
+
+
 if __name__ == "__main__":
     {step.__name__: step for step in (
-        prepare_command, command_done, prepare_files, files_done, prepare_sample, sample_done, start_resume, finish_resume, cancel
+        prepare_command, command_done, prepare_files, files_done, prepare_sample, sample_done, start_resume, finish_resume, cancel, build_export, export_done
     )}[
         sys.argv[1]
     ]()

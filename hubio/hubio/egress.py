@@ -8,6 +8,9 @@ bytes. Redirects are checked hop by hop. It covers our own `HubHttp` and hugging
 The name is resolved here and again by the socket layer. A DNS answer that changes between the two cannot do harm
 without a certificate for the allowed name: TLS verification stays on.
 
+The one exception is the upload of a push (`uploads()`): while it is open, a `PUT` (never another method) may also
+go to the storage the Hub's large file protocol hands out on Amazon S3, without any credential header.
+
 Neither query strings (signed CDN addresses) nor header values (the token) are put into an exception of this module;
 `hubio.redact` removes them from log lines and from the errors of the Hub library (`hub_errors`).
 """
@@ -32,6 +35,14 @@ VIEWER = "https://datasets-server.huggingface.co"
 
 TOKEN_HOSTS = frozenset({"huggingface.co", "datasets-server.huggingface.co"})
 SUBDOMAINS = (".huggingface.co", ".hf.co")
+#: where the Hub tells an LFS client to PUT a file: the two of https://huggingface.co/.well-known/meta.json
+#: (lfsDomains) and the transfer-accelerated names of the US bucket. Exact names, no subdomains
+UPLOAD_HOSTS = frozenset({
+    "s3.us-east-1.amazonaws.com",
+    "s3.eu-west-3.amazonaws.com",
+    "hf-hub-lfs-us-east-1.s3-accelerate.amazonaws.com",
+    "hf-hub-lfs-us-east-1.s3.us-east-1.amazonaws.com",
+})
 CREDENTIAL_HEADERS = ("authorization", "cookie", "proxy-authorization")
 # printable ASCII, no space at either end; an HTTP library quotes a header it refuses in its error message
 CLEAN_HEADER = re.compile(rb"[!-~](?:[ -~]*[!-~])?")
@@ -46,6 +57,8 @@ TIMEOUT = httpx2.Timeout(60.0, connect=10.0)
 # from the first byte sent to the last byte read, redirects and retries of one call included: a body that trickles
 # never trips the read timeout
 REQUEST_DEADLINE_SECONDS = 600
+# one upload: a shard is at most 256 MB
+UPLOAD_DEADLINE_SECONDS = 30 * 60
 # for the calls of huggingface_hub; a HubHttp caller states its own cap
 LIBRARY_MAX_BYTES = 64 * 1024**2
 MAX_ERROR_LENGTH = 500
@@ -133,7 +146,27 @@ def is_public(address):
     return ip.is_global and not (ip.is_multicast or ip.is_reserved)
 
 
-def check_url(url, resolve=resolve_addresses):
+#: how many `uploads()` are open. Not a context variable: the library may upload from a thread of its own, and the
+#: worker runs one job at a time
+_uploading = 0
+
+
+@contextmanager
+def uploads():
+    """While this is open, files may be PUT to `UPLOAD_HOSTS`. Only the push of an export opens it."""
+    global _uploading
+    _uploading += 1
+    try:
+        yield
+    finally:
+        _uploading -= 1
+
+
+def _is_upload(url, method):
+    return bool(_uploading) and method == "PUT" and url.host in UPLOAD_HOSTS
+
+
+def check_url(url, resolve=resolve_addresses, method="GET"):
     """Raise unless `url` (an httpx2.URL) may be requested."""
     host = url.raw_host.decode("ascii", "replace")
     if url.scheme != "https":
@@ -142,7 +175,8 @@ def check_url(url, resolve=resolve_addresses):
         raise EgressRefused(f"refused: only port 443 is allowed (host {host!r})")
     if url.userinfo:
         raise EgressRefused(f"refused: a user name in the address (host {host!r})")
-    if not HOST_NAME.fullmatch(host) or not (host in TOKEN_HOSTS or host.endswith(SUBDOMAINS)):
+    allowed = host in TOKEN_HOSTS or host.endswith(SUBDOMAINS) or _is_upload(url, method)
+    if not HOST_NAME.fullmatch(host) or not allowed:
         raise EgressRefused(f"refused: host {host!r} is not allowed")
     try:
         addresses = resolve(host)
@@ -189,7 +223,7 @@ class GuardedTransport(httpx2.BaseTransport):
         self._clock = clock
 
     def handle_request(self, request):
-        check_url(request.url, self._resolve)
+        check_url(request.url, self._resolve, request.method)
         if request.url.host not in TOKEN_HOSTS:
             for header in CREDENTIAL_HEADERS:
                 request.headers.pop(header, None)
@@ -223,7 +257,8 @@ class GuardedTransport(httpx2.BaseTransport):
         """Fill in the timeouts a caller left out (huggingface_hub passes None) and keep them inside the deadline."""
         now = self._clock()
         # kept on the request: the redirect hops that a client builds from it share the one deadline
-        deadline = request.extensions.setdefault("hub_deadline", now + REQUEST_DEADLINE_SECONDS)
+        limit = UPLOAD_DEADLINE_SECONDS if _is_upload(request.url, request.method) else REQUEST_DEADLINE_SECONDS
+        deadline = request.extensions.setdefault("hub_deadline", now + limit)
         remaining = deadline - now
         if remaining <= 0:
             raise DeadlineExceeded("the request took too long")
