@@ -29,7 +29,6 @@ from .test_pipeline_evolution import (
     without,
 )
 from .test_pipeline_results import (
-    FORM,
     choices,
     item,
     span,
@@ -161,9 +160,7 @@ class DeprecatedChoiceTests(SimpleTestCase):
 
 class DeprecatedLabelTests(SimpleTestCase):
     def dhaka(self, *labels):
-        return span(
-            "marks", 14, 19, "Dhaka", *labels or ["place"], id="id_marks_dhaka"
-        )
+        return span("marks", 14, 19, "Dhaka", *labels or ["place"], id="id_marks_dhaka")
 
     def stored(self):
         return [choices("decision", "drop"), self.dhaka()]
@@ -270,9 +267,9 @@ class NothingIsLostTests(SimpleTestCase):
             for key in ("options", "labels"):
                 for option in question.get(key, []):
                     changes.append(
-                        lambda f, q, d, name=name, key=key, code=option["code"]: without(
-                            q[name], code, key=key
-                        )
+                        lambda f, q, d, name=name, key=key, code=option[
+                            "code"
+                        ]: without(q[name], code, key=key)
                     )
         met = 0
         for change in changes:
@@ -306,3 +303,41 @@ class StaleFormTests(SimpleTestCase):
             sorted(by_question(cleaned)),
             ["q_count", "q_decision", "q_note", "q_reasons"],
         )
+
+
+class LimitsTests(SimpleTestCase):
+    """What a row holds after a save can be checked and handed in again: the hidden answers do not count towards a
+    largest number the screen cannot see them in."""
+
+    def test_a_hidden_code_does_not_count_towards_max_selected(self):
+        schema = no_spam()
+        sent = [
+            choices("decision", "drop"),
+            choices("reasons", "adult", "other", "garbled"),
+        ]
+        stored = carry_over(schema, DROPPED, check_result(schema, sent, texts(), True))
+        self.assertEqual(len(by_question(stored)["q_reasons"][0]["choices"]), 4)
+        self.assertEqual(check_result(schema, stored, texts(), True), stored)
+        # the codes the screen shows still count
+        over = [choices("decision", "drop"), choices("reasons", "adult", "other")]
+        stricter = evolved(
+            lambda f, q, data: q["reasons"].update(min_selected=1, max_selected=1),
+            schema,
+        )
+        with self.assertRaises(ResultRefused) as caught:
+            check_result(stricter, over, texts(), True)
+        self.assertEqual(caught.exception.code, "too_many_choices")
+
+    def test_a_hidden_mark_does_not_count_towards_max_spans(self):
+        schema = no_place()
+        marks = [span("marks", 0, 5, "Karim", "person", id="a")] * 1 + [
+            span("marks", 6, 10, "went", "person", id="b"),
+            span("marks", 11, 13, "to", "person", id="c"),
+        ]
+        hidden = span("marks", 14, 19, "Dhaka", "place", id="d")
+        sent = [choices("decision", "drop"), choices("reasons", "spam", "adult")]
+        stored = carry_over(
+            schema, [hidden], check_result(schema, sent + marks, texts(), True)
+        )
+        self.assertEqual(len(by_question(stored)["q_marks"]), 4)
+        self.assertEqual(check_result(schema, stored, texts(), True), stored)

@@ -21,7 +21,7 @@ from django.test.utils import CaptureQueriesContext
 
 from organizations.models import Organization
 from projects import label_config_source, schema_usage
-from projects.annotation_schema.spec import canonical_dict, parse_schema
+from projects.annotation_schema.spec import parse_schema
 from projects.annotation_schema.task_data import task_data_for
 from projects.custom_export import iter_rows
 from projects.label_config_source import publish_schema_version
@@ -30,7 +30,6 @@ from shoonya_backend import throttling
 from tasks import result_checks
 from tasks.models import (
     ANNOTATOR_ANNOTATION,
-    REVIEWER_ANNOTATION,
     Annotation,
     Task,
 )
@@ -71,7 +70,7 @@ def bigger_form():
             "name": "mood",
             "title": "Mood",
             "type": "single_choice",
-            "options": codes("x", "y"),
+            "options": codes("x", "y", "z"),
         },
     ]
     return schema
@@ -240,7 +239,7 @@ class DiffRouteTests(EvolutionCase):
             self.assertEqual(change["reason"], "")
             self.assertTrue(change["warning"])
         self.assertEqual(data["usage"]["topics"], {"a": 1, "b": 2, "c": 1})
-        self.assertEqual(data["usage"]["mood"], {"x": 1, "y": 0})
+        self.assertEqual(data["usage"]["mood"], {"x": 1, "y": 0, "z": 0})
         self.assertEqual(data["usage"]["marks"], {"person": 1, "place": 0})
         self.assertEqual(data["usage"]["quality"], {str(n): 0 for n in range(1, 6)})
         self.assertNotIn("note", data["usage"])
@@ -253,7 +252,9 @@ class DiffRouteTests(EvolutionCase):
         before = self.state(), list(ProjectSchemaVersion.objects.values())
         with CaptureQueriesContext(connection) as queries:
             self.assertEqual(self.diff(shrink).status_code, 200)
-        self.assertEqual((self.state(), list(ProjectSchemaVersion.objects.values())), before)
+        self.assertEqual(
+            (self.state(), list(ProjectSchemaVersion.objects.values())), before
+        )
         self.assertFalse(
             [q for q in queries if q["sql"].startswith(("UPDATE", "INSERT", "DELETE"))]
         )
@@ -292,7 +293,9 @@ class DiffRouteTests(EvolutionCase):
             self.create(self.manager, self.body(schema=bigger_form(), title="other"))
         )
         task = Task.objects.filter(project_id=other).first()
-        Annotation.objects.create(task=task, result=ANSWERS, completed_by=self.annotator)
+        Annotation.objects.create(
+            task=task, result=ANSWERS, completed_by=self.annotator
+        )
         data = self.diff(shrink).json()
         self.assertIs(data["has_annotations"], False)
         self.assertEqual(data["answers"]["note"], 0)
@@ -376,9 +379,7 @@ class DiffRouteTests(EvolutionCase):
         )
 
         def change(data):
-            by_name(data)["mood"]["options"] = codes(
-                *("z%d" % n for n in range(50))
-            )
+            by_name(data)["mood"]["options"] = codes(*("z%d" % n for n in range(50)))
 
         data = self.draft(change)
         parse_schema(data)  # the draft itself is fine
@@ -485,9 +486,7 @@ class PublishAfterAnnotationsTests(EvolutionCase):
             lambda s: 'FROM "projects_project"' in s and "FOR NO KEY UPDATE" in s
         )
         tasks = position(lambda s: 'FROM "tasks_task"' in s and "FOR UPDATE" in s)
-        marks = position(
-            lambda s: '"tasks_annotation"."result"' in s and "@>" in s
-        )
+        marks = position(lambda s: '"tasks_annotation"."result"' in s and "@>" in s)
         self.assertLess(project, tasks)
         self.assertLess(tasks, marks)
 
@@ -582,6 +581,8 @@ class ReviewerSaveTests(EvolutionCase):
     def test_the_first_save_takes_them_from_the_annotation(self):
         for status in (None, "draft", "accepted"):
             with self.subTest(status=status):
+                # reviews first: they protect the annotation they are of
+                Annotation.objects.filter(parent_annotation__isnull=False).delete()
                 Annotation.objects.all().delete()
                 row = self.review_row()
                 Annotation.objects.filter(pk=row.parent_annotation_id).update(
@@ -642,6 +643,18 @@ class ReviewerSaveTests(EvolutionCase):
                 self.assertEqual(values(self.stored(parent))["note"], [NOTE["value"]])
                 # the reviewer had taken it out while it was asked: it does not come back
                 self.assertNotIn("note", values(self.stored(row)))
+
+    def test_a_row_with_hidden_answers_only_keeps_its_own_and_gets_the_others(self):
+        # the screen is given nothing for this row and loads the annotator's answers instead
+        mine = item("note", "textarea", {"text": ["the reviewer's remark"]})
+        row = self.review_row(result=[mine])
+        Annotation.objects.filter(pk=row.parent_annotation_id).update(result=ANSWERS)
+        self.evolve(shrink)
+        self.assert_saved(self.patch(row, SHOWN, "accepted"))
+        found = values(self.stored(row))
+        self.assertEqual(found["note"], [mine["value"]])
+        self.assertEqual(found["mood"], [{"choices": ["x"]}])
+        self.assertEqual(found["topics"], [{"choices": ["a", "b"]}])
 
     def test_after_a_revision_the_screen_shows_the_annotation_again(self):
         row = self.review_row(result=SHOWN[:1])
