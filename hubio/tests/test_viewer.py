@@ -41,7 +41,7 @@ class Hub:
 
     def __init__(self, **answers):
         # a dataset the viewer cannot show has its files listed (card P4-4a): none here
-        self.answers = {"tree": httpx2.Response(200, content=b"[]"), **answers}
+        self.answers = {"tree": httpx2.Response(200, content=b"[]"), "is-valid": is_valid(True), **answers}
         self.fake = FakeHub(self._route)
         self.slept = []
 
@@ -130,12 +130,41 @@ def splits(*pairs):
     )
 
 
+def is_valid(works):
+    return answer({"preview": works, "viewer": works, "search": works, "filter": works, "statistics": works})
+
+
 def size(*rows):
     listed = [{"dataset": REPO, "config": c, "split": s, "num_rows": n} for c, s, n in rows]
     return answer({"size": {"splits": listed}, "partial": False})
 
 
 # ---- inspect ----
+
+
+@pytest.mark.parametrize("preview", [False, True])
+def test_a_viewer_that_lists_splits_but_cannot_read_rows_has_the_files_listed(run, preview):
+    # seen with real datasets (card P7-3, pull request 59): /splits names a split, /rows cannot read one (with
+    # `preview` true it answers 501, only /first-rows works), and the raw files were refused because the check said
+    # the viewer has the dataset
+    tree = [{"type": "file", "path": "data.csv", "size": 10}]
+    hub = Hub(
+        info=info(),
+        splits=splits(("default", "train")),
+        size=size(),
+        tree=httpx2.Response(200, content=json.dumps(tree).encode()),
+        **{"is-valid": answer({"preview": preview, "viewer": False})}
+    )
+    _, (inspect,) = run("hubio.inspect", inspect_spec(), hub)
+    assert (inspect["viewer"], inspect["splits"]) == (False, [])
+    assert inspect["files"] == [{"path": "data.csv", "size": 10}]
+
+
+def test_a_viewer_that_reads_rows_but_has_no_preview_keeps_its_splits(run):
+    body = {"preview": False, "viewer": True}
+    hub = Hub(info=info(), splits=splits(("d", "train")), size=size(("d", "train", 1)), **{"is-valid": answer(body)})
+    _, (inspect,) = run("hubio.inspect", inspect_spec(), hub)
+    assert inspect["viewer"] is True
 
 
 def test_inspect_fineweb2(run):
@@ -156,6 +185,7 @@ def test_inspect_fineweb2(run):
         ("huggingface.co", "/api/datasets/HuggingFaceFW/fineweb-2"),
         ("datasets-server.huggingface.co", "/splits"),
         ("datasets-server.huggingface.co", "/size"),
+        ("datasets-server.huggingface.co", "/is-valid"),
     ]
     assert hub.fake.requests[0].url.params.get_list("expand") == ["sha", "private", "gated", "cardData"]
     assert hub.fake.requests[1].url.params["dataset"] == REPO

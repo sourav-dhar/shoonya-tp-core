@@ -149,8 +149,9 @@ def _splits(http, repo_id, sha, closed, main):
     """The configs and splits the viewer can read at commit `sha`, with their row counts; none if it cannot.
 
     "Cannot" is stored with the job, so it is only reported when it will stay so: the viewer has nothing for this
-    dataset, refuses a `closed` one (gated or private) or was asked about a revision that is not
-    `main`. A viewer that is behind `main`, or refuses an open dataset, fails the job: it can be tried again.
+    dataset, says it cannot read its rows (`/is-valid`), refuses a `closed` one (gated or private) or was asked about
+    a revision that is not `main`. A viewer that is behind `main`, or refuses an open dataset, fails the job: it can
+    be tried again.
     """
 
     def read(endpoint):
@@ -172,6 +173,11 @@ def _splits(http, repo_id, sha, closed, main):
     if not names:
         return []
     size = read("size")
+    # /splits also names the splits of datasets of which /rows cannot read a row: `viewer` false, whatever `preview`
+    # (that of /first-rows) says. Their files are the only way in, and they are listed only when there are no splits
+    works = read("is-valid")
+    if works is not None and works.get("viewer") is False:
+        return []
     counts, estimates, partial = ({}, {}, False) if size is None else _sizes(size)
     splits = []
     for pair in names:

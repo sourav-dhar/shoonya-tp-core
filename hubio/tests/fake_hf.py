@@ -77,6 +77,9 @@ class FakeHf:
         if path == "/splits":
             listed = [{"dataset": REPO, "config": CONFIG, "split": SPLIT}]
             return answer({"splits": listed, "pending": [], "failed": []}, revision=self.sha)
+        if path == "/is-valid":
+            body = {"preview": True, "viewer": True, "search": True, "filter": True, "statistics": True}
+            return answer(body, revision=self.sha)
         if path == "/size":
             entry = {"dataset": REPO, "config": CONFIG, "split": SPLIT, "num_rows": self.num_rows}
             entry["estimated_num_rows"] = self.estimated
