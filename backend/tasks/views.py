@@ -31,6 +31,7 @@ from django.core.paginator import Paginator
 from drf_yasg.utils import swagger_auto_schema
 from shoonya_backend.pagination import CustomPagination, clamp_page, clamp_records
 from projects.decorators import is_org_owner
+from projects.annotation_schema.suggestions import suggestions_for_screen
 from projects.label_config_source import (
     answers_write_lock,
     is_custom_project_type,
@@ -73,6 +74,7 @@ from notifications.utils import get_userids_from_project_id
 
 from users.models import User
 from projects.models import Project, REVIEW_STAGE, ANNOTATION_STAGE, SUPERCHECK_STAGE
+from projects.models import ProjectSchemaVersion
 from users.utils import generate_random_string
 from utils.convert_result_to_chitralekha_format import (
     convert_result_to_chitralekha_format,
@@ -291,6 +293,31 @@ class TaskViewSet(ScopedViewSetMixin, viewsets.ModelViewSet, mixins.ListModelMix
         predictions = Prediction.objects.filter(task=task)
         serializer = PredictionSerializer(predictions, many=True)
         return Response(serializer.data)
+
+    @action(detail=True, methods=["get"], url_path="suggestions")
+    def suggestions(self, request, pk):
+        """The suggested answers of a task of a project with custom questions (card P8-1), to be shown beside the
+        form and never filled in (owner decision N3): ``{"schema_version", "suggestions": {question: {"value",
+        "labels", "score", "field", "column"}}, "ignored"}``. Read from the task's data; nothing is stored.
+        """
+        task = self.get_object()  # scoped: 404 outside the caller's projects
+        project = task.project_id
+        version = None
+        if is_custom_project_type(project.project_type):
+            version = ProjectSchemaVersion.latest_for(project)
+        if version is None:
+            return Response(
+                {"message": "This project has no custom questions."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        found, ignored = suggestions_for_screen(version.parsed(), task.data)
+        return Response(
+            {
+                "schema_version": version.version,
+                "suggestions": found,
+                "ignored": ignored,
+            }
+        )
 
     def list(self, request, *args, **kwargs):
         user_id = request.user.id
