@@ -263,6 +263,12 @@ class ContentTests(StatsCase):
             self.answer(task, answers(), seconds=seconds)
         self.assertEqual(self.read()["median_seconds_per_task"], 8)
 
+    def test_an_absurd_time_is_left_out(self):
+        # two of these have an infinite median, which cannot be written as JSON
+        for task, seconds in zip(self.tasks, (1.7e308, 1.7e308, 8)):
+            self.answer(task, answers(), seconds=seconds)
+        self.assertEqual(self.read()["median_seconds_per_task"], 8)
+
     def test_agreement_from_thirty_tasks(self):
         self.more_tasks(27)
         for number, task in enumerate(self.tasks):
@@ -318,6 +324,37 @@ class PrefillTests(StatsCase):
             corrected["review"], {"compared": 1, "changed": 1, "rate": 1.0}
         )
         self.assertEqual(corrected["answers"], 1)
+
+    def test_retiring_the_box_keeps_what_was_left_unchanged(self):
+        before = timezone.now() - timedelta(days=1)
+        base = [
+            item("is_claimed", "choices", {"choices": ["yes"]}, "dialect_text"),
+            item("script", "choices", {"choices": ["romanised"]}, "dialect_text"),
+        ]
+        tasks = self.more_tasks(30, {"f_dialect_text": "old words"})
+        for task in tasks:
+            for user in (self.annotator, self.reviewer):
+                self.answer(task, base, user, annotated_at=before)
+
+        schema = presets.preset_json(self.preset)
+        schema["questions"] = [
+            q for q in schema["questions"] if q["name"] != "corrected"
+        ]
+        response = self.publish(self.owner, self.project, schema)
+        self.assertEqual(response.status_code, 201, response.content)
+        # handed in after it was retired: it was not asked
+        later = self.more_tasks(1, {"f_dialect_text": "old words"})[0]
+        self.answer(later, base, annotated_at=timezone.now())
+
+        corrected = self.question(self.read(), "corrected")
+        self.assertIs(corrected["retired"], True)
+        self.assertEqual(
+            (corrected["answers"], corrected["tasks_with_two_or_more"]), (60, 30)
+        )
+        self.assertEqual(
+            corrected["agreement"]["mean_edit_distance"],
+            {"value": 0.0, "reason": None},
+        )
 
 
 class LiveFormTests(StatsCase):
@@ -396,6 +433,78 @@ class LiveFormTests(StatsCase):
         self.assertEqual(topics["answers"], 1)
         self.assertEqual(topics["review"], {"compared": 1, "changed": 1, "rate": 1.0})
 
+    TOPICS = {
+        "name": "topics",
+        "title": "Topics",
+        "type": "multi_choice",
+        "options": [{"code": "news", "label": "News"}],
+    }
+
+    def test_retiring_a_question_keeps_that_nothing_was_selected(self):
+        # before the first annotation, so it is part of the form every answer was given on
+        self.publish_change(lambda schema: schema["questions"].append(self.TOPICS))
+        before = timezone.now()
+        for user in (self.annotator, self.reviewer):
+            self.answer(self.tasks[0], answers(), user, annotated_at=before)
+
+        schema = presets.preset_json(self.preset)  # without topics
+        response = self.publish(self.owner, self.project, schema, expected=2)
+        self.assertEqual(response.status_code, 201, response.content)
+        self.answer(self.tasks[1], answers(), annotated_at=timezone.now())
+
+        topics = self.question(self.read(), "topics")
+        self.assertIs(topics["retired"], True)
+        self.assertEqual((topics["answers"], topics["tasks_with_two_or_more"]), (2, 1))
+
+    def test_a_question_taken_out_and_put_back_before_any_answer_was_added_then(self):
+        def without_quality(schema):
+            del schema["questions"][2]
+
+        self.publish_change(without_quality)  # nothing is annotated: really removed
+        parent = self.answer(
+            self.tasks[0], answers(quality=None), annotated_at=timezone.now()
+        )
+        response = self.publish(
+            self.owner, self.project, presets.preset_json(self.preset), expected=2
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        self.review(parent, answers(quality="4"))
+        quality = self.question(self.read(), "quality")
+        self.assertEqual(quality["review"], {"compared": 0, "changed": 0, "rate": None})
+
+    def test_agreement_on_an_option_covers_only_those_who_could_choose_it(self):
+        def both(first_code):
+            made = self.more_tasks(30)
+            for number, task in enumerate(made):
+                second = first_code if number % 2 else "other"
+                for user, code in (
+                    (self.annotator, first_code),
+                    (self.reviewer, second),
+                ):
+                    self.answer(
+                        task,
+                        answers("drop", "3", [code]),
+                        user,
+                        annotated_at=timezone.now(),
+                    )
+
+        both("adult")
+
+        def change(schema):
+            options = schema["questions"][1]["options"]
+            schema["questions"][1]["options"] = [
+                o for o in options if o["code"] != "adult"
+            ] + [{"code": "duplicate", "label": "Duplicate"}]
+
+        self.publish_change(change)
+        both("duplicate")
+        by_option = self.question(self.read(), "drop_reasons")["agreement"][
+            "alpha_by_option"
+        ]
+        # 15 pairs both chose it and 15 where one did; the other half of the project adds nothing
+        for code in ("adult", "duplicate"):
+            self.assertAlmostEqual(by_option[code]["value"], 1 - 59 / 45, msg=code)
+
 
 class BoundTests(StatsCase):
     def fill(self, count):
@@ -434,6 +543,20 @@ class BoundTests(StatsCase):
             data = self.read()
         self.assertIs(data["complete"], False)
         self.assertEqual((data["tasks"], data["annotations"]), (2, 4))
+
+    def test_agreement_that_takes_too_long_is_left_out_and_it_says_so(self):
+        self.fill(30)
+        with mock.patch.object(schema_stats, "COMPARE_SECONDS", -1):
+            data = self.read()
+        self.assertIs(data["complete"], False)
+        self.assertEqual(data["tasks"], 30)
+        self.assertEqual(self.counts(data, "decision")["keep"], 60)
+        decision = self.question(data, "decision")
+        self.assertEqual(
+            decision["agreement"]["alpha"],
+            {"value": None, "reason": "too much to compute in time"},
+        )
+        self.assertIs(self.fresh()["complete"], True)
 
     def test_the_text_and_time_limits(self):
         self.fill(5)
