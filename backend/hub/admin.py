@@ -36,6 +36,21 @@ class ContributionExclusionAdmin(admin.ModelAdmin):
     raw_id_fields = ("organization", "user")
     exclude = ("created_by",)
 
+    # a staff member who is not a superuser sees and adds for their own organisation only
+
+    def get_queryset(self, request):
+        found = super().get_queryset(request)
+        if request.user.is_superuser:
+            return found
+        return found.filter(organization_id=request.user.organization_id)
+
+    def formfield_for_foreignkey(self, db_field, request, **kwargs):
+        if not request.user.is_superuser:
+            related = db_field.related_model.objects
+            own = "pk" if db_field.name == "organization" else "organization_id"
+            kwargs["queryset"] = related.filter(**{own: request.user.organization_id})
+        return super().formfield_for_foreignkey(db_field, request, **kwargs)
+
     def save_model(self, request, obj, form, change):
         if not change:
             obj.created_by = request.user

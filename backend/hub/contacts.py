@@ -6,7 +6,8 @@ characters dropped), and the replacement is made in the text as it is, so nothin
 
 Found:
 
-* e-mail addresses, also with Bengali letters, and written as ``name [at] site [dot] com``, ``name(at)site.com``,
+* e-mail addresses (also with Bengali or Devanagari letters, or a quoted name), UPI payment ids, and addresses
+  written as ``name [at] site [dot] com``, ``name(at)site.com``,
   ``name @ site . com``, ``name%40site.com``, or ``name at gmail dot com`` (without brackets only for the large mail
   providers);
 * Indian mobile numbers and landlines with their area code, Bangladeshi numbers, and numbers of other countries
@@ -37,35 +38,47 @@ CANNOT_CATCH = (
     "anything inside a linked image, file or web page",
     "a contact split across two fields or two lines",
     "phone numbers written in unusual groups, such as 98 765 43210",
+    "payment ids whose handle is not one of the common ones",
+    "addresses in a script other than Latin, Bengali and Devanagari",
+    "encoded forms other than %40, %20, %2B and &#64;",
+    "numbers with words or unexpected characters between the digits, or with a comma and a space",
 )
 
-#: characters that do not show, and the marks that make a digit an emoji "key"
-_INVISIBLE = frozenset(
-    "\u00ad\u034f\u200b\u200c\u200d\u200e\u200f\u20e3\ufe0e\ufe0f\ufeff"
-    "\u2060\u2061\u2062\u2063\u2064"
-    "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
-)
+#: characters that show nothing and are not "format" characters, and the mark that makes a digit an emoji "key"
+_INVISIBLE = frozenset("\u034f\u115f\u1160\u180e\u20e3\u2800\u3164\uffa0")
 _DASHES = frozenset("\u2010\u2011\u2012\u2013\u2014\u2212")
 
 # ---- e-mail ----
 
 _BENGALI = "\u0980-\u09ff"
+# without the danda (U+0964, U+0965), which ends Bengali and Hindi sentences
+_DEVANAGARI = "\u0900-\u0963\u0966-\u097f"
+_INDIC = _BENGALI + _DEVANAGARI
 # one class for both scripts: a name written half in each is taken whole
-_LOCAL = r"[A-Za-z0-9._%+'\-\u00c0-\u024f" + _BENGALI + r"]{1,64}"
-_LABEL = r"(?:[A-Za-z0-9\-\u00c0-\u024f]{1,63}|[" + _BENGALI + r"0-9\-]{1,63})"
-_TLD = r"(?:xn--[A-Za-z0-9\-]{2,59}|[A-Za-z]{2,24}|[" + _BENGALI + r"]{2,24})"
+_LOCAL = r"[A-Za-z0-9._%+'\-\u00c0-\u024f" + _INDIC + r"]{1,64}"
+_LABEL = r"(?:[A-Za-z0-9\-\u00c0-\u024f]{1,63}|[" + _INDIC + r"0-9\-]{1,63})"
+_TLD = r"(?:xn--[A-Za-z0-9\-]{2,59}|[A-Za-z]{2,24}|[" + _INDIC + r"]{2,24})"
 #: a top level domain that is accepted also where the address is written loosely (with spaces or words)
 _KNOWN_TLD = (
     r"(?:com|in|org|net|bd|co|edu|gov|info|io|me|ai|biz|xyz|uk|us"
-    "|\u09ac\u09be\u0982\u09b2\u09be|\u09ad\u09be\u09b0\u09a4)(?![A-Za-z0-9])"
+    "|\u09ac\u09be\u0982\u09b2\u09be|\u09ad\u09be\u09b0\u09a4|\u092d\u093e\u0930\u0924)(?![A-Za-z0-9])"
 )
 _PROVIDERS = r"(?:gmail|yahoo|ymail|hotmail|outlook|live|rediffmail|icloud|proton|protonmail|aol)"
+#: the common handles of UPI payment ids (name@okaxis), which hold a name or a phone number
+_UPI = (
+    r"(?:ok(?:axis|hdfcbank|icici|sbi)|ybl|ibl|axl|paytm|pt(?:yes|axis|hdfc|sbi)|upi|apl|yapl|rapl"
+    r"|wa(?:axis|hdfcbank|icici|sbi)|axisbank|icici|sbi|hdfcbank|kotak|indus|pnb|cnrb|boi|barodampay|aubank"
+    r"|freecharge|airtel|jio|fbl|idfcbank|idbi|federal|rbl|yesbank|unionbank)"
+)
 # "at" and "dot" as words, in English and as Bengali writes them
 _AT_THE_RATE = r"at\s{1,3}the\s{1,3}rate(?:\s{1,3}of)?"
 _AT_WORD = "(?:" + _AT_THE_RATE + "|at|\u0985\u09cd\u09af\u09be\u099f|\u098f\u099f)"
 _DOT_WORD = "(?:dot|\u09a1\u099f)"
-_AT_BRACKETED = r"\s?[\[\(\{<]\s?(?:" + _AT_WORD + r"|@)\s?[\]\)\}>]\s?"
-_DOT_BRACKETED = r"\s?[\[\(\{<]\s?(?:" + _DOT_WORD + r"|\.)\s?[\]\)\}>]\s?"
+# in brackets or in quotes
+_OPEN = r"\s?[\[\(\{<\"']\s?"
+_CLOSE = r"\s?[\]\)\}>\"']\s?"
+_AT_BRACKETED = _OPEN + r"(?:" + _AT_WORD + r"|@)" + _CLOSE
+_DOT_BRACKETED = _OPEN + r"(?:" + _DOT_WORD + r"|\.)" + _CLOSE
 # a full stop with a space on one side only ends a sentence: "@ Taj. In the morning"
 _DOT_LOOSE = r"(?:" + _DOT_BRACKETED + r"|\s{1,3}" + _DOT_WORD + r"\s{1,3}|\.|\s{1,2}\.\s{1,2})"
 
@@ -74,6 +87,10 @@ _EMAILS = tuple(
     for pattern in (
         # as addresses are written
         _LOCAL + r"(?:@|%40|&#64;)(?:" + _LABEL + r"\.){1,8}" + _TLD,
+        r"\"[^\"\n@]{1,64}\"@(?:" + _LABEL + r"\.){1,8}" + _TLD,
+        _LOCAL + r"@" + _UPI + r"(?![A-Za-z0-9\-])",
+        # underscores for the spaces
+        _LOCAL + r"_" + _AT_WORD + r"_" + _PROVIDERS + r"(?:(?:_" + _DOT_WORD + r"_|\.)" + _KNOWN_TLD + r"){1,3}",
         # with spaces around the at sign or the dots: only before a known ending
         _LOCAL + r"\s{0,3}@\s{1,3}(?:" + _LABEL + _DOT_LOOSE + r"){1,4}" + _KNOWN_TLD,
         _LOCAL + r"\s{1,3}@(?:" + _LABEL + r"\.){1,4}" + _KNOWN_TLD + r"(?<!\.me)",
@@ -97,7 +114,8 @@ _EMAIL_HINT = re.compile("@|%40|&#64;|" + _AT_WORD, re.IGNORECASE)
 
 _DIGITS = re.compile("[0-9]+")
 #: what may stand between the groups of digits of one number
-_SEPARATOR = re.compile(r"[ \t\u00a0.\-()_*/\u00b7\u2022]{1,5}")
+# a comma only alone: "70000, 80000" is a list
+_SEPARATOR = re.compile(r"[ \t\u00a0.\-()_*/~\u00b7\u2022]{1,5}|,")
 _LONGEST = 17  # digits: "00" and the fifteen of E.164
 #: dates and decimal fractions below one: not searched, so that neighbouring ones do not add up to a number
 _NOT_PHONES = re.compile(
@@ -173,7 +191,7 @@ def _prefix(folded, start):
     at = start
     if at and folded[at - 1] == "(":
         at -= 1
-    before = folded[max(at - 2, 0) : at].rstrip(" ")
+    before = folded[max(at - 3, 0) : at].rstrip(" ")
     plus = before.endswith("+")
     if plus:
         sign = folded.rindex("+", 0, at)
@@ -189,6 +207,8 @@ def _prefix(folded, start):
 def _phones(folded):
     """``(start, end)`` of every number. They may overlap: the caller joins them, so that a number which follows
     another is never left half."""
+    # a space and a plus as a web address writes them, at the same length
+    folded = folded.replace("%20", "   ").replace("%2B", "+  ").replace("%2b", "+  ")
     folded = _NOT_PHONES.sub(lambda m: "x" * len(m.group()), folded)
     for chain in _chains(folded):
         covered = -1  # the last group of a number found
@@ -223,7 +243,13 @@ def _fold(text):
         return text, range(len(text))
     folded, origin = [], []
     for index, char in enumerate(text):
-        if char in _INVISIBLE:
+        if char > "\x7f" and (
+            char in _INVISIBLE
+            # format characters (zero width, soft hyphen, direction marks, tags) and variation selectors
+            or unicodedata.category(char) == "Cf"
+            or "\ufe00" <= char <= "\ufe0f"
+            or "\U000e0100" <= char <= "\U000e01ef"
+        ):
             continue
         for piece in unicodedata.normalize("NFKC", char) if char > "\x7f" else char:
             if piece > "\x7f":

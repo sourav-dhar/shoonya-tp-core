@@ -11,11 +11,11 @@ D3 and D5).
          "source": {"kind", "repo_id"?, "revision"?, "config"?, "split"?, "row_index"?, "license"},
          "annotated_by"?, "reviewed_by"?, "super_checked_by"?}
 
-    ``record_id`` is the source's own id for a row imported from Hugging Face, else ``r_<32 hex digits>`` (an HMAC of
-    the internal id). ``answers`` are as ``normalise.normalise_result`` gives them; span offsets are code points of
-    ``shown_fields[target]`` when the row has it, else of ``fields[target]``. ``license`` is that of the source, or
-    null when none is known. The last three keys exist only with ``annotator_codes=True``: ``annotator_01``, ... drawn
-    anew for every export, or null.
+    ``record_id`` is the source's own id for a row imported from Hugging Face, when the row already shows that id in
+    one of its fields, else ``r_<32 hex digits>`` (an HMAC of the internal id). ``answers`` are as
+    ``normalise.normalise_result`` gives them; span offsets are code points of ``shown_fields[target]`` when the row
+    has it, else of ``fields[target]``. ``license`` is that of the source, or null when none is known. The last three
+    keys exist only with ``annotator_codes=True``: ``annotator_01``, ... drawn anew for every export, or null.
 
 ``schema.json``
     The publishable part of the form. A follow-up question asked only after an answer that is not published is
@@ -24,11 +24,16 @@ D3 and D5).
 ``export_manifest.json``
     Counts, the sha256 and size of the two other files, sources and licences, what was left out, what contact removal
     did and cannot do, the owner's confirmation of consent and the names to credit. Written last: a folder without it
-    is not an export.
+    is not an export. How many people said no is only in the returned report.
 
-What is never in these files: a name (but the credits the owner gives), an e-mail address of a person of the
-platform, an internal id of a user, task or project; questions that are not publishable; columns the form does not
-show; withdrawn records; anything of a task that a person on the exclusion list worked on.
+What this module keeps out: it adds no name (but the credits the owner gives) and no e-mail address or internal id of
+a user, task or project; it leaves out questions that are not publishable, columns the form does not show, withdrawn
+records, records of private or gated sources (or of a source that cannot be shown to be public), and anything of a
+task that a person on the exclusion list worked on.
+
+What it cannot keep out: the record's texts, the written answers and the owner's words in the form go out as they are
+written, apart from the e-mail addresses and phone numbers that ``contacts`` finds. A name, an address or a handle in
+them stays. Read the rows, and ``report["form_text"]``, before publishing.
 
 ``private_copy``, a text file the caller opens **outside** ``folder``, gets one JSON line per exported row saying who
 wrote what, with names and unchanged answers. It is for the organisation's owner and never goes to the Hub. When
@@ -48,6 +53,7 @@ import unicodedata
 
 from django.utils import timezone
 
+from dataset.models import DocumentRecord
 from projects import custom_export
 from projects.annotation_schema.normalise import normalise_result
 from projects.annotation_schema.results import text_as_shown
@@ -65,7 +71,7 @@ from tasks.models import (
 from users.models import User
 
 from . import contacts
-from .models import ContributionExclusion
+from .models import ContributionExclusion, HubImportJob
 
 ROWS_FILE = "rows.jsonl"
 SCHEMA_FILE = "schema.json"
@@ -76,7 +82,7 @@ CONSENT_STATEMENT = (
     "The people whose answers are in this export agreed to it, and everyone who said no is on the exclusion list."
 )
 
-_SOURCE_KEYS = ("kind", "repo_id", "revision", "config", "split", "row_index", "license")
+_SOURCE_KEYS = ("kind", "repo_id", "revision", "config", "split", "file", "row_index", "license")
 _SOURCE_OF_A_ROW = ("repo_id", "revision", "config", "split", "license")
 _PEOPLE = ("annotated_by", "reviewed_by", "super_checked_by")
 _ROLES = {
@@ -104,6 +110,7 @@ def build(
     leave_out_fields=(),
     credit_names=(),
     id_secret=None,
+    leave_out_guidance=False,
 ):
     """Write the bundle of ``project`` into ``folder`` and return a report.
 
@@ -111,6 +118,8 @@ def build(
     that quote them, and every other field that reads the same column.
     ``credit_names``: the names of people who agreed to be credited, as they want them written.
     ``id_secret`` (bytes): the same secret gives the same ``record_id`` again; drawn anew when left out.
+    ``leave_out_guidance``: the form's instructions, descriptions and placeholders do not go out.
+    The report's ``form_text`` lists every word of the owner's form that does, as published.
     """
     version = _checked_project(project, requested_by)
     if consent_confirmed is not True:
@@ -139,8 +148,9 @@ def build(
             if not run.count:
                 raise ExportRefused(_nothing(run))
             with out.create(SCHEMA_FILE, written) as schema_file:
-                schema_file.write(_pretty(_public_form(version, fields, questions, run.clean)))
-            warnings = _warnings(run, credits, follow_ups)
+                form = _public_form(version, fields, questions, run.clean, leave_out_guidance)
+                schema_file.write(_pretty(form))
+            warnings = _warnings(run, credits, follow_ups, annotator_codes)
             with out.create(MANIFEST_FILE, written) as manifest_file:
                 manifest_file.write(
                     _pretty(
@@ -149,6 +159,7 @@ def build(
                             {ROWS_FILE: rows_file, SCHEMA_FILE: schema_file},
                             credits,
                             annotator_codes,
+                            leave_out_guidance,
                         )
                     )
                 )
@@ -162,6 +173,7 @@ def build(
         "marks_dropped": run.marks_dropped,
         "corrections_dropped": run.corrections_dropped,
         "warnings": warnings,
+        "form_text": _form_text(form),
     }
 
 
@@ -214,9 +226,12 @@ def _published(schema, leave_out_fields):
 
 
 def _name_words(name):
-    """The words of a name, however it was typed: composed or not, with joiners or without, in any order."""
+    """The words of a name, however it was typed: composed or not, with joiners or without, with any punctuation,
+    in any order."""
     text = unicodedata.normalize("NFC", name)
-    text = "".join(c for c in text if unicodedata.category(c) != "Cf")
+    text = "".join(
+        " " if unicodedata.category(c)[0] in "PS" else c for c in text if unicodedata.category(c) != "Cf"
+    )
     return frozenset(text.casefold().split())
 
 
@@ -227,9 +242,12 @@ def _credits(names, excluded):
     # a full name anywhere in a credit; a first name or username only when it is the whole credit
     full_names, short_names = [], set()
     for user in User.objects.filter(pk__in=excluded):
-        full_names.append(_name_words("%s %s" % (user.first_name, user.last_name)))
+        full = _name_words("%s %s" % (user.first_name, user.last_name))
+        if len(full) > 1:
+            full_names.append(full)
+        else:
+            short_names.add(full)
         short_names.update(_name_words(n) for n in (user.first_name, user.username))
-    full_names = [words for words in full_names if len(words) > 1]
     short_names.discard(frozenset())
     kept = set()
     for name in names:
@@ -240,7 +258,10 @@ def _credits(names, excluded):
             raise ExportRefused("A credit must be a name, not an e-mail address or a phone number.")
         words = _name_words(name)
         if words in short_names or any(full <= words for full in full_names):
-            raise ExportRefused("A name to credit belongs to a person on the exclusion list.")
+            raise ExportRefused(
+                "A name to credit belongs to a person on the exclusion list. If an earlier published version "
+                "credits them, a new one without the name shows that they said no: look at it first."
+            )
         kept.add(name)
     return sorted(kept, key=lambda n: (n.casefold(), n))
 
@@ -319,6 +340,9 @@ class _Run:
         self.report = {}
         self.count = 0
         self.excluded_tasks = 0
+        self.restricted_rows = 0
+        #: (job, repository) to whether its rows may not be published
+        self.sources_checked = {}
         self.marks_dropped = 0
         self.corrections_dropped = 0
         self.contacts = {contacts.EMAIL: 0, contacts.PHONE: 0}
@@ -333,6 +357,7 @@ class _Run:
             "withdrawn": self.report.get("withdrawn", 0),
             "without_record": self.report.get("without_record", 0),
             "excluded": self.excluded_tasks,
+            "restricted_source": self.restricted_rows,
         }
 
     # ---- reading ----
@@ -340,6 +365,7 @@ class _Run:
     def _finished(self):
         """``(row, task, annotations)`` of every finished task that may go out. The counts start again."""
         self.excluded_tasks = 0
+        self.restricted_rows = 0
         rows = custom_export.iter_rows(
             self.project, internal=True, report=self.report, version=self.version
         )
@@ -367,6 +393,11 @@ class _Run:
                 "id", "data", "correct_annotation_id"
             )
         }
+        origins = dict(
+            DocumentRecord.objects.filter(pk__in=[row["record_id"] for row in batch]).values_list(
+                "pk", "source_json"
+            )
+        )
         for row in batch:
             annotations = by_task.get(row["task_id"], [])
             worked = {a["completed_by_id"] for a in annotations}
@@ -374,7 +405,36 @@ class _Run:
             if worked & self.excluded:
                 self.excluded_tasks += 1
                 continue
+            if self._restricted(origins.get(row["record_id"])):
+                self.restricted_rows += 1
+                continue
             yield row, tasks[row["task_id"]], annotations
+
+    def _restricted(self, source):
+        """Whether a record may come from a private or gated source. A record from Hugging Face goes out only when
+        the import and a check of the repository at that commit both say it is public."""
+        if not isinstance(source, dict) or source.get("kind") != "hf":
+            return False
+        job_id, repo_id = source.get("job_id"), source.get("repo_id")
+        key = (str(job_id), str(repo_id))
+        if key not in self.sources_checked:
+            jobs = HubImportJob.objects.filter(
+                organization_id=self.project.organization_id_id, repo_id=str(repo_id)
+            )
+            job = None
+            if type(job_id) is int:
+                job = jobs.filter(pk=job_id, kind=HubImportJob.IMPORT).first()
+            found = []
+            if job is not None and not job.gated:
+                found = list(
+                    jobs.filter(
+                        kind=HubImportJob.INSPECT, state=HubImportJob.DONE, revision_sha=job.revision_sha
+                    ).values_list("gated", "inspect_json")
+                )
+            self.sources_checked[key] = not found or any(
+                gated or (inspect or {}).get("private") is not False for gated, inspect in found
+            )
+        return self.sources_checked[key]
 
     def people(self):
         """The users who made the final answers that go out."""
@@ -424,11 +484,12 @@ class _Run:
     def _record_id(self, row):
         source = row["source"]
         external = row["external_id"]
-        quoted = (display_value(row["fields"][name], 10 ** 9) for name in self.hidden)
+        # an id is published only when the row shows it anyway: it may come from a column the form does not show
+        shown = {display_value(row["fields"][field.name], 10 ** 9) for field in self.fields}
         if (
             source.get("kind") == "hf"
             and external
-            and not any(value and value in external for value in quoted)
+            and external in shown
             and external not in self.ids
             and not external.startswith("r_")
             and not contacts.replacements(external)
@@ -586,7 +647,44 @@ class _Run:
 # ---- the other two files ----
 
 
-def _public_form(version, fields, questions, clean):
+def _without_guidance(form):
+    """The form with its titles and labels only."""
+    form["instructions"] = ""
+    for entry in form["fields"] + form["questions"]:
+        entry["description"] = ""
+    for question in form["questions"]:
+        question.pop("placeholder", None)
+        for option in question.get("options", []) + question.get("labels", []):
+            option.pop("description", None)
+
+
+def _form_text(form):
+    """Every word of the owner's that the published form holds, with where it stands: for the owner to read."""
+    found = []
+
+    def add(where, text):
+        if text:
+            found.append({"where": where, "text": text})
+
+    add("title", form["title"])
+    add("instructions", form["instructions"])
+    for field in form["fields"]:
+        for key in ("title", "description"):
+            add("fields.%s.%s" % (field["name"], key), field.get(key))
+    for question in form["questions"]:
+        at = "questions." + question["name"]
+        for key in ("title", "description", "placeholder"):
+            add(at + "." + key, question.get(key))
+        for group in ("options", "labels"):
+            for option in question.get(group, ()):
+                for key in ("label", "description"):
+                    add("%s.%s.%s.%s" % (at, group, option["code"], key), option.get(key))
+        for level, text in (question.get("scale_labels") or {}).items():
+            add("%s.scale_labels.%s" % (at, level), text)
+    return found
+
+
+def _public_form(version, fields, questions, clean, leave_out_guidance):
     """The fields and questions that go out, as the card and a reader of the rows need them."""
 
     def cleaned(value):
@@ -599,6 +697,8 @@ def _public_form(version, fields, questions, clean):
     form = canonical_dict(version.parsed())
     field_names = {field.name for field in fields}
     question_names = {question.name for question in questions}
+    if leave_out_guidance:
+        _without_guidance(form)
     return cleaned(
         {
             "format": form["format"],
@@ -619,7 +719,7 @@ def _public_form(version, fields, questions, clean):
     )
 
 
-def _manifest(run, files, credits, annotator_codes):
+def _manifest(run, files, credits, annotator_codes, leave_out_guidance):
     today = timezone.now()
     return {
         "format": 1,
@@ -629,8 +729,15 @@ def _manifest(run, files, credits, annotator_codes):
         "files": {
             name: {"sha256": out.sha256.hexdigest(), "bytes": out.size} for name, out in files.items()
         },
-        "options": {"annotator_codes": annotator_codes, "left_out_fields": run.hidden},
-        "left_out": run.left_out(),
+        "options": {"annotator_codes": annotator_codes, "left_out_fields": run.hidden,
+            "guidance_left_out": bool(leave_out_guidance),
+        },
+        # not how many said no, nor what was kept back as private: a reader could compare versions
+        "left_out": {
+            key: number
+            for key, number in run.left_out().items()
+            if key not in ("excluded", "restricted_source")
+        },
         "marks_dropped": run.marks_dropped,
         "corrections_dropped": run.corrections_dropped,
         "contact_removal": {
@@ -654,8 +761,23 @@ def _manifest(run, files, credits, annotator_codes):
     }
 
 
-def _warnings(run, credits, follow_ups):
+def _warnings(run, credits, follow_ups, annotator_codes):
     warnings = []
+    if credits and annotator_codes:
+        warnings.append(
+            "Codes and credits together: with few contributors a reader can match a credited name to a code."
+        )
+    if run.excluded_tasks:
+        warnings.append(
+            "The exclusion list left out %d tasks. If an earlier published version holds them, comparing the two "
+            "shows which rows went, and the Hub keeps earlier versions in its history: compare before publishing."
+            % run.excluded_tasks
+        )
+    if run.restricted_rows:
+        warnings.append(
+            "%d rows were left out: their source is private or gated, or cannot be shown to be public."
+            % run.restricted_rows
+        )
     if credits and len(run.contributors) < 2:
         warnings.append(
             "All answers are by one person: a reader can tell that a credited name wrote them."
@@ -678,6 +800,8 @@ def _nothing(run):
     message = "No finished task with a final answer to export. " + custom_export.describe(run.report)
     if run.excluded_tasks:
         message += " %d left out by the exclusion list." % run.excluded_tasks
+    if run.restricted_rows:
+        message += " %d left out as of a private or gated source." % run.restricted_rows
     return message.strip()
 
 
