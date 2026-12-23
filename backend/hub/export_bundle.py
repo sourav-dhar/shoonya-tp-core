@@ -72,7 +72,7 @@ from tasks.models import (
 )
 from users.models import User
 
-from . import contacts, licenses
+from . import contacts, findings, licenses
 from .models import ContributionExclusion, HubImportJob
 
 ROWS_FILE = "rows.jsonl"
@@ -116,6 +116,7 @@ def build(
     leave_out_guidance=False,
     license_id=None,
     community_texts=False,
+    consented_at=None,
 ):
     """Write the bundle of ``project`` into ``folder`` and return a report.
 
@@ -126,7 +127,7 @@ def build(
     ``leave_out_guidance``: the form's instructions, descriptions and placeholders do not go out.
     ``license_id``: the licence of the labels and written answers; the default for these rows when None. One that the
     rows do not allow is refused. ``community_texts``: the owner says that the community wrote the texts that are not
-    from Hugging Face.
+    from Hugging Face. ``consented_at``: when the consent was confirmed; now when left out.
     The report's ``form_text`` lists every word of the owner's form that does, as published. Its ``record_ids`` are
     internal ids, for the server to compare versions with: they go into no file.
     """
@@ -164,6 +165,7 @@ def build(
                 annotator_codes,
                 leave_out_guidance,
                 licensing,
+                consented_at,
             )
             with out.create(MANIFEST_FILE, written) as manifest_file:
                 manifest_file.write(_pretty(manifest))
@@ -228,6 +230,49 @@ def preview(project, community_texts=False):
     }
 
 
+def _source_restricted(organization_id, source, checked):
+    """Whether a record may come from a private or gated source. A record from Hugging Face goes out only when the
+    import and a check of the repository at that commit both say it is public, and nothing since says otherwise.
+    ``checked`` keeps the answers: ``(job, repository)`` to restricted."""
+    if not isinstance(source, dict) or source.get("kind") != "hf":
+        return False
+    job_id, repo_id = source.get("job_id"), source.get("repo_id")
+    key = (str(job_id), str(repo_id))
+    if key not in checked:
+        jobs = HubImportJob.objects.filter(organization_id=organization_id, repo_id=str(repo_id))
+        job = None
+        if type(job_id) is int:
+            job = jobs.filter(pk=job_id, kind=HubImportJob.IMPORT).first()
+        # False: a finding was written onto the import (hub.findings)
+        restricted = True
+        if job is not None and not job.gated and job.source_public is not False:
+            found = list(
+                jobs.filter(
+                    kind=HubImportJob.INSPECT, state=HubImportJob.DONE, revision_sha=job.revision_sha
+                ).values_list("gated", "inspect_json")
+            )
+            # checks are pruned after a week: the import keeps what its own check had found
+            restricted = (
+                not (found or job.source_public)
+                or any(gated or (inspect or {}).get("private") is not False for gated, inspect in found)
+                # anything later, at whatever commit
+                or findings.since(organization_id, str(repo_id), job.created_at).exists()
+            )
+        checked[key] = restricted
+    return checked[key]
+
+
+def any_restricted(organization_id, record_ids):
+    """Whether any of these records may now come from a private or gated source."""
+    checked = {}
+    for start in range(0, len(record_ids), custom_export.BATCH):
+        batch = record_ids[start : start + custom_export.BATCH]
+        sources = DocumentRecord.objects.filter(pk__in=batch).values_list("source_json", flat=True)
+        if any(_source_restricted(organization_id, source, checked) for source in sources):
+            return True
+    return False
+
+
 def _excluded(project):
     """The people whose work never leaves in an export of the project's organisation."""
     return set(
@@ -245,8 +290,7 @@ def _licensing(run, license_id, community_texts):
         ok, reasons = licenses.check(found, license_id)
         if not ok:
             raise ExportRefused(" ".join(reasons))
-    card = licenses.card_arguments(found, license_id, run.web_licenses, run.own_rows, community_texts)
-    return dict(found, license=license_id, card=card)
+    return dict(found, license=license_id, card=licenses.card_arguments(found, license_id))
 
 
 # ---- what may be asked ----
@@ -489,40 +533,7 @@ class _Run:
             yield row, tasks[row["task_id"]], annotations
 
     def _restricted(self, source):
-        """Whether a record may come from a private or gated source. A record from Hugging Face goes out only when
-        the import and a check of the repository at that commit both say it is public."""
-        if not isinstance(source, dict) or source.get("kind") != "hf":
-            return False
-        job_id, repo_id = source.get("job_id"), source.get("repo_id")
-        key = (str(job_id), str(repo_id))
-        if key not in self.sources_checked:
-            jobs = HubImportJob.objects.filter(
-                organization_id=self.project.organization_id_id, repo_id=str(repo_id)
-            )
-            job = None
-            if type(job_id) is int:
-                job = jobs.filter(pk=job_id, kind=HubImportJob.IMPORT).first()
-            restricted = True
-            if job is not None and not job.gated:
-                found = list(
-                    jobs.filter(
-                        kind=HubImportJob.INSPECT, state=HubImportJob.DONE, revision_sha=job.revision_sha
-                    ).values_list("gated", "inspect_json")
-                )
-                # checks are pruned after a week: the import keeps what its own check had found
-                restricted = not (found or job.source_public is True) or any(
-                    gated or (inspect or {}).get("private") is not False for gated, inspect in found
-                )
-                # a check that finds a repository private keeps nothing but that it did (hub.results)
-                restricted = restricted or HubImportJob.objects.filter(
-                    organization_id=self.project.organization_id_id,
-                    kind=HubImportJob.INSPECT,
-                    repo_id__iexact=str(repo_id),
-                    created_at__gt=job.created_at,
-                    progress_json__private=True,
-                ).exists()
-            self.sources_checked[key] = restricted
-        return self.sources_checked[key]
+        return _source_restricted(self.project.organization_id_id, source, self.sources_checked)
 
     def people(self):
         """The users who made the final answers that go out."""
@@ -815,7 +826,7 @@ def _public_form(version, fields, questions, clean, leave_out_guidance):
     )
 
 
-def _manifest(run, files, credits, annotator_codes, leave_out_guidance, licensing):
+def _manifest(run, files, credits, annotator_codes, leave_out_guidance, licensing, consented_at):
     today = timezone.now()
     return {
         "format": 1,
@@ -846,7 +857,7 @@ def _manifest(run, files, credits, annotator_codes, leave_out_guidance, licensin
         "consent": {
             "confirmed": True,
             "statement_version": CONSENT_VERSION,
-            "confirmed_on": today.strftime("%Y-%m-%d"),
+            "confirmed_on": (consented_at or today).strftime("%Y-%m-%d"),
         },
         "credits": credits,
     }

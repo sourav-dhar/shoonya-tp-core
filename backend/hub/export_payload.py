@@ -75,15 +75,22 @@ def _options(value):
     return options
 
 
+def _id(data, key):
+    value = data.get(key)
+    _need(value is None or (type(value) is int and 0 < value < 2 ** 31), "%s must be an id." % key)
+    return value
+
+
 def exclusion_request(data):
-    """``(user id, reason)``; the view checks who the id may be."""
+    """``{user_id, reason, organization_id, project_id}``; the view checks who and what the ids may be, and that only a
+    superuser names an organisation or a project."""
     _need(_storable(data), "The request has a character that cannot be stored.")
-    _only_keys(data, ("user_id", "reason"), "The request")
-    user_id = data.get("user_id")
-    _need(type(user_id) is int and 0 < user_id < 2 ** 31, "user_id must be the id of a user.")
+    _only_keys(data, ("user_id", "reason", "organization_id", "project_id"), "The request")
+    cleaned = {key: _id(data, key) for key in ("user_id", "organization_id", "project_id")}
+    _need(cleaned["user_id"] is not None, "user_id must be the id of a user.")
     reason = data.get("reason", "")
     _need(
         isinstance(reason, str) and len(reason) <= MAX_REASON,
         "reason must be text of at most %d characters." % MAX_REASON,
     )
-    return user_id, reason
+    return dict(cleaned, reason=reason)

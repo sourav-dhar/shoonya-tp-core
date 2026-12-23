@@ -13,8 +13,6 @@ rights over the source texts; each source keeps its own terms, stated next to it
   wrote them.
 """
 
-import re
-
 PRIVATE = "private"
 GATED = "gated"
 PUBLIC = "public"
@@ -32,8 +30,6 @@ COVERS = (
     "This licence covers the labels and the written answers only. It gives no rights over the source texts: "
     "each source keeps its own terms."
 )
-
-_NON_COMMERCIAL = re.compile(r"(?:^|[-, ])nc(?=$|[-, ])|non-?commercial")
 
 #: source licences (ids of Hugging Face) that leave the choice free; attribution is kept with the source
 _OPEN = frozenset(("cc0-1.0", "mit", "apache-2.0", "cc-by-4.0", "odc-by"))
@@ -129,15 +125,11 @@ def check(found, license_id, visibility=PRIVATE):
     return not reasons, reasons
 
 
-def card_arguments(found, license_id, web_licenses, own_rows, community_texts):
-    """``{"license", "community_texts"}`` for ``hub.card.render_card``. The card states a licence for what was added
-    here even on an export that stays private, where ``license_id`` is None: then the one of decision D4.
+def card_arguments(found, license_id):
+    """``{"license", "community_texts"}`` for ``hub.card.render_card``. When there is no licence to choose, the export
+    may only stay private and the card is given none: any licence on it would grant what may not be granted.
 
-    ``community_texts`` asks the card for the terms of a gated repository and for CC-BY-NC-4.0. It is so when
-    something is community-written, unless some rows without a source were not vouched for: the card would call those
-    texts the community's."""
-    community = found["community_written"] and not (own_rows and not community_texts)
-    if license_id is None:
-        non_commercial = any(_NON_COMMERCIAL.search((value or "").lower()) for value in web_licenses)
-        license_id = CC_BY_NC if found["community_written"] or non_commercial else CC_BY
-    return {"license": COMMUNITY_LICENSE if community else license_id, "community_texts": community}
+    ``community_texts`` asks the card for CC-BY-NC-4.0 and the terms of a gated repository."""
+    if not found["choices"]:
+        return {"license": None, "community_texts": False}
+    return {"license": license_id, "community_texts": found["community_written"]}

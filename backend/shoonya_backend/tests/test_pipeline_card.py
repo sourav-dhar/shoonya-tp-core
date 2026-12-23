@@ -213,7 +213,7 @@ class FrontMatterTests(SimpleTestCase):
         # not one of ours: the only licences named are those of the sources
         self.assertNotIn("creativecommons.org/licenses", body)
         self.assertNotIn("**Labels and written answers** added in Shoonya: [", body)
-        with self.assertRaisesRegex(card.CardError, "licence"):
+        with self.assertRaisesRegex(card.CardError, "CC BY-NC"):
             render(rows, license=None, community_texts=True)
 
     def test_size_categories(self):

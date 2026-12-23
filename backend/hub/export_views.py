@@ -26,7 +26,6 @@ import secrets
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.db.models import Q
 from django.http import HttpResponse
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -34,6 +33,7 @@ from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.response import Response
 
 from projects.label_config_source import is_custom_project_type
+from projects.models import Project
 from projects.schema_views import LimitedJSONParser
 from shoonya_backend.scope import (
     ScopedViewSetMixin,
@@ -61,6 +61,8 @@ NO_SUCH_NAMESPACE = "This server does not export into that namespace."
 NAME_TAKEN = "This repository name is taken. Choose another."
 OTHER_PROJECT = "Another project has published into this repository. Choose another name."
 ALREADY_RUNNING = "Another export of your organisation is not finished yet."
+NAMED_BY_SUPERUSER = "Only the server's administrator names an organisation or a project."
+WHICH_ORGANIZATION = "This person has been in more than one organisation: name organization_id or project_id."
 
 
 class IsExportOwner(BasePermission):
@@ -341,21 +343,16 @@ class ContributionExclusionViewSet(_ExportRoutes):
     def create(self, request):
         body = request.data if isinstance(request.data, dict) else {}
         try:
-            user_id, reason = export_payload.exclusion_request(body)
+            cleaned = export_payload.exclusion_request(body)
+            person, organization_id = self._who(request.user, cleaned)
         except export_payload.Refused as error:
             return _refuse(str(error))
-        person = self._contributor(request.user, user_id)
         if person is None:
-            return _not_found()
-        organization_id = (
-            person.organization_id if request.user.is_superuser else request.user.organization_id
-        )
-        if organization_id is None:
             return _not_found()
         entry, made = ContributionExclusion.objects.get_or_create(
             organization_id=organization_id,
             user=person,
-            defaults={"reason": reason, "created_by": request.user},
+            defaults={"reason": cleaned["reason"], "created_by": request.user},
         )
         return Response(
             exclusion_data(entry), status=status.HTTP_201_CREATED if made else status.HTTP_200_OK
@@ -367,12 +364,38 @@ class ContributionExclusionViewSet(_ExportRoutes):
         entry.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
-    def _contributor(self, user, user_id):
-        """A person of the caller's organisation, or one who worked on its projects and has left it since."""
-        people = User.objects.filter(pk=user_id)
-        if user.is_superuser:
-            return people.first()
-        worked = Annotation.objects.filter(
-            task__project_id__organization_id=user.organization_id
-        ).values("completed_by_id")
-        return people.filter(Q(organization_id=user.organization_id) | Q(pk__in=worked)).first()
+    def _who(self, user, cleaned):
+        """``(person, organisation whose list)``, or ``(None, None)``; raises ``Refused``.
+
+        The list of an owner or Admin is their organisation's. A superuser names the organisation, or one of its
+        projects, when the person has been in more than one."""
+        named, project_id = cleaned["organization_id"], cleaned["project_id"]
+        if not user.is_superuser:
+            if named is not None or project_id is not None:
+                raise export_payload.Refused(NAMED_BY_SUPERUSER)
+            named = user.organization_id
+        if project_id is not None:
+            project = Project.objects.filter(pk=project_id).first()
+            if project is None:
+                return None, None
+            if named not in (None, project.organization_id_id):
+                raise export_payload.Refused("The project is not of that organisation.")
+            named = project.organization_id_id
+        person = User.objects.filter(pk=cleaned["user_id"]).first()
+        if person is None:
+            return None, None
+        # where they are now, and where they worked before they left
+        theirs = set(
+            Annotation.objects.filter(completed_by=person)
+            .values_list("task__project_id__organization_id", flat=True)
+            .distinct()
+        )
+        theirs.add(person.organization_id)
+        theirs.discard(None)
+        if named is None:
+            if len(theirs) > 1:
+                raise export_payload.Refused(WHICH_ORGANIZATION)
+            named = next(iter(theirs), None)
+        if named is None or named not in theirs:
+            return None, None
+        return person, named

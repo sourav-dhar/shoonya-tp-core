@@ -105,3 +105,7 @@ class HubExportJobAdmin(admin.ModelAdmin):
 
     def has_change_permission(self, request, obj=None):
         return False
+
+    # an export is the record of what was published and who confirmed consent for it
+    def has_delete_permission(self, request, obj=None):
+        return False

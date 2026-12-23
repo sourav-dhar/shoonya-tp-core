@@ -44,6 +44,8 @@ VOLUME_FULL = "The storage for Hugging Face jobs is full."
 
 STALE_EXCLUSION = "Someone was added to the exclusion list after this export was built: build it again."
 STALE_WITHDRAWN = "A record of this export was withdrawn or deleted after it was built: build it again."
+STALE_SOURCE = "A source of this export is now private or gated, or cannot be shown to be public: build it again."
+STALE_PROJECT = "The project of this export was deleted, or its repository now belongs to another one: build it again."
 
 
 def folder(job):
@@ -124,6 +126,7 @@ def _build(job):
                 license_id=options["license"],
                 community_texts=options["community_texts"],
                 id_secret=bytes(job.target.pseudonym_secret),
+                consented_at=job.attestation.attested_at,
             )
     record_ids = report.pop("record_ids")
     manifest = report.pop("manifest")
@@ -204,8 +207,9 @@ def change_warnings(changes):
 
 
 def stale(job):
-    """Why the files of a built export may no longer go out: someone said no, or a record was withdrawn, since it was
-    built. Card P5-3 must ask this before it pushes."""
+    """Why the files of a built export may no longer go out: since it was built someone said no, a record was
+    withdrawn, a source turned private or gated, or the repository went to another project. Card P5-3 must ask this
+    before it pushes."""
     if job.state != HubExportJob.BUILT:
         return []
     reasons = []
@@ -216,6 +220,10 @@ def stale(job):
     still_there = DocumentRecord.objects.filter(pk__in=job.record_ids, withdrawn_at__isnull=True).count()
     if still_there < len(job.record_ids):
         reasons.append(STALE_WITHDRAWN)
+    if export_bundle.any_restricted(job.organization_id, job.record_ids):
+        reasons.append(STALE_SOURCE)
+    if job.project_id is None or job.target.project_id != job.project_id:
+        reasons.append(STALE_PROJECT)
     return reasons
 
 
