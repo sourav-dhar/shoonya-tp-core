@@ -143,8 +143,20 @@ def require_org_owner(user, organization_id):
 
 
 def max_assignable_role(user):
-    """Highest role the caller may give to someone: never above their own, and only a superuser can
-    create Admins."""
+    """Highest role the caller may give to someone: never above their own, only a superuser can create
+    Admins, and only a superuser or an organisation owner can create organisation owners (the Admin role
+    stops at workspace manager)."""
+    if user.is_superuser:
+        return User.ADMIN
+    if user.role == User.ADMIN:
+        return User.WORKSPACE_MANAGER
+    return user.role
+
+
+def max_editable_role(user):
+    """Highest role a person may have for the caller to edit their record: never above the caller's own
+    role, and only a superuser edits the Admin role. Not the same as what the caller may hand out: the Admin
+    role edits organisation owners but does not make them."""
     if user.is_superuser:
         return User.ADMIN
     return min(user.role, User.ORGANIZATION_OWNER)

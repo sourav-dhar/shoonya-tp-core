@@ -27,6 +27,7 @@ from shoonya_backend.scope import (
     can_view_contact_details,
     can_view_user_activity,
     max_assignable_role,
+    max_editable_role,
     parse_plain_id,
     require_org_owner,
     same_organization,
@@ -1148,9 +1149,11 @@ class UserViewSet(ActionAccessMixin, ScopedViewSetMixin, viewsets.ViewSet):
                 {"message": "User not found"}, status=status.HTTP_404_NOT_FOUND
             )
         # Nobody edits a superuser or someone ranked above themselves, and nobody hands out a role above
-        # their own: only a superuser can create Admins. is_superuser is never derived from a role.
-        cap = max_assignable_role(caller)
-        if not caller.is_superuser and (user.is_superuser or user.role > cap):
+        # their own: only a superuser can create Admins, only a superuser or an organisation owner can
+        # create organisation owners. is_superuser is never derived from a role.
+        if not caller.is_superuser and (
+            user.is_superuser or user.role > max_editable_role(caller)
+        ):
             return Response(
                 {"message": "Not Authorized"}, status=status.HTTP_403_FORBIDDEN
             )
@@ -1160,7 +1163,11 @@ class UserViewSet(ActionAccessMixin, ScopedViewSetMixin, viewsets.ViewSet):
             return Response(
                 {"message": "Invalid role"}, status=status.HTTP_400_BAD_REQUEST
             )
-        if requested_role not in dict(User.ROLE_CHOICES) or requested_role > cap:
+        # Sending back the role the person already has gives nothing (the frontend sends the whole form).
+        if requested_role not in dict(User.ROLE_CHOICES) or (
+            requested_role != user.role
+            and requested_role > max_assignable_role(caller)
+        ):
             return Response(
                 {"message": "You cannot assign that role."},
                 status=status.HTTP_403_FORBIDDEN,
