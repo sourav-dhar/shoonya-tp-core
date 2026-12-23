@@ -160,7 +160,14 @@ class IngestTests(FilesCase):
         self.assertEqual((self.texts(), viewer.progress_json["errors"]), ([], 1))
 
     def test_the_file_is_part_of_what_an_export_says_of_the_source(self):
-        self.assertIn(("file", "file"), custom_export._SOURCE_KEYS)
+        job = self.files_job()
+        self.ingest(job, 0, [line(0, 3, "a row")])
+        record = {"source_json": self.records().get().source_json}
+        self.assertEqual(
+            custom_export._source(record, None),
+            {"kind": "hf", "repo_id": REPO, "revision": SHA, "file": "data/train.jsonl", "row_index": 3,
+             "license": "odc-by"},
+        )
 
 
 class CommandTests(FilesCase):
