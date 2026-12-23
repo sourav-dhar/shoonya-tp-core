@@ -602,6 +602,16 @@ class ReviewerSaveTests(EvolutionCase):
         self.assert_saved(self.patch(row, None, "accepted"))
         self.assert_all_kept(row)
 
+    def test_sending_back_an_untouched_review_without_a_result(self):
+        # the empty row is given the hidden answers of the row the screen showed, which keeps them itself
+        row = self.review_row()
+        parent = row.parent_annotation
+        Annotation.objects.filter(pk=parent.pk).update(result=ANSWERS)
+        self.evolve(shrink)
+        self.assert_saved(self.patch(row, None, "to_be_revised"))
+        for holder in (row, parent):
+            self.assertEqual(values(self.stored(holder))["note"], [NOTE["value"]])
+
     def test_a_review_created_by_hand(self):
         row = self.review_row()
         parent = row.parent_annotation
@@ -761,6 +771,59 @@ class WriteLockOrderTests(EvolutionCase):
         self.assertLess(project, rows)
         self.assertLess(rows, form)
         self.assertLess(form, write)
+
+    def assert_locked_before_it_writes(self, send, write):
+        with CaptureQueriesContext(connection) as queries:
+            response = send()
+        sql = [query["sql"] for query in queries]
+        lock = next(
+            i for i, s in enumerate(sql) if "projects_project" in s and "FOR SHARE" in s
+        )
+        self.assertLess(lock, next(i for i, s in enumerate(sql) if s.startswith(write)))
+        return response
+
+    def test_a_first_save_and_a_review_made_by_hand_lock_too(self):
+        task = self.assigned(self.tasks[0])
+        insert = 'INSERT INTO "tasks_annotation"'
+        response = self.assert_locked_before_it_writes(
+            lambda: self.post(ANSWERS, "labeled", task=task), insert
+        )
+        parent = self.assert_saved(response)
+        task.refresh_from_db()
+        task.review_user = self.reviewer
+        task.save()
+        response = self.assert_locked_before_it_writes(
+            lambda: self.post(
+                ANSWERS,
+                "accepted",
+                user=self.reviewer,
+                mode="review",
+                review_status="accepted",
+                parent_annotation=parent.pk,
+            ),
+            insert,
+        )
+        self.assert_saved(response)
+
+    def test_the_admin_locks_too(self):
+        row = self.annotator_row(status="draft", result=ANSWERS)
+        self.client.force_login(self.superuser)
+        response = self.assert_locked_before_it_writes(
+            lambda: self.client.post(
+                "/admin/tasks/annotation/%d/change/" % row.pk,
+                {
+                    "result": json.dumps(ANSWERS),
+                    "task": row.task_id,
+                    "annotation_status": "draft",
+                    "completed_by": row.completed_by_id,
+                    "lead_time": "0",
+                    "annotation_type": ANNOTATOR_ANNOTATION,
+                    "annotation_source": 1,
+                },
+            ),
+            'UPDATE "tasks_annotation"',
+        )
+        self.assertEqual(response.status_code, 302, response.content[:2000])
 
     def test_a_fixed_type_takes_no_project_lock(self):
         task = Task.objects.create(project_id=self.project_a, data={"text": "t"})
