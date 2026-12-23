@@ -20,9 +20,9 @@
   <View visibleWhen="choice-selected" whenTagName="q_can_write" whenChoiceValue="written">
     <Header value="Which script did you use?" size="4"/>
     <Choices name="q_script" toName="f_source" choice="single-radio" showInline="true" required="true" requiredMessage="Please answer: Which script did you use?">
-      <Choice value="Bengali script" alias="bengali_script"/>
-      <Choice value="Roman script (Latin letters)" alias="romanised"/>
-      <Choice value="Mixed" alias="mixed"/>
+      <Choice value="Bengali script" alias="bengali_script" hotkey="1"/>
+      <Choice value="Roman script (Latin letters)" alias="romanised" hotkey="2"/>
+      <Choice value="Mixed" alias="mixed" hotkey="3"/>
     </Choices>
   </View>
 </View>

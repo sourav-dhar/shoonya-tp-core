@@ -17,7 +17,7 @@ from django.db import connection, transaction
 
 from . import schema_usage
 from .annotation_schema import evolution
-from .annotation_schema.generator import generate_label_config
+from .annotation_schema.generator import generate_label_config, lacks_keys
 from .annotation_schema.spec import Schema, canonical_dict, parse_schema
 from .annotation_schema.task_data import task_data_for
 from .label_config_policy import is_acceptable
@@ -64,13 +64,17 @@ def _custom_label_config(project, version=_UNSET):
         version = ProjectSchemaVersion.latest_for(project)
     if version is None:
         return registry_template(CUSTOM_PROJECT_TYPE)
-    if version.label_config and is_acceptable(version.label_config):
-        return version.label_config
+    stored = version.label_config
+    if not (stored and is_acceptable(stored)):
+        stored = None
+    elif not lacks_keys(stored):
+        return stored
+    # also a form stored before every choice had a key: the version is never rewritten, its form is made again
     try:
         return generate_label_config(version.parsed())
     except Exception:
         # unreachable for a row that save() accepted; never serve anything else than a safe form
-        return registry_template(CUSTOM_PROJECT_TYPE)
+        return stored or registry_template(CUSTOM_PROJECT_TYPE)
 
 
 def latest_versions(project_ids):
@@ -89,8 +93,8 @@ def latest_versions(project_ids):
 def served_label_config(project, versions=None):
     """The annotation form to show for ``project``.
 
-    Custom projects: the active version's XML (regenerated from its schema when it no longer passes the policy;
-    a placeholder if there is no version). ``versions`` is an optional ``latest_versions`` result for a list page.
+    Custom projects: the active version's XML (regenerated from its schema when it no longer passes the policy or
+    has a choice without a key; a placeholder if there is no version). ``versions`` is an optional ``latest_versions`` result for a list page.
     Fixed types: the stored form, replaced by the type's template when it does not pass the policy (a leftover
     from before wave 5)."""
     if is_custom_project_type(project.project_type):

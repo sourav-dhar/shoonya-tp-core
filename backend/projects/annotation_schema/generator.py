@@ -104,6 +104,10 @@ STYLE_RULE = ".ant-input { font-size: large; }"
 #: the prefix of the message Label Studio shows when a required control is empty
 REQUIRED_PREFIX = "Please answer: "
 
+#: the keys handed out to what the owner gave none, in the order Label Studio 1.4.0 hands out its own (it leaves
+#: out ``u``, ``r`` and ``h``, which the screen uses itself)
+KEY_ORDER = "1234567890qwetasdfgzxcvbyiopjklnm"
+
 _TITLE_SIZE = "4"  # headings of fields and questions
 _NOTE_SIZE = "6"  # descriptions, option legends and metadata lines
 
@@ -335,6 +339,41 @@ def _question(root, question):
     _CONTROLS[question.type](view, question)
 
 
+def _give_keys(root, scales):
+    """A key of its own for every choice and span label.
+
+    Label Studio 1.4.0 numbers what has no key in the order of the form, the options of hidden questions included, so
+    the rating "1" after a conditional question had the key 3 and the key 1 ticked an option nobody saw. In order:
+    the owner's keys, then each level of the rating scales named in ``scales`` gets its own number (0 for 10) if that
+    is free, then everything still without a key gets the next free one. There are only ``len(KEY_ORDER)`` keys:
+    what comes after them has none."""
+    nodes = list(root.iter("Choice", "Label"))
+    taken = {node.get("hotkey") for node in nodes}
+    for node in nodes:
+        if node.getparent().get("name") not in scales:
+            continue
+        level = node.get("alias")
+        key = "0" if level == "10" else level
+        if key not in taken:
+            node.set("hotkey", key)
+            taken.add(key)
+    free = (key for key in KEY_ORDER if key not in taken)
+    for node in nodes:
+        if node.get("hotkey") is None:
+            key = next(free, None)
+            if key is None:
+                return
+            node.set("hotkey", key)
+
+
+def lacks_keys(xml):
+    """Whether a generated form has a choice or span label without a key although a key is still free: a form stored
+    before every one got its key."""
+    nodes = etree.fromstring(xml).iter("Choice", "Label")
+    keys = [node.get("hotkey") for node in nodes]
+    return None in keys and not set(KEY_ORDER) <= set(keys)
+
+
 def generate_label_config(schema):
     """The Label Studio 1.4.0 label config (XML text) for a parsed ``Schema``.
 
@@ -354,6 +393,10 @@ def generate_label_config(schema):
         if question.retired or has_nothing_to_show(question):
             continue
         _question(root, question)
+    _give_keys(
+        root,
+        {"q_" + q.name for q in schema.questions if q.type == "rating"},
+    )
     xml = etree.tostring(root, encoding="unicode", pretty_print=True)
     try:
         check_label_config(xml)  # the wave 5 policy, as the second line
