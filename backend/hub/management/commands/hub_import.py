@@ -70,7 +70,9 @@ class Command(BaseCommand):
         parser.add_argument("--rows", type=int, default=1000)
         parser.add_argument("--seed", type=int, help="the same seed gives the same sample")
         parser.add_argument(
-            "--mode", choices=("head", "random", "spread"), help="default: spread; files are always read from the start"
+            "--mode",
+            choices=("head", "random", "spread"),
+            help="default: spread, for files head (from their start); spread and random need Parquet files only",
         )
         parser.add_argument("--block-size", type=int, help="rows of one block (spread)")
         parser.add_argument("--text-column", default="text", help="the primary text column (default: text)")

@@ -107,7 +107,8 @@ def test_a_file_larger_than_the_download_budget_is_read_by_ranges(run, monkeypat
 
 
 def test_the_job_ends_normally_when_the_download_budget_is_spent(run, monkeypatch):
-    data = made(texts(2000), compression="none", use_dictionary=False)
+    table = texts(2000).set_column(1, "text", pa.array([os.urandom(200).hex() for _ in range(2000)]))
+    data = made(table, compression="none", use_dictionary=False)
     monkeypatch.setattr(files, "MAX_DOWNLOAD_BYTES", len(data) // 2)
     hub = FakeFiles({"a.parquet": data})
     done = summary(run(hub, row_cap=2000))
@@ -161,6 +162,16 @@ def test_a_decompression_bomb_stops_at_the_memory_limit_of_the_reader(run):
     assert failure(run(FakeFiles({"a.parquet": data}), mapping=mapping)) == "parquet_too_large"
     # and the next job runs
     assert summary(run(FakeFiles({"b.parquet": made(texts(5))}), job_key=OTHER_KEY))["found"] == 5
+
+
+def test_the_memory_limit_is_on_the_reader_itself(run, monkeypatch):
+    """Not only the container's: a file that is fine otherwise fails under a smaller limit."""
+    table = pa.table({"text": [os.urandom(20_000).hex() for _ in range(1000)]})
+    data = made(table, row_group_size=1000, compression="none", use_dictionary=False)
+    mapping = {"columns": {"text": "text"}, "text_column": "text"}
+    assert summary(run(FakeFiles({"a.parquet": data}), mapping=mapping))["found"] == 50
+    monkeypatch.setattr(parquet, "CHILD_MEMORY_BYTES", 60 * MIB)
+    assert failure(run(FakeFiles({"a.parquet": data}), mapping=mapping, job_key=OTHER_KEY)) == "parquet_too_large"
 
 
 def test_a_footer_over_budget_is_refused_before_it_is_read(run, monkeypatch):
@@ -445,6 +456,28 @@ def test_hostile_text_and_a_row_over_the_line_cap(run):
     assert run.texts()[1] == "ok" and counts(messages)["errors"] == 1
 
 
+def test_a_row_of_very_many_values_is_left_out(run):
+    """Parsed by the worker, millions of values would take far more room than their line."""
+    table = pa.table({"text": ["a", "b"], "many": pa.array([[0] * 300_000, [1]])})
+    mapping = {"columns": {"text": "text", "many": "many"}, "text_column": "text"}
+    messages = run(FakeFiles({"a.parquet": made(table)}), mapping=mapping)
+    assert run.texts() == ["b"] and counts(messages)["errors"] == 1
+
+
+def test_many_rows_picked_out_of_one_large_row_group(run):
+    hub = FakeFiles({"a.parquet": made(texts(100_000), row_group_size=100_000)})
+    chosen = options(mode="random", row_cap=3000)
+    assert summary(run(hub, options=chosen))["found"] == 3000
+    assert indices(run) == planned(100_000, mode="random", row_cap=3000)
+
+
+def test_a_job_begun_before_this_card_goes_on(run):
+    run.dirs.create(JOB_KEY)
+    run.dirs.write_state(JOB_KEY, "plan", {"sizes": [len(jsonl(*some_rows(3)))]})
+    run.dirs.write_state(JOB_KEY, "progress", {"next_call": 0, "next_row": 1, "chunks": 1, "found": 1})
+    assert summary(run(FakeFiles({"a.jsonl": jsonl(*some_rows(3))})))["found"] == 3
+
+
 def test_parquet_and_text_files_in_one_import(run):
     hub = FakeFiles({"a.parquet": made(texts(3)), "b.jsonl": jsonl(*some_rows(2, start=3))})
     assert summary(run(hub))["found"] == 5
@@ -500,7 +533,7 @@ def test_spread_reads_only_the_row_groups_of_its_blocks(run):
     read = {(first, length) for _, first, length in hub.ranges if first < footer_start(data) - 64 * 1024}
     assert read == {chunk for chunk in wanted if chunk[0] < footer_start(data) - 64 * 1024}
     # the footer is fetched once for the count of rows and the reading
-    assert sum(1 for _, first, length in hub.ranges if first + length == len(data) - 8) == 1
+    assert [(first, length) for _, first, length in hub.ranges].count((len(data) - 8, 8)) == 1
 
 
 def test_spread_with_a_filter_goes_on_and_resumes(run, monkeypatch):

@@ -499,7 +499,8 @@ and `fetch` (the import of a sample; exports come later).
   `celery-hub` runs nothing but the handlers of those messages (and its own periodic tasks), checks the arguments
   against the contract, accepts JSON only and takes no remote control. `hubredis` refuses the commands that would
   reconfigure it or connect it elsewhere.
-- **Limits:** `hubio` 512 MB memory (about 65 MB idle, measured on a test machine) and 128 processes; `hubredis`
+- **Limits:** `hubio` 512 MB memory (about 65 MB idle, measured on a test machine; a Parquet file is read by a process
+  of its own, held to 288 MB of data) and 128 processes; `hubredis`
   128 MB (64 MB of data); `celery-hub` 768 MB. `hubio` and `hubredis` have a read-only image, all capabilities dropped,
   `no-new-privileges`; no published port.
 - **Files:** job folders are on the volume `hubjobs` (`/var/lib/shoonya-hub`), shared by `hubio` and `celery-hub`. They
@@ -536,7 +537,9 @@ deploy/linode/compose.sh exec web python manage.py hub_import --as-user <user id
 It stops after the check and prints the licence; add `--accept-license` to import.
 
 For a dataset the viewer cannot show (a private one of a free account, or one without a viewer) the check also lists its
-data files (`.jsonl`, `.json`, `.csv`, `.tsv`, also `.gz`). Name the ones to read, instead of `--config` and `--split`:
+data files (`.parquet`, and `.jsonl`, `.json`, `.csv`, `.tsv`, also `.gz`). Name the ones to read, instead of
+`--config` and `--split`. Parquet files are read in parts; when all the named files are Parquet, `--mode spread` or
+`--mode random` samples them (`hubio/README.md`, "Parquet"):
 
 ```
 deploy/linode/compose.sh exec web python manage.py hub_import --as-user <user id> --dataset <dataset id> \

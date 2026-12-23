@@ -28,7 +28,7 @@ FILTER_OPS = ("min", "max", "len_min", "len_max", "equals")
 MAX_FILTERS = 10
 MAX_BLOCK_SIZE = 1000
 DEFAULT_BLOCK_SIZE = 100
-#: where an import reads: the dataset viewer (the default), or the repository's own data files, read from their start
+#: where an import reads: the dataset viewer (the default), or the repository's own data files
 SOURCES = ("viewer", "files")
 MAX_NEAR_DISTANCE = 6
 DEFAULT_NEAR_DISTANCE = 3
@@ -208,7 +208,11 @@ def _options(value):
         isinstance(mode, str) and mode in MODES,
         "options.mode must be head, random or spread.",
     )
-    _need(files is None or mode == "head", "Files are read from their start: options.mode must be head.")
+    # only a row of a Parquet file can be reached by its number
+    _need(
+        files is None or mode == "head" or all(path.endswith(".parquet") for path in files),
+        "Files are read from their start unless all of them are Parquet: options.mode must be head.",
+    )
     seed = value["seed"] if "seed" in value else secrets.randbelow(2**31)
     _need(_integer(seed, 0, MAX_NUMBER), "options.seed must be a whole number from 0.")
     block_size = value.get("block_size", DEFAULT_BLOCK_SIZE)

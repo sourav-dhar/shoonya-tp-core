@@ -36,6 +36,8 @@ MESSAGES = {
     "no_such_file": "A chosen file is not in this dataset. Check the repository again.",
     "files_too_large": "The chosen files are larger than one import may read. Choose fewer or smaller files.",
     "bad_file": "A chosen file cannot be read as the kind its name says.",
+    "parquet_too_large": "A chosen Parquet file has a part too large to read here: a footer over 16 MiB, more than "
+    "1,000 columns, or a row group over 64 MiB unpacked. Write it again with smaller row groups.",
     "not_found": "Hugging Face has no such dataset or revision.",
     "rate_limited": "Hugging Face asked to slow down. Try again in a few minutes.",
     "unavailable": "Hugging Face could not answer. Try again later.",

@@ -1,15 +1,18 @@
-"""The data files of a dataset repository (card P4-4a), for datasets the dataset viewer cannot show: private ones of
-free accounts, and those without a viewer.
+"""The data files of a dataset repository (cards P4-4a and P4-4b), for datasets the dataset viewer cannot show: private
+ones of free accounts, and those without a viewer.
 
 * `listing` names the files of the pinned commit that can be read; `inspect` returns it when the viewer has nothing.
 * `FileFetch` reads the chosen files from their start, one after the other (mode `head`), and writes the chunk files of
   `hubio.fetch`. A chunk line says the file (its number in the job's list) and the row in it.
+* Parquet files are read by byte ranges (`hubio.parquet`), so only their size in those counts. Their rows can be
+  reached by number: when every chosen file is Parquet, the modes `spread` and `random` of `hubio.sampling` work too,
+  over the rows of all of them one after the other.
 
 Sizes are checked before anything is downloaded, bodies are read as a stream, a `.gz` file may only grow so far, and
 nothing of a file is executed or unpickled. The files are a stranger's.
 
 A row is: a line of `.jsonl` (an object), an element of the array of a `.json` file, a record of `.csv` or `.tsv` after
-its header. A `.tsv` has no quoting: every character of it is text.
+its header, a row of `.parquet`. A `.tsv` has no quoting: every character of it is text.
 """
 
 import codecs
@@ -20,11 +23,13 @@ import zlib
 from functools import partial
 from urllib.parse import unquote
 
-from hubio import columns, contract, egress, fetch, viewer
+from hubio import columns, contract, egress, fetch, parquet, sampling, viewer
 
 MIB = 1024**2
-#: the files one import may read, taken together, as they are stored
+#: the bytes one import may download: text files as they are stored, the ranges of Parquet files that are read
 MAX_DOWNLOAD_BYTES = 512 * MIB
+#: of the Parquet footers kept in memory, so that they are not downloaded again
+FOOTER_CACHE_BYTES = 32 * MIB
 #: and what the `.gz` ones among them may unpack to
 MAX_PLAIN_BYTES = 1024 * MIB
 #: one row: a line, a CSV record or an element of a JSON array
@@ -432,6 +437,10 @@ class FileFetch(fetch.Fetch):
         super().__init__(http, spec, dirs, send)
         self.paths = spec["files"]
         self.seen, self.good_rows, self.looked = set(), 0, 0
+        self.head = self.options.get("mode", "head") == "head"
+        #: what was read to open Parquet files, and the room left for it
+        self.footers, self.footer_room = {}, FOOTER_CACHE_BYTES
+        self.last_range = None
         self.plain_left = MAX_PLAIN_BYTES
         #: the chunks written when room was last looked for
         self.chunks_seen = 0
@@ -449,24 +458,36 @@ class FileFetch(fetch.Fetch):
             self.dirs.write_state(self.key, "plan", plan)
         if progress is None:
             progress = {"next_call": 0, "next_row": 0, "chunks": 0, "found": 0}
+        # a job that was begun before Parquet files could be read has neither
+        progress.setdefault("downloaded", 0)
+        progress.setdefault("ranges", 0)
         self.plan, self.progress = plan, progress
         self._empty_chunk()
 
     def _sizes(self):
         """The sizes of the chosen files, all of them within the budget: before anything is downloaded."""
+        if not self.head and not all(file_format(path)[0] == "parquet" for path in self.paths):
+            raise viewer.Failure("internal")  # Django does not ask for it: a text file has no row numbers
         listed, _ = self._paced(lambda: listing(self.http, self.spec["repo_id"], self.spec["revision_sha"]))
         sizes = {entry["path"]: entry["size"] for entry in listed}
         if not all(path in sizes for path in self.paths):
             raise viewer.Failure("no_such_file")
         chosen = [sizes[path] for path in self.paths]
-        if sum(chosen) > MAX_DOWNLOAD_BYTES or any(
+        if self._text_bytes(chosen) > MAX_DOWNLOAD_BYTES or any(
             size > MAX_JSON_FILE_BYTES and file_format(path) == ("json", False)
             for path, size in zip(self.paths, chosen)
         ):
             raise viewer.Failure("files_too_large")
         return chosen
 
+    def _text_bytes(self, sizes):
+        """What the files that are downloaded whole take of the budget."""
+        return sum(size for path, size in zip(self.paths, sizes) if file_format(path)[0] != "parquet")
+
     def _sample(self):
+        if not self.head:
+            self._sample_planned()
+            return
         number, done = self.position
         while number < len(self.paths) and self.progress["found"] < self.cap:
             self.position = (number, done)
@@ -489,10 +510,16 @@ class FileFetch(fetch.Fetch):
         self._check()
         self.file_no = number
         path, size = self.paths[number], self.plan["sizes"][number]
-        self.table = file_format(path)[0] in ("csv", "tsv")
-        parts = ["datasets", *self.spec["repo_id"].split("/"), "resolve", self.spec["revision_sha"], *path.split("/")]
+        kind = file_format(path)[0]
+        self.table = kind in ("csv", "tsv")
+        if kind == "parquet":
+            with self._parquet(number) as reader:
+                for index, row in reader.read([[self.position[1], reader.rows]]):
+                    if self._one(index, row, (number, index + 1)):
+                        break
+            return
         budget = [self.plain_left]
-        with self.http.stream(egress.HUB, parts, size=size) as stream:
+        with self.http.stream(egress.HUB, self._parts(number), size=size) as stream:
             _refuse_status(stream.status)
             for index, row in enumerate(rows(stream.blocks, path, self.needed, budget, self._check)):
                 if not index % 500:
@@ -500,20 +527,139 @@ class FileFetch(fetch.Fetch):
                 self._see(row)
                 if index < self.position[1]:
                     continue
-                self._take(index, row)
-                self.position = (number, index + 1)
-                self.looked += 1
-                if self.progress["found"] >= self.cap:
+                if self._one(index, row, (number, index + 1), stream):
                     break
-                if len(self.buffer) >= fetch.MAX_ROWS_PER_CHUNK or self.looked >= ROWS_LOOKED_PER_CHUNK:
-                    self._flush(self.position)
-                # after every chunk, also one that `_take` closed for its size
-                if self.progress["chunks"] != self.chunks_seen:
-                    self.chunks_seen = self.progress["chunks"]
-                    started = fetch.clock()
-                    self._wait_for_room()
-                    stream.allow(fetch.clock() - started)
         self.plain_left = budget[0]
+
+    def _parts(self, number):
+        repo, path = self.spec["repo_id"], self.paths[number]
+        return ["datasets", *repo.split("/"), "resolve", self.spec["revision_sha"], *path.split("/")]
+
+    def _one(self, index, row, position, stream=None):
+        """Take one row; True when there are enough. `stream`: the download that stands still meanwhile."""
+        if not self.looked % 500:
+            self._check()
+        self._take(index, row)
+        self.position = position
+        self.looked += 1
+        if self.progress["found"] >= self.cap:
+            return True
+        if len(self.buffer) >= fetch.MAX_ROWS_PER_CHUNK or self.looked >= ROWS_LOOKED_PER_CHUNK:
+            self._flush(self.position)
+        # after every chunk, also one that `_take` closed for its size
+        if self.progress["chunks"] != self.chunks_seen:
+            self.chunks_seen = self.progress["chunks"]
+            started = fetch.clock()
+            self._wait_for_room()
+            if stream:
+                stream.allow(fetch.clock() - started)
+        return False
+
+    # ---- parquet ----
+
+    def _parquet(self, number):
+        size = self.plan["sizes"][number]
+        return parquet.Reader(size, self.needed, partial(self._range, number), self._check)
+
+    def _range(self, number, first, length, opening):
+        """The bytes of one range of a file, within the budget of the job; at its end the job stops with what it
+        has. What is read to open a file (its footer) is kept, as far as there is room."""
+        self._check()
+        key = (number, first, length)
+        if key in self.footers:
+            yield self.footers[key]
+            return
+        left = MAX_DOWNLOAD_BYTES - self._text_bytes(self.plan["sizes"]) - self.progress["downloaded"]
+        if self.progress["ranges"] >= parquet.MAX_RANGE_REQUESTS or length > left:
+            raise fetch._Spent
+        if self.last_range is not None:
+            pause = self.last_range + parquet.RANGE_PACE_SECONDS - fetch.clock()
+            if pause > 0:
+                fetch.sleep(pause)
+        self.last_range = fetch.clock()
+        self.progress["ranges"] += 1
+        self.progress["downloaded"] += length
+        kept = bytearray() if opening and length <= self.footer_room else None
+        size = self.plan["sizes"][number]
+        with self.http.stream(egress.HUB, self._parts(number), size=size, part=(first, length)) as stream:
+            if stream.status != 206:
+                _refuse_status(stream.status)
+                raise viewer.Failure("bad_response")  # the whole file instead of the range
+            if stream.headers.get("content-range") != f"bytes {first}-{first + length - 1}/{size}":
+                raise viewer.Failure("bad_response")
+            for block in stream.blocks:
+                self._check()
+                if kept is not None:
+                    kept += block
+                started = fetch.clock()
+                yield block
+                stream.allow(fetch.clock() - started)
+        if kept is not None:
+            self.footers[key] = bytes(kept)
+            self.footer_room -= length
+
+    def _count_rows(self):
+        """The rows of every file, from their footers, and the calls of the sample over all of them."""
+        counts = []
+
+        def count(number):
+            with self._parquet(number) as reader:
+                counts.append(reader.rows)
+
+        try:
+            for number in range(len(self.paths)):
+                self._paced(partial(count, number))
+        except fetch._Spent:
+            raise viewer.Failure("timeout" if fetch.clock() > self.deadline else "files_too_large") from None
+        total = sum(counts)
+        calls = sampling.plan(self.options, total, parquet.MAX_PLANNED_CALLS) if total else []
+        self.plan.update(rows=counts, calls=calls)
+        self.dirs.write_state(self.key, "plan", self.plan)
+
+    def _sample_planned(self):
+        """`spread` and `random`. The calls of the plan are taken in rounds of as many rows as are still wanted, and
+        the rows of a round are read in the order of the files, so that a row group is read once a round. The position
+        of `progress.json` is (first call of the round, rows of the round that are done)."""
+        if "calls" not in self.plan:
+            self._count_rows()
+        calls = self.plan["calls"]
+        start, done = self.position
+        while start < len(calls) and self.progress["found"] < self.cap:
+            end = self.progress.get("round_end", 0)
+            if end <= start:
+                wanted, end = self.cap - self.progress["found"], start
+                while end < len(calls) and wanted > 0:
+                    wanted -= calls[end][1]
+                    end += 1
+                self.progress["round_end"] = end
+            self.position = (start, done)
+            self._paced(partial(self._read_round, start, end))
+            if self.progress["found"] < self.cap:
+                start, done = end, 0
+                self.position = (start, 0)
+
+    def _read_round(self, start, end):
+        """The rows of the calls `start` to `end`, from the position on."""
+        wanted = sorted((offset, offset + length) for offset, length in self.plan["calls"][start:end])
+        skip, before = self.position[1], 0
+        for number, count in enumerate(self.plan["rows"]):
+            ranges = []
+            for first, stop in wanted:
+                first, stop = max(first - before, 0), min(stop - before, count)
+                if first >= stop:
+                    continue
+                passed = min(skip, stop - first)  # done before: not read again
+                first, skip = first + passed, skip - passed
+                if first < stop:
+                    ranges.append([first, stop])
+            before += count
+            if not ranges:
+                continue
+            self.file_no = number
+            with self._parquet(number) as reader:
+                for index, row in reader.read(ranges):
+                    if self._one(index, row, (start, self.position[1] + 1)):
+                        return
 
     def _see(self, row):
         """A table says which columns it has in its header; the rows of the other formats show it."""
