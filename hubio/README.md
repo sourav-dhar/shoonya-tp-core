@@ -12,7 +12,7 @@ Tasks: `ping`, `inspect`, `preview`, `fetch`, `push`, `set_visibility`.
 | `hubio/redact.py` | takes query strings (signed CDN addresses) and tokens out of every log record |
 | `hubio/jobs.py` | job directories on the shared volume, disk budgets, chunk files, cancel flag |
 | `hubio/contract.py` | checks messages against `../hub-contract.json`, which the Django side shares |
-| `hubio/viewer.py` | `inspect` (commit, licence, gated, splits) and `preview` (first 20 rows) through the Hub API and the dataset viewer; an answer from another commit than the pinned one is not used |
+| `hubio/viewer.py` | `inspect` (commit, licence, gated, splits) and `preview` (first 20 rows) through the Hub API and the dataset viewer; an answer from another commit than the pinned one is not used. A dataset whose `/is-valid` says `viewer: false` (no `/rows`, even with a preview) has no splits here (and so has its files listed), whatever `/splits` names |
 | `hubio/columns.py` | the columns of a dataset from its `features`: label numbers as names, one level of nested columns flattened (`translation.en` to `translation_en`), name clashes suffixed; a row that would grow too large raises `RowTooLarge`. A fetch of rows must use it too |
 | `hubio/sampling.py` | which rows a fetch asks for: `head`, `spread` (random blocks) or `random`, from the seed and the row count alone |
 | `hubio/fetch.py` | the fetch of an import: paced calls within a budget, filters, chunk files, resume |
