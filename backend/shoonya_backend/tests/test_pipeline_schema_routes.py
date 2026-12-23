@@ -1211,6 +1211,10 @@ class RouteTableTests(SimpleTestCase):
                         "ProjectViewSet",
                         ["get"],
                     ),
+                    "projects/^(?P<pk>[0-9]+)/schema/disagreements/$": (
+                        "ProjectViewSet",
+                        ["get"],
+                    ),
                     "data/^instances/(?P<pk>[0-9]+)/columns/$": (
                         "DatasetInstanceViewSet",
                         ["get"],

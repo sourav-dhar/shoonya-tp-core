@@ -17,6 +17,9 @@ object of ours.
   POST /projects/<id>/schema/diff/   as publishing; 30/min per user. A dry run: nothing is stored
   GET  /projects/<id>/schema/stats/  ``can_edit_project``, archived or not; 30/min per user. Aggregates only
                                      (``schema_stats.py``), kept 5 minutes per project and form version
+  GET  /projects/<id>/schema/disagreements/
+                                     as the statistics; 30/min per user. Task numbers and question names only,
+                                     ``?after=<task id>&page_size=<1 to 100>``, a bounded number of tasks a request
 
 (``GET /data/instances/<id>/columns/`` is with the other dataset routes, ``dataset/views.py``.)
 
@@ -43,6 +46,7 @@ from shoonya_backend.scope import (
 from shoonya_backend.throttling import (
     GlobalUserThrottle,
     SchemaDiffThrottle,
+    SchemaDisagreementsThrottle,
     SchemaPreviewThrottle,
     SchemaPublishThrottle,
     SchemaStatsThrottle,
@@ -64,6 +68,8 @@ from .label_config_source import (
 from .models import ProjectSchemaVersion
 
 NO_SCHEMA_ERROR = {"message": "This project has no custom questions."}
+DISAGREEMENT_PAGE = 20
+MAX_DISAGREEMENT_PAGE = 100
 
 
 class BodyRefused(APIException):
@@ -363,6 +369,27 @@ class SchemaRoutesMixin:
             }
         )
 
+    def _answers_of(self, request):
+        """``(project, latest form version, None)`` for somebody who may read what annotators answered in a custom
+        project (whoever may edit it), else ``(None, None, the refusal)``."""
+        project = self.get_object()  # scoped: 404 outside the caller's projects
+        if not can_edit_project(request.user, project):
+            return (
+                None,
+                None,
+                Response(PERMISSION_ERROR, status=status.HTTP_403_FORBIDDEN),
+            )
+        version = None
+        if is_custom_project_type(project.project_type):
+            version = ProjectSchemaVersion.latest_for(project)
+        if version is None:
+            return (
+                None,
+                None,
+                Response(NO_SCHEMA_ERROR, status=status.HTTP_404_NOT_FOUND),
+            )
+        return project, version, None
+
     @action(
         detail=True,
         methods=["get"],
@@ -372,17 +399,33 @@ class SchemaRoutesMixin:
     )
     def schema_answer_stats(self, request, pk=None):
         """Answer counts, agreement, reviewer changes and median time of a custom project (spec B.9)."""
-        project = self.get_object()  # scoped: 404 outside the caller's projects
-        if not can_edit_project(request.user, project):
-            return Response(PERMISSION_ERROR, status=status.HTTP_403_FORBIDDEN)
-        version = None
-        if is_custom_project_type(project.project_type):
-            version = ProjectSchemaVersion.latest_for(project)
-        if version is None:
-            return Response(NO_SCHEMA_ERROR, status=status.HTTP_404_NOT_FOUND)
+        project, version, refusal = self._answers_of(request)
+        if refusal is not None:
+            return refusal
         key = "schema-stats:%d:%d" % (project.pk, version.version)
         answer = cache.get(key)
         if answer is None:
             answer = schema_stats.project_stats(project, version)
             cache.set(key, answer, schema_stats.CACHE_SECONDS)
         return Response(answer)
+
+    @action(
+        detail=True,
+        methods=["get"],
+        url_path="schema/disagreements",
+        url_name="schema-disagreements",
+        throttle_classes=[GlobalUserThrottle, SchemaDisagreementsThrottle],
+    )
+    def schema_disagreeing_tasks(self, request, pk=None):
+        """The tasks whose annotators answered differently, a page at a time (card P8-4)."""
+        project, version, refusal = self._answers_of(request)
+        if refusal is not None:
+            return refusal
+        after = parse_plain_id(request.query_params.get("after", 0))
+        size = parse_plain_id(request.query_params.get("page_size", DISAGREEMENT_PAGE))
+        if after is None or size is None or not 1 <= size <= MAX_DISAGREEMENT_PAGE:
+            return _refuse(
+                "after must be a task number, and page_size a number from 1 to %d."
+                % MAX_DISAGREEMENT_PAGE
+            )
+        return Response(schema_stats.disagreements(project, version, after, size))

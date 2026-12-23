@@ -21,6 +21,9 @@ One ``question_stats`` call has a fixed allowance for comparing texts (``MAX_DIS
 differ over at most ``MAX_DISTANCE_CHARS`` characters; past either, ``mean_edit_distance`` is ``None`` with the reason.
 A ``deadline`` leaves out, with the reason ``OUT_OF_TIME``, every agreement value not yet started when it passes.
 
+``disagreeing_questions(schema, annotations, field_texts, handed_in)`` names the questions of one task that its
+annotators answered differently (card P8-4), with the same idea of an answer as the measures above.
+
 Its input is what ``normalise.normalise_result`` returns, one dict per annotator. Choosing the annotations (annotator
 stage, submitted, projects with two or more annotators per task) is the caller's work.
 
@@ -443,6 +446,61 @@ def _changed(question, before, after):
     if question.type == "text" and before is not None and after is not None:
         return _comparable(before) != _comparable(after)
     return True
+
+
+def _differ(question, values, windows):
+    """Whether ``values``, ``(answer, handed in at)`` of two or more annotators, are not all one answer."""
+    if question.type != "multi_choice":
+        first = values[0][0]
+        return any(_changed(question, first, value) for value, _ in values[1:])
+    # an option differs when somebody ticked it and somebody who could have ticked it did not
+    for code in {code for value, _ in values for code in value}:
+        window = windows.get((question.name, code))
+        if any(
+            code not in value and (window is None or within(window, at))
+            for value, at in values
+        ):
+            return True
+    return False
+
+
+def disagreeing_questions(schema, annotations, field_texts, handed_in, windows=None):
+    """The names, in form order, of the questions of one task that two annotators answered differently.
+
+    ``annotations`` holds one ``normalise_result`` dict per annotator, ``handed_in`` when each was handed in, and
+    ``field_texts`` is the task data. ``windows`` maps ``(question name, None)`` or ``(question name, option code)``
+    to ``(since, until)`` for what was not in the form all along: whoever was not offered it is not read as having
+    left it empty.
+
+    As in ``question_stats``, only those who answered are compared, so a question one annotator left empty is not a
+    disagreement (nothing ticked and an unchanged pre-filled box are answers). A removed question is not compared, and
+    neither is free text without a pre-fill: two people are not expected to write the same comment.
+    """
+    if not isinstance(schema, Schema):
+        raise TypeError("disagreeing_questions takes a parsed Schema")
+    windows = windows or {}
+    names = []
+    for question in compared_questions(schema):
+        window = windows.get((question.name, None))
+        values = []
+        for answers, at in zip(annotations, handed_in):
+            stored = answers.get(question.name) is not None
+            if window is None or stored or within(window, at):
+                value = _answer_of(question, answers, field_texts or {})
+                if value is not None:
+                    values.append((value, at))
+        if len(values) > 1 and _differ(question, values, windows):
+            names.append(question.name)
+    return names
+
+
+def compared_questions(schema):
+    """The questions ``disagreeing_questions`` looks at."""
+    return [
+        question
+        for question in schema.questions
+        if not question.retired and (question.type != "text" or question.prefill_field)
+    ]
 
 
 def reviewer_change_rates(schema, pairs):

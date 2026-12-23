@@ -26,7 +26,8 @@ URL = "/projects/%d/schema/disagreements/"
 
 OPTIONS = [{"code": "a", "label": "A"}, {"code": "b", "label": "B"}]
 FORM = {
-    "version": 1,
+    "format": 1,
+    "title": "Every kind of question",
     "fields": [
         {"name": "text", "source": "text", "title": "Text", "type": "text"},
     ],
@@ -211,9 +212,7 @@ class AccessTests(DisagreementCase):
         self.assertEqual(self.client_for(self.other_owner).get(url).status_code, 404)
 
     def test_requests_are_limited_per_account(self):
-        with mock.patch.object(
-            throttling.SchemaDisagreementsThrottle, "rate", "2/min"
-        ):
+        with mock.patch.object(throttling.SchemaDisagreementsThrottle, "rate", "2/min"):
             codes = [
                 self.client_for(self.owner).get(self.url).status_code for _ in range(3)
             ]

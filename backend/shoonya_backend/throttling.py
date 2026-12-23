@@ -207,6 +207,13 @@ class SchemaStatsThrottle(_UserRateThrottle):
     rate = os.getenv("SCHEMA_STATS_THROTTLE", "30/min")
 
 
+class SchemaDisagreementsThrottle(_UserRateThrottle):
+    """A page of the disagreement list may read thousands of tasks, and is not cached."""
+
+    scope = "schema_disagreements"
+    rate = os.getenv("SCHEMA_DISAGREEMENTS_THROTTLE", "30/min")
+
+
 class HubJobThrottle(_UserRateThrottle):
     """Each new hub job makes hub-io call Hugging Face, whose limits the whole server shares."""
 
