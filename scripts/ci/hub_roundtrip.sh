@@ -4,10 +4,15 @@
 # end. Also: the `hub_import` command, an import of raw files of a dataset without a viewer, a killed worker whose job
 # is resumed, and a cancel.
 #
+# Then an export of the imported records: built by celery-hub and pushed by hub-io into a made-up private repository
+# (`manage.py hub_push`), with a made-up write token.
+#
 #   sh scripts/ci/hub_roundtrip.sh            # from the repository root; `down -v` afterwards is the caller's job
 #
 # COMPOSE overrides the compose command (another project name or extra files).
 set -eu
+# the namespace of the made-up repositories, for Django and hub-io alike
+export HUB_EXPORT_NAMESPACES=test-space
 COMPOSE=${COMPOSE:-docker compose -f docker-compose-test.yml}
 worker=
 
@@ -76,4 +81,13 @@ stop_hubio
 
 start_hubio -e FAKE_PACE_SECONDS=1
 step cancel
+stop_hubio
+
+# an export of the records hub_import saved, pushed into a made-up private repository
+start_hubio -e HUB_WRITE_TOKEN=made-up-write-token-for-the-round-trip -e HUB_EXPORT_NAMESPACES=test-space
+ids=$(step build_export | tail -n 1)
+exporter=${ids% *}
+export_id=${ids#* }
+$COMPOSE run --rm -T web python manage.py hub_push "$export_id" --as-user "$exporter" --timeout 120
+step export_done
 echo "hub round trip: ok"

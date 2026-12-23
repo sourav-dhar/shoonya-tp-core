@@ -1,6 +1,7 @@
 """The statistics of a custom project's answers (design spec B.9, card P3-4b): ``GET /projects/<id>/schema/stats/``.
 
-The maths is ``annotation_schema/agreement.py``; this module chooses what goes into it.
+The maths is ``annotation_schema/agreement.py``; this module chooses what goes into it. It also lists the tasks
+whose annotators answered differently (``disagreements``, at the end).
 
 * **Answers, counts, agreement, time**: the annotations of the annotation stage that are handed in (``labeled``). A
   draft, a skipped one and one sent back and not yet handed in again are not answers. An answer that was sent back and
@@ -18,6 +19,9 @@ The maths is ``annotation_schema/agreement.py``; this module chooses what goes i
 * **When handed in** is ``annotated_at``, the first time: work sent back and handed in again keeps it, so it counts
   for the form of the first time and not for a question added in between, unless it holds an answer to it.
 
+* **Suggestions**: for a question with a ``suggestion_field``, over every task, answered or not: ``tasks``, how many
+  show a suggestion, and ``ignored``, how many values of the column are not an answer of the question (card P8-1).
+
 The answer is aggregate: no user, task, record or text is in it.
 
 **Bounds.** Tasks are read ``BATCH`` at a time, in task order, with three queries a batch. Reading stops after
@@ -30,7 +34,7 @@ import dataclasses
 import statistics
 import time
 
-from django.db.models import Q
+from django.db.models import Count, F, Func, Q, TextField, Value
 from django.utils import timezone
 
 from tasks.models import (
@@ -47,12 +51,15 @@ from tasks.models import (
 from .annotation_schema.agreement import (
     MIN_TASKS,
     OUT_OF_TIME,
+    compared_questions,
+    disagreeing_questions,
     question_stats,
     reviewer_change_rates,
     within,
 )
 from .annotation_schema.normalise import normalise_result
 from .annotation_schema.spec import CHOICE_TYPES
+from .annotation_schema.suggestions import suggestion_of
 from .models import ProjectSchemaVersion
 
 CACHE_SECONDS = 300
@@ -64,6 +71,10 @@ BUDGET_SECONDS = 20.0
 COMPARE_SECONDS = 10.0
 #: a longer recorded time is a fault of the client, not work
 MAX_SECONDS = 30 * 24 * 3600
+#: the list of disagreements: tasks read at a time, at most per request, and after how long no more are started
+DISAGREEMENT_BATCH = 200
+MAX_SCANNED = 5000
+DISAGREEMENT_SECONDS = 10.0
 
 _ACCEPTED_REVIEWS = (
     ACCEPTED,
@@ -78,6 +89,11 @@ def _submitted():
         parent_annotation__isnull=True,
         annotation_status=LABELED,
     )
+
+
+def _needs_data(schema):
+    """The task data holds whole documents: read only when an answer cannot be read without it."""
+    return any(q.prefill_field or q.labels for q in schema.questions)
 
 
 def _size(answers):
@@ -120,8 +136,7 @@ def _read(project, schema):
         .values_list("task_id", flat=True)
         .distinct()
     )
-    # the task data holds whole documents: read only when an answer cannot be read without it
-    needs_data = any(q.prefill_field or q.labels for q in schema.questions)
+    needs_data = _needs_data(schema)
     prefill_keys = ["f_" + q.prefill_field for q in schema.questions if q.prefill_field]
     for start in range(0, len(task_ids), BATCH):
         if start and time.monotonic() >= deadline:
@@ -196,7 +211,7 @@ def _read(project, schema):
 
 
 def _windows(project, version):
-    """When a question, ``(name, None)``, or an option, ``(name, code)``, was in the form: ``{key: (since, until)}``
+    """When a question, ``(name, None)``, or an option or span label, ``(name, code)``, was in the form: ``{key: (since, until)}``
     for those that were not from the first version to this one. ``since`` is its latest appearance (one taken out
     before the first annotation may have been put back), ``until`` when it was retired or deprecated."""
     since, until, before = {}, {}, None
@@ -210,7 +225,7 @@ def _windows(project, version):
         now = {}
         for question in schema["questions"]:
             now[question["name"], None] = question.get("retired")
-            for option in question.get("options") or ():
+            for option in question.get("options") or question.get("labels") or ():
                 now[question["name"], option["code"]] = option.get("deprecated")
         for key, gone in now.items():
             if before is not None and key not in before:
@@ -224,10 +239,8 @@ def _windows(project, version):
     return {key: (since.get(key), until.get(key)) for key in {*since, *until}}
 
 
-def _compare(schema, read, windows):
-    """``(question_stats, reviewer_change_rates)`` for every question of ``schema``. A question added or retired
-    on the way is measured by itself, over the annotations it was asked of or that answer it."""
-    deadline = time.monotonic() + COMPARE_SECONDS
+def _option_windows(windows):
+    """The windows of the options that have one of their own."""
     options = {}
     for (name, code), (since, until) in windows.items():
         if code is None:
@@ -236,6 +249,14 @@ def _compare(schema, read, windows):
             since = None  # it came with its question: the question's window covers that
         if since or until:
             options[name, code] = (since, until)
+    return options
+
+
+def _compare(schema, read, windows):
+    """``(question_stats, reviewer_change_rates)`` for every question of ``schema``. A question added or retired
+    on the way is measured by itself, over the annotations it was asked of or that answer it."""
+    deadline = time.monotonic() + COMPARE_SECONDS
+    options = _option_windows(windows)
 
     def measure(questions, keep):
         part = dataclasses.replace(schema, questions=tuple(questions))
@@ -300,13 +321,55 @@ def _options(question, counts):
     ]
 
 
+def _suggestion_counts(project, schema):
+    """``({question name: {"tasks", "ignored"}}, whether every task was read)`` for the questions that take a
+    suggestion. Only the values named are taken out of the task data, which holds whole documents."""
+    questions = [
+        q for q in schema.questions if q.suggestion_field is not None and not q.retired
+    ]
+    counts = {q.name: {"tasks": 0, "ignored": 0} for q in questions}
+    if not questions:
+        return counts, True
+    keys = ["f_" + q.suggestion_field for q in questions]
+    columns = {
+        "value_%d" % index: Func(
+            F("data"),
+            Value(key),
+            template="(%(expressions)s)",
+            arg_joiner=" ->> ",
+            output_field=TextField(),
+        )
+        for index, key in enumerate(keys)
+    }
+    rows = (
+        Task.objects.filter(project_id=project)
+        .order_by("pk")
+        .annotate(**columns)
+        .values_list(*columns)
+    )
+    deadline = time.monotonic() + BUDGET_SECONDS
+    for number, row in enumerate(rows.iterator(chunk_size=BATCH)):
+        # every task: one bad column can take milliseconds to read
+        if number and time.monotonic() >= deadline:
+            return counts, False
+        data = dict(zip(keys, row))
+        for question in questions:
+            found = suggestion_of(question, data, offered_only=True)
+            counts[question.name]["tasks"] += found.value is not None
+            counts[question.name]["ignored"] += found.ignored
+    return counts, True
+
+
 def project_stats(project, version):
     """The answer of the route, for the form in ``version``."""
     schema = version.parsed()
     read = _read(project, schema)
     stats, rates = _compare(schema, read, _windows(project, version))
-    complete = read.complete and not any(
-        _out_of_time(found["agreement"]) for found in stats.values()
+    suggestions, all_counted = _suggestion_counts(project, schema)
+    complete = (
+        read.complete
+        and all_counted
+        and not any(_out_of_time(found["agreement"]) for found in stats.values())
     )
     questions = []
     for question in schema.questions:
@@ -331,6 +394,8 @@ def project_stats(project, version):
                 "review": review,
             }
         )
+        if question.name in suggestions:
+            questions[-1]["suggestions"] = suggestions[question.name]
     return {
         "schema_version": version.version,
         "generated_at": timezone.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -344,4 +409,105 @@ def project_stats(project, version):
             round(statistics.median(read.seconds), 1) if read.seconds else None
         ),
         "questions": questions,
+    }
+
+
+def _condition_changes(project, version):
+    """``{question name: when its display condition last changed}``. Whoever answered before that may not have been
+    shown a question that today's condition would show them."""
+    changed, before = {}, {}
+    for created_at, schema in (
+        ProjectSchemaVersion.objects.filter(
+            project=project, version__lte=version.version
+        )
+        .order_by("version")
+        .values_list("created_at", "schema_json")
+    ):
+        for question in schema["questions"]:
+            name, condition = question["name"], question.get("visible_when")
+            if name in before and before[name] != condition:
+                changed[name] = created_at
+            before[name] = condition
+    return changed
+
+
+def _task_disagreements(schema, mine, task_ids, windows):
+    """``(task id, number of annotators, question names)`` for each of ``task_ids``, in order; two queries."""
+    rows = {}
+    for row in (
+        mine.filter(task_id__in=task_ids)
+        .order_by("task_id", "pk")
+        .values("task_id", "result", "annotated_at", "created_at")
+    ):
+        rows.setdefault(row["task_id"], []).append(row)
+    data = {}
+    if _needs_data(schema):
+        data = dict(Task.objects.filter(pk__in=task_ids).values_list("pk", "data"))
+    for task_id in task_ids:
+        found = rows.get(task_id, [])
+        texts = data.get(task_id)
+        texts = texts if isinstance(texts, dict) else {}
+        names = disagreeing_questions(
+            schema,
+            [normalise_result(schema, row["result"], texts) for row in found],
+            texts,
+            [row["annotated_at"] or row["created_at"] for row in found],
+            windows,
+        )
+        yield task_id, len(found), names
+
+
+def disagreements(project, version, after, page_size):
+    """The answer of ``GET /projects/<id>/schema/disagreements/`` (card P8-4): up to ``page_size`` tasks with an id
+    above ``after`` whose annotators (answers as for the statistics) differ on a question of the form in ``version``.
+
+    Which tasks disagree is not stored, so the tasks with two or more answers are read in id order, at most
+    ``MAX_SCANNED`` of them and no new batch after ``DISAGREEMENT_SECONDS``. ``next`` is the id to ask after for the
+    rest, ``None`` when there is none; a page may therefore hold fewer tasks, or none, and still have a ``next``.
+    ``checked`` is how many tasks this answer read."""
+    schema = version.parsed()
+    windows = _windows(project, version)
+    windows = {
+        **{key: window for key, window in windows.items() if key[1] is None},
+        **_option_windows(windows),
+    }
+    for name, at in _condition_changes(project, version).items():
+        since, until = windows.get((name, None), (None, None))
+        windows[name, None] = (max(since or at, at), until)
+    deadline = time.monotonic() + DISAGREEMENT_SECONDS
+    mine = Annotation.objects.filter(_submitted(), task__project_id=project)
+    # looked up once; one more than may be read, to know whether another follows
+    ids = list(
+        mine.filter(task_id__gt=after)
+        .values("task_id")
+        .annotate(answers=Count("pk"))
+        .filter(answers__gte=2)
+        .order_by("task_id")
+        .values_list("task_id", flat=True)[: MAX_SCANNED + 1]
+    )
+    tasks, checked, cursor = [], 0, after
+    for start in range(0, min(len(ids), MAX_SCANNED), DISAGREEMENT_BATCH):
+        if start and time.monotonic() >= deadline:
+            break
+        batch = ids[start : min(start + DISAGREEMENT_BATCH, MAX_SCANNED)]
+        for task_id, count, names in _task_disagreements(schema, mine, batch, windows):
+            cursor = task_id
+            checked += 1
+            if names:
+                tasks.append(
+                    {"task_id": task_id, "annotations": count, "questions": names}
+                )
+            if len(tasks) >= page_size:
+                break
+        if len(tasks) >= page_size:
+            break
+    more = bool(ids) and cursor < ids[-1]
+    return {
+        "schema_version": version.version,
+        "questions": [
+            {"name": q.name, "title": q.title} for q in compared_questions(schema)
+        ],
+        "tasks": tasks,
+        "checked": checked,
+        "next": cursor if more else None,
     }
