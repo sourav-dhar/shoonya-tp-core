@@ -499,6 +499,30 @@ class ValidationTests(HubCase):
             },
         )
 
+    def test_a_small_sample_is_still_spread_over_several_blocks(self):
+        # the screen says "Blocks of neighbouring rows from all over the split": with blocks of 100 rows, a sample of
+        # 100 rows or fewer was one block
+        self.done_inspect()
+        base = {"license_acknowledged": True}
+        filters = [{"column": "n", "op": "min", "value": 1}]
+        for extra, block_size in (
+            ({"row_cap": 1}, 1),
+            ({"row_cap": 50}, 5),
+            ({"row_cap": 100}, 10),
+            ({"row_cap": 101}, 11),
+            ({"row_cap": 991}, 100),
+            ({"row_cap": 20000}, 100),
+            ({"row_cap": 50, "block_size": 100}, 100),  # what is asked for is kept
+            # a filter leaves rows out, and the calls of one job are limited: small blocks would cover less of the split
+            ({"row_cap": 50, "filters": filters}, 100),
+        ):
+            with self.subTest(options=extra):
+                response = self.post(self.owner, self.import_body(options=dict(base, **extra)))
+                self.assertEqual(response.status_code, 201, response.content)
+                # the organisation's next import starts when this one is gone
+                HubImportJob.objects.filter(pk=response.data["id"]).delete()
+                self.assertEqual(response.data["options"]["block_size"], block_size)
+
     def test_row_cap(self):
         self.done_inspect()
         for bad in (20001, 10**12, 0, -1, 1.5, 10.0, True, "100", None):

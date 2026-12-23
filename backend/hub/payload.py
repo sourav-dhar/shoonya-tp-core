@@ -28,6 +28,8 @@ FILTER_OPS = ("min", "max", "len_min", "len_max", "equals")
 MAX_FILTERS = 10
 MAX_BLOCK_SIZE = 1000
 DEFAULT_BLOCK_SIZE = 100
+#: the blocks a small `spread` sample is made of, when no block size is asked for
+SPREAD_BLOCKS = 10
 #: where an import reads: the dataset viewer (the default), or the repository's own data files
 SOURCES = ("viewer", "files")
 MAX_NEAR_DISTANCE = 6
@@ -174,6 +176,15 @@ def _mapping(value):
     return dict(value)
 
 
+def _default_block_size(row_cap, filters):
+    """A sample smaller than ``SPREAD_BLOCKS`` whole blocks is made of smaller ones, so that `spread` still takes it
+    from that many places and not from one. Not with a filter: the calls of a job are limited, and small blocks would
+    look at less of the split."""
+    if filters:
+        return DEFAULT_BLOCK_SIZE
+    return min(DEFAULT_BLOCK_SIZE, -(-row_cap // SPREAD_BLOCKS))
+
+
 def _options(value):
     _only_keys(
         value,
@@ -215,11 +226,6 @@ def _options(value):
     )
     seed = value["seed"] if "seed" in value else secrets.randbelow(2**31)
     _need(_integer(seed, 0, MAX_NUMBER), "options.seed must be a whole number from 0.")
-    block_size = value.get("block_size", DEFAULT_BLOCK_SIZE)
-    _need(
-        _integer(block_size, 1, MAX_BLOCK_SIZE),
-        "options.block_size must be a whole number from 1 to %d." % MAX_BLOCK_SIZE,
-    )
     filters = value.get("filters", [])
     _need(
         isinstance(filters, list) and len(filters) <= MAX_FILTERS,
@@ -227,6 +233,11 @@ def _options(value):
     )
     for entry in filters:
         _filter(entry)
+    block_size = value.get("block_size", _default_block_size(row_cap, filters))
+    _need(
+        _integer(block_size, 1, MAX_BLOCK_SIZE),
+        "options.block_size must be a whole number from 1 to %d." % MAX_BLOCK_SIZE,
+    )
     made = {
         "row_cap": row_cap,
         "mode": mode,

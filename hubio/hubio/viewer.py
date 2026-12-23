@@ -47,7 +47,7 @@ MESSAGES = {
     "Try again later.",
     "bad_response": "Hugging Face gave an answer that could not be read.",
     "too_large": "The answer of Hugging Face is too large.",
-    "bad_mapping": "A column named in the mapping or in a filter is not in this dataset. Preview the dataset again.",
+    "bad_mapping": "A column named in the mapping or in a filter is not in this dataset. Check the column names.",
     "storage": "The storage for imports is full. Try again later.",
     "cancelled": "The job was cancelled.",
     "network": "Hugging Face could not be reached. Try again later.",
