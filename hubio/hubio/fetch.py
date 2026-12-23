@@ -197,15 +197,15 @@ class Fetch:
             counts["errors"] += 1
             return
         try:
-            flat = columns.flatten(self.columns, row)
-            if not all(_passes(flat.get(f["column"]), f["op"], f["value"]) for f in self.filters):
+            flat = self._flatten(row)
+            if not self._kept(flat):
                 counts["filtered_out"] += 1
                 return
             cells, replaced = {}, 0
             for name in self.written:
                 cells[name], found = _clean(flat.get(name))
                 replaced += found
-            made = {"row_index": index, "cells": cells}
+            made = self._made(index, cells)
             data = chunk_line(made).encode("utf-8")
         except (columns.RowTooLarge, TypeError, ValueError, RecursionError):
             data = None
@@ -225,6 +225,15 @@ class Fetch:
         self.buffered += len(data)
         self.counts["replaced_characters"] += replaced
         self.progress["found"] += 1
+
+    def _flatten(self, row):
+        return columns.flatten(self.columns, row)
+
+    def _kept(self, flat):
+        return all(_passes(flat.get(f["column"]), f["op"], f["value"]) for f in self.filters)
+
+    def _made(self, index, cells):
+        return {"row_index": index, "cells": cells}
 
     def _empty_chunk(self):
         self.buffer, self.buffered = [], 0
@@ -283,11 +292,14 @@ class Fetch:
             if number - self.since >= CALLS_PER_CHUNK:
                 self._flush(self.position)
 
-    def run(self):
-        """Fetch, and return the summary of `hub.tasks.fetch_finished`."""
+    def _check_source(self):
         sha = viewer.current_sha(self.http, self.spec["repo_id"])
         if sha != self.spec["revision_sha"]:
             raise viewer.Failure("source_changed")
+
+    def run(self):
+        """Fetch, and return the summary of `hub.tasks.fetch_finished`."""
+        self._check_source()
         self._start()
         self.position = (self.progress["next_call"], self.progress["next_row"])
         try:
@@ -301,6 +313,6 @@ class Fetch:
             raise
         self._flush(self.position)
         summary = {"requested": self.cap, "found": self.progress["found"], "chunks": self.progress["chunks"]}
-        if self.plan["partial"]:
+        if self.plan.get("partial"):
             summary["partial"] = True
         return summary

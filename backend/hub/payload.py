@@ -28,6 +28,8 @@ FILTER_OPS = ("min", "max", "len_min", "len_max", "equals")
 MAX_FILTERS = 10
 MAX_BLOCK_SIZE = 1000
 DEFAULT_BLOCK_SIZE = 100
+#: where an import reads: the dataset viewer (the default), or the repository's own data files, read from their start
+SOURCES = ("viewer", "files")
 MAX_NEAR_DISTANCE = 6
 DEFAULT_NEAR_DISTANCE = 3
 #: the largest integer every JSON reader keeps exact
@@ -44,8 +46,9 @@ _UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
 _DEFS = contract.load()["$defs"]
 _SCHEMAS = {
     name: jsonschema.Draft7Validator({"$defs": _DEFS, **_DEFS[name]})
-    for name in ("repo_id", "revision", "config", "split", "name", "record_key")
+    for name in ("repo_id", "revision", "config", "split", "name", "record_key", "file_path")
 }
+MAX_FILES = _DEFS["fetch_spec"]["properties"]["files"]["maxItems"]
 
 
 class Refused(ValueError):
@@ -91,6 +94,10 @@ def clean(data):
         "kind must be inspect, preview or import.",
     )
     required = _REQUIRED[kind]
+    options = data.get("options")
+    if kind == HubImportJob.IMPORT and isinstance(options, dict) and options.get("source") == "files":
+        # files have no config and no split
+        required = tuple(key for key in required if key not in ("config", "split"))
     _only_keys(data, required + ("revision",), "The request")
     missing = [key for key in required if key not in data]
     _need(not missing, "Missing: %s." % ", ".join(missing))
@@ -178,9 +185,15 @@ def _options(value):
             "filters",
             "dedupe",
             "license_acknowledged",
+            "source",
+            "files",
         ),
         "options",
     )
+    source = value.get("source", "viewer")
+    _need(isinstance(source, str) and source in SOURCES, "options.source must be viewer or files.")
+    files = _files(value) if source == "files" else None
+    _need(source == "files" or "files" not in value, "options.files needs options.source files.")
     _need(
         value.get("license_acknowledged") is True,
         "Acknowledge the licence of the source (options.license_acknowledged) to import.",
@@ -190,11 +203,12 @@ def _options(value):
         _integer(row_cap, 1, limits.max_rows()),
         "options.row_cap must be a whole number from 1 to %d." % limits.max_rows(),
     )
-    mode = value.get("mode", "spread")
+    mode = value.get("mode", "spread" if files is None else "head")
     _need(
         isinstance(mode, str) and mode in MODES,
         "options.mode must be head, random or spread.",
     )
+    _need(files is None or mode == "head", "Files are read from their start: options.mode must be head.")
     seed = value["seed"] if "seed" in value else secrets.randbelow(2**31)
     _need(_integer(seed, 0, MAX_NUMBER), "options.seed must be a whole number from 0.")
     block_size = value.get("block_size", DEFAULT_BLOCK_SIZE)
@@ -209,7 +223,7 @@ def _options(value):
     )
     for entry in filters:
         _filter(entry)
-    return {
+    made = {
         "row_cap": row_cap,
         "mode": mode,
         "seed": seed,
@@ -218,6 +232,20 @@ def _options(value):
         "dedupe": _dedupe(value.get("dedupe", {})),
         "license_acknowledged": True,
     }
+    if files is not None:
+        made.update(source=source, files=files)
+    return made
+
+
+def _files(value):
+    files = value.get("files")
+    _need(
+        isinstance(files, list) and 1 <= len(files) <= MAX_FILES,
+        "options.files must name 1 to %d files." % MAX_FILES,
+    )
+    _need(all(_fits("file_path", path) for path in files), "options.files has a path that cannot be read.")
+    _need(len(set(files)) == len(files), "options.files names a file twice.")
+    return files
 
 
 def _filter(entry):

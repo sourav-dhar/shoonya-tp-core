@@ -1,6 +1,7 @@
 """Loading one chunk of fetched rows into the job's ``DocumentRecord`` dataset (card P4-1b, design spec C.5).
 
-A line is ``{"row_index": n, "cells": {source column: value}}`` (``chunk_row`` of hub-contract.json). The keys, the
+A line is ``{"row_index": n, "cells": {source column: value}}`` (``chunk_row`` of hub-contract.json), in an import of
+files with ``"file"``, which of the job's files the row is from; ``row_index`` is then its number in that file. The keys, the
 language and the limits come from the job in the database, never from the file. A row is skipped when
 
 * the same row of the same source is in a dataset already (``source_key``, counted in ``already_imported``): a
@@ -66,10 +67,26 @@ class NearIndex:
         )
 
 
-def source_key(dataset_id, job, row_index):
-    """The same row of the same source for the same dataset has the same key."""
-    name = [dataset_id, job.repo_id, job.revision_sha, job.config, job.split, row_index]
-    return hashlib.sha256(("hf:" + json.dumps(name)).encode("utf-8")).hexdigest()
+def source_key(dataset_id, job, row_index, path=None):
+    """The same row of the same source for the same dataset has the same key. ``path`` is that of the file of an import
+    of files: whichever other files are chosen with it, its rows keep their keys."""
+    if path is None:
+        kind, name = "hf:", [dataset_id, job.repo_id, job.revision_sha, job.config, job.split, row_index]
+    else:
+        kind, name = "hf-file:", [dataset_id, job.repo_id, job.revision_sha, path, row_index]
+    return hashlib.sha256((kind + json.dumps(name)).encode("utf-8")).hexdigest()
+
+
+def _path_of(job, row):
+    """``(whether the row fits the job, the path of its file)``. The path comes from the job in the database: hub-io
+    only says which of them."""
+    files = job.options_json.get("files")
+    if not files:
+        return "file" not in row, None
+    number = row.get("file")
+    if type(number) is not int or not 0 <= number < len(files):
+        return False, None
+    return True, files[number]
 
 
 def _whole_number(digits):
@@ -122,6 +139,9 @@ def _unstorable(value):
 def _record(job, dataset, row):
     """``(unsaved record, replaced characters, cells cut)`` for a row, or None when it cannot be a record."""
     mapping, cells = job.mapping_json, row["cells"]
+    fits, path = _path_of(job, row)
+    if not fits:
+        return None
     fields, cleaned = {}, {}
     replaced = cut = 0
     try:
@@ -140,12 +160,12 @@ def _record(job, dataset, row):
     text = fields.get(TEXT_KEY)
     if not text or not text.strip() or document_records.fields_problems(fields):
         return None
+    where = {"config": job.config, "split": job.split} if path is None else {"file": path}
     source = {
         "kind": "hf",
         "repo_id": job.repo_id,
         "revision_sha": job.revision_sha,
-        "config": job.config,
-        "split": job.split,
+        **where,
         "row_index": row["row_index"],
         "license": job.source_license,
         "job_id": job.pk,
@@ -157,7 +177,7 @@ def _record(job, dataset, row):
         language=mapping["language"],
         fields_json=fields,
         external_id="" if external_id is None else str(external_id)[:MAX_EXTERNAL_ID],
-        source_key=source_key(dataset.pk, job, row["row_index"]),
+        source_key=source_key(dataset.pk, job, row["row_index"], path),
         source_json=source,
     )
     return record, replaced, cut

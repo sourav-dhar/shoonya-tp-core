@@ -59,6 +59,7 @@ _SOURCE_KEYS = (
     ("revision_sha", "revision"),
     ("config", "config"),
     ("split", "split"),
+    ("file", "file"),
     ("row_index", "row_index"),
     ("license", "license"),
     ("cleaned", "cleaned"),

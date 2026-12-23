@@ -13,9 +13,10 @@ no version yet shows a placeholder.
 
 from contextlib import contextmanager
 
-from django.db import transaction
+from django.db import connection, transaction
 
-from .annotation_schema.changes import changes_between
+from . import schema_usage
+from .annotation_schema import evolution
 from .annotation_schema.generator import generate_label_config
 from .annotation_schema.spec import Schema, canonical_dict, parse_schema
 from .annotation_schema.task_data import task_data_for
@@ -167,6 +168,40 @@ def schema_write_lock(project):
         yield
 
 
+def lock_answers(project, task_id):
+    """In a transaction, before an annotation of a task of a custom project is written: hold the project row against
+    a publish (shared: saves of other tasks go on) and the task's annotations against another save (in the order of
+    their ids, so that two saves cannot deadlock). What is read after this is what the write is made from."""
+    from tasks.models import Annotation
+
+    from .models import Project
+
+    quote = connection.ops.quote_name
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT 1 FROM %s WHERE %s = %%s FOR SHARE"
+            % (quote(Project._meta.db_table), quote(Project._meta.pk.column)),
+            [project.pk],
+        )
+    list(
+        Annotation.objects.select_for_update(no_key=True)
+        .filter(task_id=task_id)
+        .order_by("pk")
+        .values_list("pk", flat=True)
+    )
+
+
+@contextmanager
+def answers_write_lock(project, task_id):
+    """``lock_answers`` in a transaction of its own. Nothing is done for another project type."""
+    if not is_custom_project_type(project.project_type):
+        yield
+        return
+    with transaction.atomic():
+        lock_answers(project, task_id)
+        yield
+
+
 def _readable_records(project, record_ids):
     """The records a task of ``project`` may be built from: records of the project's own datasets that are not
     withdrawn. A task may name another record (added by hand, or an old row): that one is not read."""
@@ -252,23 +287,27 @@ def publish_next_schema_version(
 ):
     """Publish ``schema`` as the version after ``expected_version`` of a custom project (design spec B.5).
 
-    Raises ``SchemaError`` for a schema the validator refuses (the server's own marks are refused too) and
-    ``PublishConflict`` when ``expected_version`` is not the active version, or when the project has an annotation
-    (which changes are allowed after that is card P1-5's job). Before the first annotation every change is allowed,
-    and the data of the existing tasks is written again when the fields changed.
+    Raises ``SchemaError`` for a schema the validator refuses (the server's own marks are refused too),
+    ``PublishConflict`` when ``expected_version`` is not the active version and ``evolution.EvolutionRefused`` for a
+    change that the project's annotations do not allow. Before the first annotation every change is allowed, and the
+    data of the existing tasks is written again when the fields changed. After it what is removed is kept in the stored
+    schema as retired or deprecated, and the tasks are not touched: stored marks index their texts.
 
     ``require_new_columns()`` is called when the new version reads a record column the active one does not; it
     raises if the publisher may not read the records, and nothing is stored."""
-    from tasks.models import Annotation, Task
+    from tasks.models import Task
 
     from .models import Project, ProjectSchemaVersion
 
     if not is_custom_project_type(project.project_type):
         raise ValueError("Only a custom project has a schema.")
     parsed = parse_schema(schema)
-    xml = generate_label_config(parsed)
-    # One publish (or task creation) at a time for this project.
-    locked = Project.objects.select_for_update().get(pk=project.pk)
+    # the draft on its own, before anything is locked
+    generate_label_config(parsed)
+    # One publish, task creation or save of an answer at a time for this project (``lock_answers``). "no key": what
+    # only refers to the project row (a foreign key check in a pull) is not held up, so it cannot deadlock with the
+    # task locks below.
+    locked = Project.objects.select_for_update(no_key=True).get(pk=project.pk)
     previous = ProjectSchemaVersion.latest_for(locked)
     current = 0 if previous is None else previous.version
     if expected_version != current:
@@ -282,36 +321,40 @@ def publish_next_schema_version(
     # asked under the project lock, so ``previous`` is the version that is really being replaced
     if set(new_sources.values()) - set(old_sources.values()):
         require_new_columns()
-    annotated = Annotation.objects.filter(task__project_id=locked)
-    refusal = PublishConflict(
-        "This project already has annotations (a task someone has taken counts). "
-        "Changing the questions after that is not supported yet.",
-        current,
-    )
-    # asked first without a lock, so that a project in use is not locked task by task only to be refused
-    if annotated.exists():
-        raise refusal
-    # then lock the tasks and ask again: a request that changes a task, or commits an annotation on one, now waits
     list(
         Task.objects.select_for_update()
         .filter(project_id=locked)
         .values_list("pk", flat=True)
     )
-    if annotated.exists():
-        raise refusal
-    changes = None
+    annotated = schema_usage.has_annotations(locked)
+    stored, changes = parsed, None
     if previous is not None:
-        changes = changes_between(previous.schema_json, proposed)
+        before = previous.parsed()
+        # read under the locks: no save can add a mark between this and the commit
+        used = schema_usage.labels_in_use(locked, before) if annotated else set()
+        stored = evolution.apply(before, parsed, annotated, used)
+        changes = [
+            {"kind": change.kind, "path": change.path}
+            for change in evolution.diff(before, parsed, annotated, used)
+        ]
+    elif annotated:
+        raise PublishConflict(
+            "This project has annotations and no questions: it cannot be given any.",
+            current,
+        )
+    xml = generate_label_config(stored)
     version = _store_version(
-        locked, current + 1, parsed, xml, user, changes_json=changes
+        locked, current + 1, stored, xml, user, changes_json=changes
     )
-    if previous is None or _task_shape(previous.schema_json) != _task_shape(proposed):
+    if not annotated and (
+        previous is None or _task_shape(previous.schema_json) != _task_shape(proposed)
+    ):
         unchanged = [
             name
             for name, source in new_sources.items()
             if old_sources.get(name) == source
         ]
-        _rebuild_task_data(locked, parsed, unchanged)
+        _rebuild_task_data(locked, stored, unchanged)
     project.label_config = xml
     return version
 

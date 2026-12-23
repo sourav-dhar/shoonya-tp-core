@@ -103,6 +103,10 @@ class JobDirs:
         path.mkdir(mode=0o750, exist_ok=True)
         return path
 
+    def used(self, job_key):
+        """Bytes the folder of the job holds."""
+        return _size(self._directory(job_key))
+
     def write_chunk(self, job_key, number, rows):
         """Write `chunk-<number>.jsonl` in one step: the file is complete or absent."""
         directory = self._directory(job_key)

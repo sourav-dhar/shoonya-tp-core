@@ -459,6 +459,14 @@ def _questions_of(schema, result):
     return pairs
 
 
+def _current(question, codes):
+    """How many of ``codes`` the form still offers. A largest number counts these only: a row keeps the deprecated
+    ones it was given (``carry``), and the screen shows neither them nor how many they are.
+    """
+    gone = {o.code for o in question.options + question.labels if o.deprecated}
+    return len(set(codes) - gone)
+
+
 def check_result(schema, result, field_texts, submitting):
     """The result to store, or ``ResultRefused``. See the module docstring."""
     if not isinstance(schema, Schema):
@@ -484,7 +492,9 @@ def check_result(schema, result, field_texts, submitting):
         if value is None:
             continue
         if question.type == "span_labels":
-            answered[question.name] = answered.get(question.name, 0) + 1
+            answered[question.name] = answered.get(question.name, 0) + bool(
+                _current(question, value["labels"])
+            )
             if answered[question.name] > question.max_spans:
                 raise ResultRefused(
                     "too_many_spans",
@@ -499,11 +509,13 @@ def check_result(schema, result, field_texts, submitting):
             answered[question.name] = len(value.get("choices", ())) or 1
         cleaned.append(_stored(item, value))
     if submitting:
-        _check_complete(visible_questions(schema, cleaned), answered)
+        _check_complete(
+            visible_questions(schema, cleaned), answered, _chosen_codes(cleaned)
+        )
     return cleaned
 
 
-def _check_complete(questions, answered):
+def _check_complete(questions, answered, chosen):
     for question in questions:
         count = answered.get(question.name)
         if count is None:
@@ -516,7 +528,9 @@ def _check_complete(questions, answered):
                 raise ResultRefused(
                     "too_few", f"Choose at least {question.min_selected}.", question
                 )
-            if question.max_selected is not None and count > question.max_selected:
+            if question.max_selected is not None and (
+                _current(question, chosen["q_" + question.name]) > question.max_selected
+            ):
                 raise ResultRefused(
                     "too_many_choices",
                     f"Choose at most {question.max_selected}.",
