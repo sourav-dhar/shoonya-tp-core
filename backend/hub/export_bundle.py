@@ -43,6 +43,7 @@ import os
 import random
 import secrets
 import stat
+import unicodedata
 
 from django.utils import timezone
 
@@ -106,14 +107,14 @@ def build(
     """Write the bundle of ``project`` into ``folder`` and return a report.
 
     ``leave_out_fields``: names of fields of the form that do not go out, with the span and correction questions
-    that quote them. ``credit_names``: the names of people who agreed to be credited, as they want them written.
+    that quote them, and every other field that reads the same column. ``credit_names``: the names of people who agreed to be credited, as they want them written.
     ``id_secret`` (bytes): the same secret gives the same ``record_id`` again; drawn anew when left out.
     """
     version = _checked_project(project, requested_by)
     if consent_confirmed is not True:
         raise ExportRefused("Confirm the consent of the contributors for this export first.")
     schema = version.parsed()
-    fields, questions = _published(schema, leave_out_fields)
+    fields, questions, hidden, follow_ups = _published(schema, leave_out_fields)
     excluded = set(
         ContributionExclusion.objects.filter(
             organization_id=project.organization_id_id
@@ -123,22 +124,21 @@ def build(
     if private_copy is not None:
         _outside(private_copy, folder)
 
-    run = _Run(project, version, fields, questions, excluded, remove_contacts, id_secret)
+    run = _Run(project, version, fields, questions, hidden, excluded, remove_contacts, id_secret)
     codes = _Codes()
     if annotator_codes:
         codes.draw(run.people())
 
     written = []
-    try:
-        with _Folder(folder) as out:
+    with _Folder(folder) as out:
+        try:
             with out.create(ROWS_FILE, written) as rows_file:
                 custom_export.write_jsonl(run.rows(codes, annotator_codes, private_copy), rows_file)
             if not run.count:
                 raise ExportRefused(_nothing(run))
             with out.create(SCHEMA_FILE, written) as schema_file:
-                form = _public_form(version, fields, questions, run.clean)
-                schema_file.write(_pretty(form))
-            warnings = _warnings(credits, run.contributors, run.marks_dropped)
+                schema_file.write(_pretty(_public_form(version, fields, questions, run.clean)))
+            warnings = _warnings(run, credits, follow_ups)
             with out.create(MANIFEST_FILE, written) as manifest_file:
                 manifest_file.write(
                     _pretty(
@@ -147,18 +147,18 @@ def build(
                             {ROWS_FILE: rows_file, SCHEMA_FILE: schema_file},
                             credits,
                             annotator_codes,
-                            sorted(leave_out_fields),
                         )
                     )
                 )
-    except BaseException:
-        _remove(folder, written)
-        raise
+        except BaseException:
+            out.remove(written)
+            raise
     return {
         "rows": run.count,
         "left_out": run.left_out(),
         "contacts": dict(run.contacts),
         "marks_dropped": run.marks_dropped,
+        "corrections_dropped": run.corrections_dropped,
         "warnings": warnings,
     }
 
@@ -185,12 +185,15 @@ def _checked_project(project, user):
 
 
 def _published(schema, leave_out_fields):
-    """``(fields, questions)`` that go out."""
-    left_out = set(leave_out_fields)
-    if left_out - {field.name for field in schema.fields}:
+    """What goes out: ``(fields, questions, names of the fields left out, names of the follow-ups withheld)``."""
+    asked = set(leave_out_fields)
+    if asked - {field.name for field in schema.fields}:
         raise ExportRefused("The form has no field of a name that was asked to be left out.")
-    fields = [field for field in schema.fields if field.name not in left_out]
-    questions = []
+    # by column: the same value must not go out under another name
+    columns = {field.source for field in schema.fields if field.name in asked}
+    fields = [field for field in schema.fields if field.source not in columns]
+    left_out = {field.name for field in schema.fields if field.source in columns}
+    questions, follow_ups, names = [], [], set()
     for question in schema.questions:
         if not question.publishable:
             continue
@@ -199,23 +202,33 @@ def _published(schema, leave_out_fields):
             continue
         if question.prefill_field in left_out:
             continue
+        # asked only after an answer that stays here: that there is an answer would tell it
+        if question.visible_when and question.visible_when.question not in names:
+            follow_ups.append(question.name)
+            continue
+        names.add(question.name)
         questions.append(question)
-    return fields, questions
+    return fields, questions, sorted(left_out), follow_ups
 
 
-def _name_key(name):
-    return " ".join(name.split()).casefold()
+def _name_words(name):
+    """The words of a name, however it was typed: composed or not, with joiners or without, in any order."""
+    text = unicodedata.normalize("NFC", name)
+    text = "".join(c for c in text if unicodedata.category(c) != "Cf")
+    return frozenset(text.casefold().split())
 
 
 def _credits(names, excluded):
     """The names to credit, sorted, so that their order says nothing about who did what."""
     if isinstance(names, str) or len(names) > MAX_CREDITS:
         raise ExportRefused("Give the names to credit as a list of at most %d." % MAX_CREDITS)
-    refused = set()
+    # a full name anywhere in a credit; a first name or username only when it is the whole credit
+    full_names, short_names = [], set()
     for user in User.objects.filter(pk__in=excluded):
-        full = "%s %s" % (user.first_name, user.last_name)
-        refused.update(_name_key(n) for n in (full, user.first_name, user.username) if n)
-    refused.discard("")
+        full_names.append(_name_words("%s %s" % (user.first_name, user.last_name)))
+        short_names.update(_name_words(n) for n in (user.first_name, user.username))
+    full_names = [words for words in full_names if len(words) > 1]
+    short_names.discard(frozenset())
     kept = set()
     for name in names:
         name = " ".join(name.split()) if isinstance(name, str) else ""
@@ -223,7 +236,8 @@ def _credits(names, excluded):
             raise ExportRefused("Every credit must be a name of at most %d characters." % MAX_CREDIT_CHARS)
         if "@" in name or contacts.replacements(name):
             raise ExportRefused("A credit must be a name, not an e-mail address or a phone number.")
-        if _name_key(name) in refused:
+        words = _name_words(name)
+        if words in short_names or any(full <= words for full in full_names):
             raise ExportRefused("A name to credit belongs to a person on the exclusion list.")
         kept.add(name)
     return sorted(kept, key=lambda n: (n.casefold(), n))
@@ -289,12 +303,14 @@ class _Names(dict):
 class _Run:
     """One pass over the finished tasks of a project, and what it counted."""
 
-    def __init__(self, project, version, fields, questions, excluded, remove_contacts, id_secret):
+    def __init__(self, project, version, fields, questions, hidden, excluded, remove_contacts, id_secret):
         self.project = project
         self.version = version
         self.schema = version.parsed()
         self.fields = fields
         self.questions = questions
+        #: names of the fields left out
+        self.hidden = hidden
         self.excluded = excluded
         self.remove_contacts = remove_contacts
         self.id_secret = id_secret or secrets.token_bytes(32)
@@ -302,6 +318,7 @@ class _Run:
         self.count = 0
         self.excluded_tasks = 0
         self.marks_dropped = 0
+        self.corrections_dropped = 0
         self.contacts = {contacts.EMAIL: 0, contacts.PHONE: 0}
         self.ids = set()
         self.contributors = set()
@@ -392,7 +409,7 @@ class _Run:
         """The public rows; the line of the private copy is written as each one is made."""
         names = _Names()
         for row, task, annotations in self._finished():
-            public = self._public_row(row)
+            public = self._public_row(row, task["data"] if isinstance(task["data"], dict) else {})
             if annotator_codes:
                 for key in _PEOPLE:
                     public[key] = codes.of(row[key])
@@ -405,9 +422,11 @@ class _Run:
     def _record_id(self, row):
         source = row["source"]
         external = row["external_id"]
+        quoted = (display_value(row["fields"][name], 10 ** 9) for name in self.hidden)
         if (
             source.get("kind") == "hf"
             and external
+            and not any(value and value in external for value in quoted)
             and external not in self.ids
             and not external.startswith("r_")
             and not contacts.replacements(external)
@@ -435,10 +454,32 @@ class _Run:
             self.sources[key] = self.sources.get(key, 0) + 1
         return source
 
-    def _public_row(self, row):
+    def _check_corrections(self, row, texts, answers):
+        """A corrected text starts as a copy of what the annotator saw. It is dropped when that is no longer what the
+        record shows (something was taken out of it since), and when the display limit cut a contact in two: half a
+        number cannot be found in the answer."""
+        for question in self.questions:
+            if question.prefill_field is None or answers[question.name] is None:
+                continue
+            shown = texts.get("f_" + question.prefill_field) or ""
+            whole = display_value(row["fields"][question.prefill_field], 10 ** 9)
+            if shown == whole:
+                continue
+            body = shown[: -len(TRUNCATION_MARKER)]
+            current = shown.endswith(TRUNCATION_MARKER) and whole.startswith(body)
+            if current and not (
+                self.remove_contacts
+                and any(start < len(body) < end for start, end, _ in contacts.replacements(whole))
+            ):
+                continue
+            answers[question.name] = None
+            self.corrections_dropped += 1
+
+    def _public_row(self, row, texts):
         answers = {q.name: row["answers"][q.name] for q in self.questions}
         fields = {f.name: row["fields"][f.name] for f in self.fields}
         shown = self._marked_fields(row, answers)
+        self._check_corrections(row, texts, answers)
         for question in self.questions:
             if question.type == "text" and answers[question.name] is not None:
                 answers[question.name] = self.clean(answers[question.name])
@@ -556,14 +597,6 @@ def _public_form(version, fields, questions, clean):
     form = canonical_dict(version.parsed())
     field_names = {field.name for field in fields}
     question_names = {question.name for question in questions}
-    kept = []
-    for question in form["questions"]:
-        if question["name"] not in question_names:
-            continue
-        condition = question.get("visible_when")
-        if not condition or condition["question"] not in question_names:
-            question.pop("visible_when", None)
-        kept.append(question)
     return cleaned(
         {
             "format": form["format"],
@@ -579,12 +612,12 @@ def _public_form(version, fields, questions, clean):
                 for field in form["fields"]
                 if field["name"] in field_names
             ],
-            "questions": kept,
+            "questions": [q for q in form["questions"] if q["name"] in question_names],
         }
     )
 
 
-def _manifest(run, files, credits, annotator_codes, left_out_fields):
+def _manifest(run, files, credits, annotator_codes):
     today = timezone.now()
     return {
         "format": 1,
@@ -594,9 +627,10 @@ def _manifest(run, files, credits, annotator_codes, left_out_fields):
         "files": {
             name: {"sha256": out.sha256.hexdigest(), "bytes": out.size} for name, out in files.items()
         },
-        "options": {"annotator_codes": annotator_codes, "left_out_fields": left_out_fields},
+        "options": {"annotator_codes": annotator_codes, "left_out_fields": run.hidden},
         "left_out": run.left_out(),
         "marks_dropped": run.marks_dropped,
+        "corrections_dropped": run.corrections_dropped,
         "contact_removal": {
             "on": run.remove_contacts,
             "emails": run.contacts[contacts.EMAIL],
@@ -618,15 +652,22 @@ def _manifest(run, files, credits, annotator_codes, left_out_fields):
     }
 
 
-def _warnings(credits, contributors, marks_dropped):
+def _warnings(run, credits, follow_ups):
     warnings = []
-    if credits and len(contributors) < 2:
+    if credits and len(run.contributors) < 2:
         warnings.append(
             "All answers are by one person: a reader can tell that a credited name wrote them."
         )
-    if marks_dropped:
+    if run.marks_dropped:
+        warnings.append("%d marks were left out: their text changed after the task was made." % run.marks_dropped)
+    if run.corrections_dropped:
         warnings.append(
-            "%d marks were left out: their text changed after the task was made." % marks_dropped
+            "%d corrected texts were left out: their text changed after the task was made, or the display limit "
+            "cut a contact in them." % run.corrections_dropped
+        )
+    if follow_ups:
+        warnings.append(
+            "Left out, being asked only after an answer that is not published: %s." % ", ".join(follow_ups)
         )
     return warnings
 
@@ -678,13 +719,10 @@ class _Folder:
             self.fd = os.open(self.path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         except OSError:
             raise ExportRefused("The folder for the export is not there.") from None
-        for name in (ROWS_FILE, SCHEMA_FILE, MANIFEST_FILE):
-            try:
-                os.stat(name, dir_fd=self.fd, follow_symlinks=False)
-            except FileNotFoundError:
-                continue
+        # empty, so that nothing but the export is in what is uploaded later
+        if os.listdir(self.fd):
             os.close(self.fd)
-            raise ExportRefused("The folder already holds an export.")
+            raise ExportRefused("The folder already holds files.")
         return self
 
     def __exit__(self, *error):
@@ -696,10 +734,9 @@ class _Folder:
         written.append(name)
         return _File(os.fdopen(handle, "wb"))
 
-
-def _remove(folder, names):
-    for name in names:
-        try:
-            os.unlink(os.path.join(folder, name))
-        except FileNotFoundError:
-            pass
+    def remove(self, names):
+        for name in names:
+            try:
+                os.unlink(name, dir_fd=self.fd)
+            except FileNotFoundError:
+                pass

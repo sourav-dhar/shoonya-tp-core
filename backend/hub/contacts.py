@@ -36,10 +36,13 @@ CANNOT_CATCH = (
     "a social media handle or a web address that identifies a person",
     "anything inside a linked image, file or web page",
     "a contact split across two fields or two lines",
+    "phone numbers written in unusual groups, such as 98 765 43210",
 )
 
+#: characters that do not show, and the marks that make a digit an emoji "key"
 _INVISIBLE = frozenset(
-    "\u00ad\u200b\u200c\u200d\u200e\u200f\u2060\ufeff"
+    "\u00ad\u034f\u200b\u200c\u200d\u200e\u200f\u20e3\ufe0e\ufe0f\ufeff"
+    "\u2060\u2061\u2062\u2063\u2064"
     "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
 )
 _DASHES = frozenset("\u2010\u2011\u2012\u2013\u2014\u2212")
@@ -47,7 +50,8 @@ _DASHES = frozenset("\u2010\u2011\u2012\u2013\u2014\u2212")
 # ---- e-mail ----
 
 _BENGALI = "\u0980-\u09ff"
-_LOCAL = r"(?:[A-Za-z0-9._%+'\-\u00c0-\u024f]{1,64}|[" + _BENGALI + r"0-9._+\-]{1,64})"
+# one class for both scripts: a name written half in each is taken whole
+_LOCAL = r"[A-Za-z0-9._%+'\-\u00c0-\u024f" + _BENGALI + r"]{1,64}"
 _LABEL = r"(?:[A-Za-z0-9\-\u00c0-\u024f]{1,63}|[" + _BENGALI + r"0-9\-]{1,63})"
 _TLD = r"(?:xn--[A-Za-z0-9\-]{2,59}|[A-Za-z]{2,24}|[" + _BENGALI + r"]{2,24})"
 #: a top level domain that is accepted also where the address is written loosely (with spaces or words)
@@ -57,11 +61,13 @@ _KNOWN_TLD = (
 )
 _PROVIDERS = r"(?:gmail|yahoo|ymail|hotmail|outlook|live|rediffmail|icloud|proton|protonmail|aol)"
 # "at" and "dot" as words, in English and as Bengali writes them
-_AT_WORD = "(?:at|\u0985\u09cd\u09af\u09be\u099f|\u098f\u099f)"
+_AT_THE_RATE = r"at\s{1,3}the\s{1,3}rate(?:\s{1,3}of)?"
+_AT_WORD = "(?:" + _AT_THE_RATE + "|at|\u0985\u09cd\u09af\u09be\u099f|\u098f\u099f)"
 _DOT_WORD = "(?:dot|\u09a1\u099f)"
 _AT_BRACKETED = r"\s?[\[\(\{<]\s?(?:" + _AT_WORD + r"|@)\s?[\]\)\}>]\s?"
 _DOT_BRACKETED = r"\s?[\[\(\{<]\s?(?:" + _DOT_WORD + r"|\.)\s?[\]\)\}>]\s?"
-_DOT_LOOSE = r"(?:" + _DOT_BRACKETED + r"|\s{1,3}" + _DOT_WORD + r"\s{1,3}|\s{0,2}\.\s{0,2})"
+# a full stop with a space on one side only ends a sentence: "@ Taj. In the morning"
+_DOT_LOOSE = r"(?:" + _DOT_BRACKETED + r"|\s{1,3}" + _DOT_WORD + r"\s{1,3}|\.|\s{1,2}\.\s{1,2})"
 
 _EMAILS = tuple(
     re.compile(pattern, re.IGNORECASE)
@@ -74,10 +80,16 @@ _EMAILS = tuple(
         _LOCAL + r"@(?:" + _LABEL + _DOT_LOOSE + r"){1,4}" + _KNOWN_TLD,
         # (at) and [dot]
         _LOCAL + _AT_BRACKETED + r"(?:" + _LABEL + _DOT_LOOSE + r"){1,4}" + _TLD,
+        # a large provider without its ending, or with a comma for the dot
+        _LOCAL + r"@" + _PROVIDERS + r"(?:,\s?" + _KNOWN_TLD + r")?(?![A-Za-z0-9\-])",
+        # "at the rate" is how the sign is said in India
+        _LOCAL + r"\s{1,3}" + _AT_THE_RATE + r"\s{1,3}(?:" + _LABEL + _DOT_LOOSE + r"){1,4}" + _KNOWN_TLD,
         # in words, for the large providers only: "look at the dot com boom" is not an address
         _LOCAL + r"\s{1,3}" + _AT_WORD + r"\s{1,3}" + _PROVIDERS + r"(?:" + _DOT_LOOSE + _KNOWN_TLD + r"){1,3}",
     )
 )
+#: "logo@2x.png" is a file, not an address
+_FILE_NAME = re.compile(r"\.(?:png|jpe?g|gif|svg|webp|bmp|ico|pdf|css|js)$", re.IGNORECASE)
 #: every address holds one of these: a text without them is not searched
 _EMAIL_HINT = re.compile("@|%40|&#64;|" + _AT_WORD, re.IGNORECASE)
 
@@ -85,19 +97,33 @@ _EMAIL_HINT = re.compile("@|%40|&#64;|" + _AT_WORD, re.IGNORECASE)
 
 _DIGITS = re.compile("[0-9]+")
 #: what may stand between the groups of digits of one number
-_SEPARATOR = re.compile(r"[ \t\u00a0.\-()_*\u00b7\u2022]{1,3}")
+_SEPARATOR = re.compile(r"[ \t\u00a0.\-()_*/\u00b7\u2022]{1,5}")
 _LONGEST = 17  # digits: "00" and the fifteen of E.164
 #: dates and decimal fractions below one: not searched, so that neighbouring ones do not add up to a number
 _NOT_PHONES = re.compile(
     r"(?<![0-9])(?:(?:19|20)[0-9]{2}([\-./])[0-9]{1,2}\1[0-9]{1,2}|[0-9]{1,2}([\-./])[0-9]{1,2}\2(?:19|20)[0-9]{2})(?![0-9])"
     r"|(?<![0-9.])0\.[0-9]+(?!\.?[0-9])"
+    # marks and measures (7.5 8.0 8.5)
+    r"|(?<![0-9.])[0-9]{1,3}\.[0-9]{1,2}(?!\.?[0-9])"
 )
+#: how the ten digits of an Indian mobile number are grouped when it is written
+_MOBILE_GROUPS = frozenset(
+    [(10,), (5, 5), (3, 3, 4), (4, 3, 3), (4, 6), (6, 4), (3, 7), (1,) * 10]
+)
+
+
+def _is_mobile(groups):
+    """Ten digits of an Indian mobile number, grouped as one."""
+    return tuple(map(len, groups)) in _MOBILE_GROUPS and groups[0][0] in "6789"
 
 
 def _is_phone(groups, plus):
     """Whether consecutive groups of digits are a phone number. ``plus``: ``+`` stands before them."""
     digits = "".join(groups)
     length = len(digits)
+    # three or more groups of two digits are a row of numbers (marks, pages), not one number
+    if len(groups) >= 3 and {len(group) for group in groups} == {2}:
+        return False
     if plus:
         # the two home countries have one length each, so that a following number is not taken in
         if digits.startswith("91"):
@@ -107,14 +133,17 @@ def _is_phone(groups, plus):
         return 8 <= length <= 15 and digits[0] != "0"
     if digits.startswith("00"):
         return 11 <= length <= _LONGEST
-    if length == 10 and digits[0] in "6789":
-        return True  # India, mobile
+    if _is_mobile(groups):
+        return True
+    # 91 or the trunk 0 written apart from the mobile number
+    if groups[0] in ("91", "0") and len(groups) > 1 and _is_mobile(groups[1:]):
+        return True
     if length == 11 and digits[0] == "0" and digits[1] != "0":
         return True  # India with the trunk 0 (mobile or area code and number); Bangladesh mobile
-    if length == 12 and digits.startswith("91") and digits[2] in "6789":
+    if length == 12 and len(groups[0]) > 2 and digits.startswith("91") and digits[2] in "6789":
         return True
-    if length == 13 and digits.startswith("8801"):
-        return True
+    if digits.startswith("880"):
+        return (length == 13 and digits[3] == "1") or (groups[0] == "880" and 11 <= length <= 13)
     # Bangladesh landline: an area code written apart from the number
     return (
         9 <= length <= 10
@@ -145,25 +174,31 @@ def _prefix(folded, start):
     if at and folded[at - 1] == "(":
         at -= 1
     before = folded[max(at - 2, 0) : at].rstrip(" ")
-    if before.endswith("+"):
-        at = folded.rindex("+", 0, at)
-        plus = True
-    else:
-        plus = False
+    plus = before.endswith("+")
+    if plus:
+        sign = folded.rindex("+", 0, at)
+        # "C++ 11" is a name, not a country code
+        plus = not (sign and folded[sign - 1] == "+")
+        if plus:
+            at = sign
     if at and folded[at - 1] == "(":
         at -= 1
     return at, plus
 
 
 def _phones(folded):
+    """``(start, end)`` of every number. They may overlap: the caller joins them, so that a number which follows
+    another is never left half."""
     folded = _NOT_PHONES.sub(lambda m: "x" * len(m.group()), folded)
     for chain in _chains(folded):
-        first = 0
-        while first < len(chain):
-            start = chain[first][0]
-            # the middle of a dotted number (0.9876543210, 1.2.3.4) is not the start of a phone number
-            if first and folded[chain[first - 1][1] : start] == ".":
-                first += 1
+        covered = -1  # the last group of a number found
+        for first, (start, stop) in enumerate(chain):
+            # the middle of a dotted number is not the start of a phone number, unless the group is one by itself
+            if (
+                first
+                and folded[chain[first - 1][1] : start] == "."
+                and not _is_phone([folded[start:stop]], False)
+            ):
                 continue
             at, plus = _prefix(folded, start)
             groups, length, best = [], 0, None
@@ -174,11 +209,9 @@ def _phones(folded):
                     break
                 if _is_phone(groups, plus):
                     best = last
-            if best is None:
-                first += 1
-                continue
-            yield at, chain[best][1]
-            first = best + 1
+            if best is not None and best > covered:
+                covered = best
+                yield at, chain[best][1]
 
 
 # ---- the folded copy ----
@@ -210,7 +243,11 @@ def replacements(text):
     found = []
     if _EMAIL_HINT.search(folded):
         for pattern in _EMAILS:
-            found.extend((m.start(), m.end(), EMAIL) for m in pattern.finditer(folded))
+            found.extend(
+                (m.start(), m.end(), EMAIL)
+                for m in pattern.finditer(folded)
+                if not _FILE_NAME.search(m.group())
+            )
     found.extend((start, end, PHONE) for start, end in _phones(folded))
     return joined([(origin[start], origin[end - 1] + 1, kind) for start, end, kind in found])
 
