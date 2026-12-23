@@ -332,7 +332,8 @@ def _suggestion_counts(project, schema):
     )
     deadline = time.monotonic() + BUDGET_SECONDS
     for number, row in enumerate(rows.iterator(chunk_size=BATCH)):
-        if number and not number % BATCH and time.monotonic() >= deadline:
+        # every task: one bad column can take milliseconds to read
+        if number and time.monotonic() >= deadline:
             return counts, False
         data = dict(zip(keys, row))
         for question in questions:

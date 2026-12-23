@@ -8,7 +8,8 @@ A row is a dict:
 * ``shown_fields``: ``normalise.shown_fields`` (may be left out when empty);
 * ``suggestions``: only when the form has a ``suggestion_field``, and then for every such question:
   ``{"value", "score", "matches_answer", "ignored"}`` (``annotation_schema/suggestions.py``). ``matches_answer`` is
-  true or false when there are both a suggestion and a final answer, else null. The suggestion is not an answer: it
+  true or false when there are both a suggestion and a final answer, else null. It compares the two, and does not say
+  that a screen showed the suggestion or that the annotator looked at it. The suggestion is not an answer: it
   is not written into the dataset (``export_in_place``) or into the files of a Hugging Face export;
 * ``annotated_by``, ``reviewed_by``, ``super_checked_by``: user ids, never e-mails (internal downloads only);
 * ``source``: the keys of the record's ``source_json`` that the server itself writes (``_SOURCE_KEYS``). The name

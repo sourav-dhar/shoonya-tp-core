@@ -2,8 +2,13 @@
 
 A question may name the field of the form that holds a suggested answer (``suggestion_field``) and, with it, the field
 that holds how sure the source was (``suggestion_score_field``). Both are read from the task's data, ``f_<field>``:
-the text the annotator's browser already has, fixed once there are annotations (the evolution rules refuse to change
-either key then). The generated form is the same with and without them, and nothing here writes anything.
+the text the annotator's browser already has. The generated form is the same with and without them, and nothing here
+writes anything.
+
+A column is read with the question's options or bounds, so once there are annotations the evolution rules refuse to
+change either key, or, on a question that has a suggestion, its options (none added or removed), a rating's ``min`` and
+``max``, and ``min_selected`` and ``max_selected``: an earlier answer is never compared with a suggestion that was
+read otherwise when it was given.
 
 What a column may hold:
 
@@ -12,7 +17,9 @@ What a column may hold:
 * a rating: a whole number of the scale (``4`` or ``4.0``; nothing is rounded).
 
 Anything else is left out and counted (``Suggestion.ignored``): a label, another spelling, a value cut by the field's
-``max_display_chars``. A score that is not a finite number is left out too.
+``max_display_chars``. A list of several choices with fewer than ``min_selected`` or more than ``max_selected`` of the
+question's codes could not be the answer: none of it is used and all of it is counted. A score that is not a finite
+number is left out too.
 
 Pure Python 3.7, no Django.
 """
@@ -76,9 +83,17 @@ def _value(question, text, offered_only):
     known = _codes(question, offered_only)
     if question.type == "single_choice":
         return (text, 0) if text in known else (None, 1)
+    # sets: a bad column can list thousands of values, and the statistics read it in every task
     entries = _entries(text)
-    chosen = [code for code in known if code in entries]
-    return chosen or None, sum(1 for entry in entries if entry not in known)
+    listed, accepted = set(entries), set(known)
+    chosen = [code for code in known if code in listed]
+    ignored = sum(1 for entry in entries if entry not in accepted)
+    most = question.max_selected
+    if chosen and (
+        len(chosen) < question.min_selected or (most is not None and len(chosen) > most)
+    ):
+        return None, ignored + len(chosen)
+    return chosen or None, ignored
 
 
 def suggestion_of(question, task_data, offered_only=False):

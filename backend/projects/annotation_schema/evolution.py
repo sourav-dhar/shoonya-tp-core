@@ -18,6 +18,9 @@ a field: add, remove, ``source``, ``type``            refused (task data holds t
 a question's ``type``, ``target``, ``prefill_field``  refused (another name is another question)
 its ``suggestion_field``, ``suggestion_score_field``  refused: the download says for every answer whether it is the
                                                       suggestion, so it must be the one that was shown
+on a question with a ``suggestion_field``: add or     refused, for the same reason: they decide how the column is read
+remove an option, a rating's ``min`` or ``max``,      (retire the question and add a new one)
+``min_selected``, ``max_selected``
 another code under the label of a removed option      refused: a code is what the answers hold
 a rating's ``widget`` (scale or stars)                refused: the result type changes, old answers could not be saved
 rating and number bounds, ``integer``,                wider only
@@ -99,6 +102,12 @@ _LABEL_IN_USE = (
     "instead."
 )
 _LABEL_TAKEN = "An option that has been removed has this label, and old answers hold its code. Use another label."
+_SUGGESTED = (
+    "This cannot change on a question with suggested answers once there are annotations: earlier answers would be "
+    "compared with a suggestion that was never shown. Retire the question and add a new one with another name."
+)
+#: besides the options, what decides how a column of suggestions is read (``suggestions``)
+_READ_BY = ("min", "max", "min_selected", "max_selected")
 
 
 @dataclass(frozen=True)
@@ -265,12 +274,13 @@ def _options(previous, proposed, key, changes, labels_in_use):
     """Compare the options (or span labels) of a question and put the removed ones back into ``proposed``."""
     name = proposed["name"]
     path = f"questions.{name}.{key}"
+    fixed = _SUGGESTED if previous.get("suggestion_field") is not None else ""
     old = {option["code"]: option for option in previous[key]}
     new = {option["code"]: option for option in proposed[key]}
     for code, option in old.items():
         if code in new or option.get("deprecated"):
             continue
-        refuse = ""
+        refuse = fixed
         if key == "labels" and (labels_in_use is None or (name, code) in labels_in_use):
             refuse = _LABEL_IN_USE
         kind = "option_deprecated" if changes.annotated else "option_removed"
@@ -281,7 +291,7 @@ def _options(previous, proposed, key, changes, labels_in_use):
     for code, option in new.items():
         before = old.get(code)
         if before is None:
-            changes.add("option_added", f"{path}.{code}")
+            changes.add("option_added", f"{path}.{code}", refuse=fixed)
         else:
             if before.get("deprecated"):
                 changes.add("option_restored", f"{path}.{code}", refuse=_RESTORE_OPTION)
@@ -341,8 +351,11 @@ def _questions(previous, proposed, changes, labels_in_use):
             changes.add("question_changed", f"{path}.type", refuse=_IDENTITY)
             continue
         skip = ("name", "retired", "options", "labels", "visible_when")
+        suggested = before.get("suggestion_field") is not None
         for key in _different(before, question, skip):
             refuse, warn = _judge(key, before.get(key), question.get(key))
+            if suggested and key in _READ_BY:
+                refuse, warn = _SUGGESTED, ""
             changes.add("question_changed", f"{path}.{key}", refuse, warn)
         _condition(before, question, options_removed, changes)
         for key in ("options", "labels"):
