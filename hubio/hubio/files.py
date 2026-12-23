@@ -6,7 +6,8 @@ ones of free accounts, and those without a viewer.
   `hubio.fetch`. A chunk line says the file (its number in the job's list) and the row in it.
 * Parquet files are read by byte ranges (`hubio.parquet`), so only those count against the budget. Their rows can be
   reached by number: when every chosen file is Parquet, the modes `spread` and `random` of `hubio.sampling` work too,
-  over the rows of all of them one after the other.
+  over the rows of all of them one after the other. With a filter, a row group gives a share of the row cap, taken by
+  chance from its rows that pass (`FileFetch._sample_filtered`).
 
 Sizes are checked before anything is downloaded, bodies are read as a stream, a `.gz` file may only grow so far, and
 nothing of a file is executed or unpickled. The files are a stranger's.
@@ -17,7 +18,10 @@ its header, a row of `.parquet`. A `.tsv` has no quoting: every character of it 
 
 import codecs
 import csv
+import hashlib
+import heapq
 import json
+import math
 import re
 import zlib
 from bisect import bisect_right
@@ -33,6 +37,10 @@ MIB = 1024**2
 MAX_DOWNLOAD_BYTES = 512 * MIB
 #: row groups of one Parquet file a sample reads before it turns to the next file
 GROUPS_A_TURN = 8
+#: a filtered sample spreads its row cap over this many row groups (all of them, when there are fewer)
+SPREAD_GROUPS = 20
+#: of the rows of one row group a filtered sample holds back while it reads the group, as chunk lines
+HELD_BYTES = 16 * MIB
 #: of the Parquet footers kept in memory, so that they are not downloaded again
 FOOTER_CACHE_BYTES = 32 * MIB
 #: and what the `.gz` ones among them may unpack to
@@ -561,6 +569,11 @@ class FileFetch(fetch.Fetch):
         self.looked += 1
         if self.progress["found"] >= self.cap:
             return True
+        self._after_row(stream)
+        return False
+
+    def _after_row(self, stream=None):
+        """Close the chunk when it is full, and wait for Django when it is behind."""
         if len(self.buffer) >= fetch.MAX_ROWS_PER_CHUNK or self.looked >= ROWS_LOOKED_PER_CHUNK:
             self._flush(self.position)
         # after every chunk, also one that `_take` closed for its size
@@ -570,7 +583,6 @@ class FileFetch(fetch.Fetch):
             self._wait_for_room()
             if stream:
                 stream.allow(fetch.clock() - started)
-        return False
 
     # ---- parquet ----
 
@@ -637,8 +649,7 @@ class FileFetch(fetch.Fetch):
 
     def _units(self):
         """`(file, ranges)`: the planned rows of one row group, a unit, in the order the units are read. That is the
-        order in which the plan, which is random, comes to the groups, a few of one file and then a few of the next;
-        so stopping at the row cap, which a filter makes happen anywhere, does not favour the start of a file."""
+        order in which the plan, which is random, comes to the groups, a few of one file and then a few of the next."""
         groups = self.plan["groups"]
         files_at = list(accumulate(map(sum, groups), initial=0))
         groups_at = [list(accumulate(counts, initial=0)) for counts in groups]
@@ -666,6 +677,9 @@ class FileFetch(fetch.Fetch):
         if "calls" not in self.plan:
             self._count_rows()
         units = self._units()
+        if self.filters:
+            self._sample_filtered(units)
+            return
         at = self.position[0]
         while at < len(units) and self.progress["found"] < self.cap:
             end = at + 1
@@ -690,6 +704,105 @@ class FileFetch(fetch.Fetch):
                     if self._one(index, row, (at, self.position[1] + 1)):
                         return
                 self.position = (at + 1, 0)
+
+    # ---- a filtered sample ----
+
+    def _sample_filtered(self, units):
+        """The planned rows are far more than the cap, and which of them pass is not known before they are read.
+        Taking them as they come would fill the cap with the first that pass of the first groups. So every group gives
+        at most a share of the cap, taken by chance (`_priority`) from its rows that pass, after it is read whole.
+
+        A look over the groups that does not reach the cap is followed by another over those that had more to give.
+        `progress.json`: `sample` holds the groups of this look (None: all), its share, the groups of the next look and,
+        for a group, the highest priority taken from it; the position is (group in this look, rows of it sent)."""
+        share = math.ceil(self.cap / max(1, min(len(units), SPREAD_GROUPS)))
+        state = self.progress.setdefault("sample", {"units": None, "quota": share, "surplus": [], "marks": {}})
+        while self.progress["found"] < self.cap:
+            todo = range(len(units)) if state["units"] is None else state["units"]
+            at = self.position[0]
+            if at >= len(todo):
+                more = state["surplus"]
+                if not more:
+                    return
+                quota = math.ceil((self.cap - self.progress["found"]) / len(more))
+                state.update(units=more, surplus=[], quota=quota)
+                self.position = (0, 0)
+                continue
+            end = at + 1
+            while end < len(todo) and units[todo[end]][0] == units[todo[at]][0]:
+                end += 1
+            self._resumed(partial(self._read_chosen, units, todo, end))
+
+    def _priority(self, number, index):
+        """The place of a row in the order of chance: the same every time for the same seed."""
+        name = f"{self.options['seed']} {number} {index}".encode()
+        return int.from_bytes(hashlib.blake2b(name, digest_size=8).digest(), "big")
+
+    def _choose(self, reader, number, ranges, mark, take):
+        """Read the rows of one group and hold back `take` of those that pass, the first in the order of chance after
+        `mark`, and no more than `HELD_BYTES` of them: `(held, rows read, filtered out, errors, whether more pass)`."""
+        held, size, ceiling, more = [], 0, None, False  # a heap, the last in the order of chance first
+        read = dropped = errors = 0
+        for index, row in reader.read(ranges):
+            if not read % 500:
+                self._check()
+            read += 1
+            line = self._line(index, row)
+            if line is None:
+                errors += 1
+                continue
+            if line is False:
+                dropped += 1
+                continue
+            priority = self._priority(number, index)
+            if priority <= mark:
+                continue  # taken in an earlier look
+            # behind a row that was let go: taking it would leave a hole that a later look passes over
+            if ceiling is not None and priority >= ceiling:
+                more = True
+                continue
+            data, _, replaced = line
+            heapq.heappush(held, (-priority, index, data, replaced))
+            size += len(data)
+            while len(held) > take or (size > HELD_BYTES and len(held) > 1):
+                worst = heapq.heappop(held)
+                size -= len(worst[2])
+                ceiling, more = -worst[0], True
+        return held, read, dropped, errors, more
+
+    def _read_chosen(self, units, todo, end):
+        """The groups of one file of this look, from the position on, up to `todo[end]`."""
+        state = self.progress["sample"]
+        number = units[todo[self.position[0]]][0]
+        self.file_no = number
+        with self._parquet(number) as reader:
+            while self.position[0] < end and self.progress["found"] < self.cap:
+                at, sent = self.position
+                unit, first_look = todo[at], state["units"] is None
+                take = min(state["quota"], self.cap - self.progress["found"] + sent)
+                held, read, dropped, errors, more = self._choose(
+                    reader, number, units[unit][1], state["marks"].get(str(unit), -1), take
+                )
+                for _, _, data, replaced in sorted(held, key=lambda entry: entry[1])[sent:]:
+                    self.counts["fetched"] += 1
+                    self._append(data, json.loads(data), replaced)
+                    if not first_look:
+                        self.counts["fetched"] -= 1  # counted when the group was first read
+                    self.position = (at, self.position[1] + 1)
+                    self._after_row()
+                # the group is done: what is noted of it and the position change together
+                if first_look:
+                    self.counts["fetched"] += read - len(held)
+                    self.counts["filtered_out"] += dropped
+                    self.counts["errors"] += errors
+                    self.looked += read
+                if held:
+                    state["marks"][str(unit)] = -min(held)[0]
+                if more:
+                    state["surplus"].append(unit)
+                self.position = (at + 1, 0)
+                if self.looked >= ROWS_LOOKED_PER_CHUNK:
+                    self._after_row()
 
     def _see(self, row):
         """A table says which columns it has in its header; the rows of the other formats show it."""

@@ -61,8 +61,12 @@ answer must be 206 with exactly the range asked for.
 
 - **Sampling.** Rows have numbers, so when every chosen file is Parquet, `spread` and `random` work as well as `head`,
   over the rows of all the files one after the other. The planned rows are read one row group at a time, each group
-  once a job, in the (random) order in which the plan comes to them, 8 groups of a file and then 8 of the next. With a
-  filter the job stops at the row cap, so its rows come from a random part of the row groups.
+  once a job, in the (random) order in which the plan comes to them, 8 groups of a file and then 8 of the next.
+- **Sampling with a filter.** A row group gives at most `cap / min(groups, 20)` rows (rounded up), taken by chance
+  (from the seed) among those of its planned rows that pass, after the group is read whole; at most 16 MiB of chunk
+  lines are held back meanwhile. When all groups are done and the cap is not reached, the groups that had more are read
+  again (their bytes count again), with what is missing shared among them. So one group or file does not fill the cap
+  while others have rows, and the cap is reached when the planned rows hold enough of them.
 - **A process of its own.** `parquet_child.py` parses and unpacks the file; `parquet.py` starts it for each file, with
   none of hub-io's environment (no token, no broker address), downloads the ranges it asks for and takes its rows. It
   has a data segment of 288 MiB (`RLIMIT_DATA`), 30 minutes of processor time, and is first in line if the container
@@ -169,6 +173,13 @@ Dependencies are locked with hashes; the commands are at the top of `requirement
   is what can be read.
 - A file that takes more than 10 minutes to download fails the job after its retries (the guard's deadline; the time
   hub-io waits for Django to load chunks is not counted).
+- Sampled Parquet with a filter: the plan of `random` holds at most 20,000 runs of rows (of `spread`, 20,000 blocks),
+  so with a filter that few rows pass, `random` over a large dataset can end below the cap although more rows would
+  pass. A job stopped by its time limit inside a row group takes nothing of that group.
+- Footers are kept in memory up to 32 MiB a job; past that (many files with large footers) a footer is downloaded again
+  when a file is opened again, and counts against the download budget.
+- The bytes and ranges a job has used are noted with each chunk: a job that starts again after a crash gets back what
+  it used after the last chunk.
 - The file list of an import holds the first 500 files the Hub names: a Parquet file of a very large repository that
   is not among them cannot be chosen.
 - Xet transfers are switched off: `hf_xet` is native code and would not pass the guard.
