@@ -23,7 +23,12 @@ def spec_for(job):
         if job.revision_requested:
             spec["revision"] = job.revision_requested
         return spec
-    spec.update(revision_sha=job.revision_sha, config=job.config, split=job.split)
+    spec["revision_sha"] = job.revision_sha
+    files = job.options_json.get("files") if job.kind == HubImportJob.IMPORT else None
+    if files:
+        spec["files"] = files
+    else:
+        spec.update(config=job.config, split=job.split)
     if job.kind == HubImportJob.IMPORT:
         spec["mapping"] = {
             key: job.mapping_json[key]

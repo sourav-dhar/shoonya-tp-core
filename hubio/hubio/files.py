@@ -1,0 +1,525 @@
+"""The data files of a dataset repository (card P4-4a), for datasets the dataset viewer cannot show: private ones of
+free accounts, and those without a viewer.
+
+* `listing` names the files of the pinned commit that can be read; `inspect` returns it when the viewer has nothing.
+* `FileFetch` reads the chosen files from their start, one after the other (mode `head`), and writes the chunk files of
+  `hubio.fetch`. A chunk line says the file (its number in the job's list) and the row in it.
+
+Sizes are checked before anything is downloaded, bodies are read as a stream, a `.gz` file may only grow so far, and
+nothing of a file is executed or unpickled. The files are a stranger's.
+
+A row is: a line of `.jsonl` (an object), an element of the array of a `.json` file, a record of `.csv` or `.tsv` after
+its header. A `.tsv` has no quoting: every character of it is text.
+"""
+
+import codecs
+import csv
+import json
+import re
+import zlib
+from functools import partial
+from urllib.parse import unquote
+
+from hubio import columns, contract, egress, fetch, viewer
+
+MIB = 1024**2
+#: the files one import may read, taken together, as they are stored
+MAX_DOWNLOAD_BYTES = 512 * MIB
+#: and what the `.gz` ones among them may unpack to
+MAX_PLAIN_BYTES = 1024 * MIB
+#: one row: a line, a CSV record or an element of a JSON array
+MAX_LINE_BYTES = 1 * MIB
+MAX_JSON_FILE_BYTES = 50 * MIB
+#: the listing: pages of 1,000 entries, and the files kept of them (hub-contract.json)
+MAX_TREE_PAGES = 10
+MAX_LISTED_FILES = 500
+MAX_TREE_BYTES = 4 * MIB
+#: rows looked at after which a chunk is closed also when it is not full, so that progress is seen
+ROWS_LOOKED_PER_CHUNK = 10_000
+#: how long to wait for Django to load chunks while the folder of the job is half full
+ROOM_WAIT_SECONDS = 2
+
+_PATH_RULES = contract.load()["$defs"]["file_path"]
+_PATH = re.compile(_PATH_RULES["pattern"])
+_NEXT = re.compile(r'<([^<>]*)>\s*;\s*rel="next"')
+_CURSOR = re.compile(r"[?&]cursor=([^&#]+)")
+
+_SPACE = re.compile(r"[ \t\r\n]*")
+
+# a CSV field may be as long as a whole row
+csv.field_size_limit(MAX_LINE_BYTES)
+
+
+def readable(path):
+    """Whether this is the path of a file that can be read: the pattern of the contract."""
+    if not isinstance(path, str) or len(path) > _PATH_RULES["maxLength"] or not _PATH.search(path):
+        return False
+    try:
+        path.encode("utf-8")
+    except UnicodeError:
+        return False
+    return True
+
+
+def file_format(path):
+    """`(format, gzipped)` of a readable path."""
+    name = path.removesuffix(".gz")
+    return name.rsplit(".", 1)[1], name != path
+
+
+def _refuse_status(status):
+    if status == 200:
+        return
+    if status >= 500:
+        raise viewer.Failure("unavailable")
+    codes = {401: "not_accessible", 403: "not_accessible", 404: "not_found", 429: "rate_limited"}
+    raise viewer.Failure(codes.get(status, "bad_response"))
+
+
+# ---- the listing ----
+
+
+def _cursor(headers):
+    """The cursor of the next page. Only the cursor is taken from the address the Hub gives: the request is built
+    here, on the Hub's own host."""
+    following = _NEXT.search(headers.get("link", ""))
+    found = _CURSOR.search(following.group(1)) if following else None
+    return unquote(found.group(1)) if found else None
+
+
+def _size_of(entry):
+    large = entry.get("lfs")
+    sizes = [entry.get("size"), large.get("size") if isinstance(large, dict) else None]
+    sizes = [size for size in sizes if type(size) is int and size >= 0]
+    return max(sizes) if sizes else None
+
+
+def listing(http, repo_id, sha):
+    """`(files, truncated)`: `{path, size}` of the readable files of commit `sha`, in the order of the Hub."""
+    path = ["api", "datasets", *repo_id.split("/"), "tree", sha]
+    found, cursor = [], None
+    for _ in range(MAX_TREE_PAGES):
+        query = [("recursive", "true")] + ([("cursor", cursor)] if cursor else [])
+        response = viewer._get(http, egress.HUB, path, query, MAX_TREE_BYTES)
+        _refuse_status(response.status)
+        try:
+            entries = json.loads(response.content)
+        except (ValueError, RecursionError):
+            entries = None
+        if not isinstance(entries, list):
+            raise viewer.Failure("bad_response")
+        for entry in entries:
+            if not isinstance(entry, dict) or entry.get("type") != "file" or not readable(entry.get("path")):
+                continue
+            size = _size_of(entry)
+            if size is None:
+                continue
+            if len(found) >= MAX_LISTED_FILES:
+                return found, True
+            found.append({"path": entry["path"], "size": size})
+        cursor = _cursor(response.headers)
+        if not cursor:
+            return found, False
+    return found, True
+
+
+# ---- rows out of bytes ----
+
+
+class _TooLong:
+    """A line over `MAX_LINE_BYTES`, which is not kept. `quoted`: it held a `"`."""
+
+    def __init__(self, quoted):
+        self.quoted = quoted
+
+
+def _lines(blocks):
+    """The lines of a byte stream without their `\\n`; `_TooLong` for one that is too long."""
+    held, dropped = bytearray(), None
+    for block in blocks:
+        start = 0
+        while True:
+            end = block.find(b"\n", start)
+            piece = block[start:] if end < 0 else block[start:end]
+            if dropped:
+                dropped.quoted = dropped.quoted or b'"' in piece
+            else:
+                held += piece
+                if len(held) > MAX_LINE_BYTES:
+                    dropped = _TooLong(b'"' in held)
+                    held.clear()
+            if end < 0:
+                break
+            yield dropped or bytes(held)
+            held.clear()
+            dropped, start = None, end + 1
+    if dropped:
+        yield dropped
+    elif held:
+        yield bytes(held)
+
+
+def _unpacked(blocks, budget):
+    """The content of a gzip stream (one member or several). `budget` is a list of one number: the bytes that may still
+    be unpacked."""
+    step = 64 * 1024
+    unpacker, started, members = zlib.decompressobj(wbits=31), False, 0
+    for data in blocks:
+        while True:
+            if not started:
+                # zero bytes may pad the end of a member
+                data = data.lstrip(b"\0") if members else data
+                if not data:
+                    break
+                started = True
+            try:
+                piece = unpacker.decompress(data, step)
+            except zlib.error:
+                raise viewer.Failure("bad_file") from None
+            budget[0] -= len(piece)
+            if budget[0] < 0:
+                raise viewer.Failure("files_too_large")
+            if piece:
+                yield piece
+            if unpacker.eof:
+                data, members = unpacker.unused_data, members + 1
+                unpacker, started = zlib.decompressobj(wbits=31), False
+                continue
+            data = unpacker.unconsumed_tail
+            if not data and len(piece) < step:
+                break
+    if started or not members:
+        raise viewer.Failure("bad_file")
+
+
+def _object(text):
+    try:
+        value = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _jsonl(blocks):
+    for number, line in enumerate(_lines(blocks)):
+        if isinstance(line, _TooLong):
+            yield None
+            continue
+        if not number and line.startswith(codecs.BOM_UTF8):
+            line = line[len(codecs.BOM_UTF8) :]
+        if not line.strip():
+            continue
+        try:
+            text = line.decode("utf-8")
+        except UnicodeError:
+            yield None
+            continue
+        yield _object(text)
+
+
+def _characters(blocks):
+    decoder = codecs.getincrementaldecoder("utf-8-sig")()
+    try:
+        for block in blocks:
+            yield decoder.decode(block)
+        yield decoder.decode(b"", True)
+    except UnicodeError:
+        raise viewer.Failure("bad_file") from None
+
+
+def _array(blocks):
+    """The elements of a top-level JSON array, one at a time; None for one that is not an object. Only the element in
+    hand is kept, so a file does not take many times its size in memory. Anything that is not such an array ends the
+    file: there is no finding the next element after it."""
+    pieces = _characters(blocks)
+    decoder = json.JSONDecoder()
+    text, at, ended = "", 0, False
+
+    def more():
+        nonlocal text, at, ended
+        piece = next(pieces, None)
+        if piece is None:
+            ended = True
+        else:
+            text, at = text[at:] + piece, 0
+
+    def peek():
+        """The next character that is not white space; "" at the end."""
+        nonlocal at
+        while True:
+            at = _SPACE.match(text, at).end()
+            if at < len(text):
+                return text[at]
+            if ended:
+                return ""
+            more()
+
+    if peek() != "[":
+        raise viewer.Failure("bad_file")
+    at += 1
+    first = True
+    while True:
+        character = peek()
+        if character == "]" and first:
+            break
+        first = False
+        while True:
+            try:
+                value, end = decoder.raw_decode(text, at)
+                # an element ends where `,` or `]` follows: a number cut in two would else read as a shorter one
+                complete = ended or _SPACE.match(text, end).end() < len(text)
+            except (ValueError, RecursionError):
+                complete = False
+            if complete:
+                break
+            if ended or len(text) - at > MAX_LINE_BYTES:
+                raise viewer.Failure("bad_file")
+            more()
+        if end - at > MAX_LINE_BYTES:
+            raise viewer.Failure("bad_file")
+        at = end
+        yield value if isinstance(value, dict) else None
+        character = peek()
+        if character == "]":
+            break
+        if character != ",":
+            raise viewer.Failure("bad_file")
+        at += 1
+    at += 1
+    if peek():
+        raise viewer.Failure("bad_file")
+
+
+def _records(blocks, delimiter, quoting):
+    """The records of a CSV or TSV file as lists of fields, the header first; None for one that cannot be read."""
+    held = {"bytes": 0, "lines": 0, "bad": False}
+
+    def feed():
+        for line in _lines(blocks):
+            held["lines"] += 1
+            if isinstance(line, _TooLong):
+                # outside quotes a long line is one row that is left out; else where it ends cannot be told
+                if held["lines"] > 1 or (line.quoted and quoting != csv.QUOTE_NONE):
+                    raise viewer.Failure("bad_file")
+                held["bad"] = True
+                yield "\x00\n"  # stands for the row that is left out
+                continue
+            held["bytes"] += len(line) + 1
+            if held["bytes"] > MAX_LINE_BYTES + 1:
+                raise viewer.Failure("bad_file")
+            try:
+                yield line.decode("utf-8") + "\n"
+            except UnicodeError:
+                held["bad"] = True
+                yield line.decode("utf-8", "replace") + "\n"
+
+    reader = csv.reader(feed(), delimiter=delimiter, quoting=quoting, strict=True)
+    while True:
+        try:
+            record = next(reader)
+        except StopIteration:
+            return
+        except csv.Error:
+            # a quoted field that ran over several lines took rows with it: they must not be lost without a word
+            if held["lines"] > 1:
+                raise viewer.Failure("bad_file") from None
+            record, held["bad"] = None, True
+        bad = held["bad"]
+        held.update(bytes=0, lines=0, bad=False)
+        if bad:
+            yield None
+        elif record:  # an empty line is not a row
+            yield record
+
+
+def _table(blocks, delimiter, quoting, needed):
+    """The rows of a CSV or TSV file as {column: text}."""
+    records = _records(blocks, delimiter, quoting)
+    header = next(records, None)
+    if header is None:
+        raise viewer.Failure("bad_file")
+    taken = set()
+    names = [columns._free(columns._clean_name(name.lstrip("\ufeff")), taken) for name in header]
+    if not needed <= taken:
+        raise viewer.Failure("bad_mapping")
+    for record in records:
+        yield dict(zip(names, record)) if record is not None and len(record) == len(names) else None
+
+
+def _watched(blocks, check):
+    for block in blocks:
+        check()
+        yield block
+
+
+def rows(blocks, path, needed, budget, check):
+    """The rows of one file as dicts; None for a row that cannot be read. `check` is called for every piece of the
+    file's content, also of one that yields no row."""
+    kind, gzipped = file_format(path)
+    if gzipped:
+        blocks = _unpacked(blocks, budget)
+    blocks = _watched(blocks, check)
+    if kind == "jsonl":
+        return _jsonl(blocks)
+    if kind == "json":
+        return _array(blocks)
+    delimiter, quoting = (",", csv.QUOTE_MINIMAL) if kind == "csv" else ("\t", csv.QUOTE_NONE)
+    return _table(blocks, delimiter, quoting, needed)
+
+
+# ---- the job ----
+
+
+def _found(row, names):
+    """`{name: value}` of the wanted columns a row has. One level of nested objects is flattened as for the viewer
+    (`translation.en` is `translation_en`); a column of the row itself comes first."""
+    found = {}
+    for name in names:
+        if name in row:
+            found[name] = row[name]
+            continue
+        for outer, inner in row.items():
+            rest = name[len(outer) + 1 :]
+            if isinstance(inner, dict) and name.startswith(outer + "_") and rest in inner:
+                found[name] = inner[rest]
+                break
+    return found
+
+
+def _picked(row, names):
+    """The wanted columns of a row, what is still nested as JSON text."""
+    found = _found(row, names)
+    for name, value in found.items():
+        if isinstance(value, (dict, list)):
+            found[name] = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return found
+
+
+class FileFetch(fetch.Fetch):
+    """`hubio.fetch` of files. The position of `progress.json` is (file, rows of it that are done)."""
+
+    #: a mapped column that none of this many rows has is a mistake in the mapping
+    ROWS_TO_SEE_COLUMNS = 100
+
+    def __init__(self, http, spec, dirs, send):
+        super().__init__(http, spec, dirs, send)
+        self.paths = spec["files"]
+        self.seen, self.good_rows, self.looked = set(), 0, 0
+        self.plain_left = MAX_PLAIN_BYTES
+        self.file_no, self.table = 0, False
+
+    def _check_source(self):
+        """Nothing: the files are read at the pinned commit, wherever `main` is now."""
+
+    def _start(self):
+        self.dirs.create(self.key)
+        plan = self.dirs.read_state(self.key, "plan")
+        progress = self.dirs.read_state(self.key, "progress")
+        if plan is None:
+            plan = {"sizes": self._sizes()}
+            self.dirs.write_state(self.key, "plan", plan)
+        if progress is None:
+            progress = {"next_call": 0, "next_row": 0, "chunks": 0, "found": 0}
+        self.plan, self.progress = plan, progress
+        self._empty_chunk()
+
+    def _sizes(self):
+        """The sizes of the chosen files, all of them within the budget: before anything is downloaded."""
+        listed, _ = self._paced(lambda: listing(self.http, self.spec["repo_id"], self.spec["revision_sha"]))
+        sizes = {entry["path"]: entry["size"] for entry in listed}
+        if not all(path in sizes for path in self.paths):
+            raise viewer.Failure("no_such_file")
+        chosen = [sizes[path] for path in self.paths]
+        if sum(chosen) > MAX_DOWNLOAD_BYTES or any(
+            size > MAX_JSON_FILE_BYTES and file_format(path) == ("json", False)
+            for path, size in zip(self.paths, chosen)
+        ):
+            raise viewer.Failure("files_too_large")
+        return chosen
+
+    def _sample(self):
+        number, done = self.position
+        while number < len(self.paths) and self.progress["found"] < self.cap:
+            self.position = (number, done)
+            # a dropped connection is tried again: the rows that are done are passed over
+            self._paced(partial(self._read, number))
+            if self.progress["found"] < self.cap:
+                number, done = number + 1, 0
+                self.position = (number, 0)
+        self._check_columns()
+
+    def _check(self):
+        check = getattr(self.http, "check", None)
+        if check:
+            check()
+        if fetch.clock() > self.deadline:
+            raise fetch._Spent
+
+    def _read(self, number):
+        """Take the rows of one file from the position on."""
+        self._check()
+        self.file_no = number
+        path, size = self.paths[number], self.plan["sizes"][number]
+        self.table = file_format(path)[0] in ("csv", "tsv")
+        parts = ["datasets", *self.spec["repo_id"].split("/"), "resolve", self.spec["revision_sha"], *path.split("/")]
+        budget = [self.plain_left]
+        with self.http.stream(egress.HUB, parts, size=size) as stream:
+            _refuse_status(stream.status)
+            for index, row in enumerate(rows(stream.blocks, path, self.needed, budget, self._check)):
+                if not index % 500:
+                    self._check()
+                self._see(row)
+                if index < self.position[1]:
+                    continue
+                self._take(index, row)
+                self.position = (number, index + 1)
+                self.looked += 1
+                if self.progress["found"] >= self.cap:
+                    break
+                if len(self.buffer) >= fetch.MAX_ROWS_PER_CHUNK or self.looked >= ROWS_LOOKED_PER_CHUNK:
+                    self._flush(self.position)
+                    self._wait_for_room()
+        self.plain_left = budget[0]
+
+    def _see(self, row):
+        """A table says which columns it has in its header; the rows of the other formats show it."""
+        if row is None or self.table or self.good_rows >= self.ROWS_TO_SEE_COLUMNS:
+            return
+        self.seen.update(_found(row, self.needed))
+        self.good_rows += 1
+        if self.good_rows == self.ROWS_TO_SEE_COLUMNS:
+            self._check_columns()
+
+    def _check_columns(self):
+        if self.good_rows and not self.needed <= self.seen:
+            self._empty_chunk()  # nothing of a wrong mapping is passed on
+            raise viewer.Failure("bad_mapping")
+
+    def _wait_for_room(self):
+        """A file is read faster than Django loads it: wait while the folder of the job is half full."""
+        while self.dirs.used(self.key) > self.dirs.job_budget // 2:
+            self._check()
+            fetch.sleep(ROOM_WAIT_SECONDS)
+
+    def _flush(self, position):
+        self.looked = 0
+        super()._flush(position)
+
+    def _flatten(self, row):
+        return _picked(row, self.needed)
+
+    def _kept(self, flat):
+        for entry in self.filters:
+            value, op, wanted = flat.get(entry["column"]), entry["op"], entry["value"]
+            # every cell of a table is text: a filter on numbers reads it as one
+            if self.table and isinstance(value, str) and op in ("min", "max", "equals") and type(wanted) is not str:
+                try:
+                    value = float(value)
+                except ValueError:
+                    pass
+            if not fetch._passes(value, op, wanted):
+                return False
+        return True
+
+    def _made(self, index, cells):
+        return {"file": self.file_no, "row_index": index, "cells": cells}

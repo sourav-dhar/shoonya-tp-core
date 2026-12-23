@@ -5,7 +5,6 @@ hub-io is not called: ``hub.broker.send`` is patched (``HubCase``). The real rou
 """
 
 from io import StringIO
-from unittest import mock
 
 from django.core.management import call_command
 from django.core.management.base import CommandError

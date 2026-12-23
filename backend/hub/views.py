@@ -51,6 +51,9 @@ NOT_CHECKED = (
     "Check the repository first (kind inspect), for this dataset and revision."
 )
 NOT_FOUND_THERE = "The checked repository has no such config and split."
+NO_SUCH_FILES = (
+    "The checked repository has no such files. Files are listed only when the dataset viewer cannot show the dataset."
+)
 TOO_MANY_IMPORTS = (
     "Your organisation has asked for %d imports in the last 24 hours, the most there can be."
 )
@@ -138,6 +141,11 @@ def _checked_repository(dataset, cleaned):
     return checks.exclude(revision_sha="").order_by("-created_at", "-pk").first()
 
 
+def _has_files(check, files):
+    listed = {entry.get("path") for entry in (check.inspect_json or {}).get("files", [])}
+    return set(files) <= listed
+
+
 def _has_split(check, config, split):
     return any(
         entry.get("config") == config and entry.get("split") == split
@@ -198,7 +206,11 @@ class HubImportJobViewSet(ScopedViewSetMixin, viewsets.GenericViewSet):
             check = _checked_repository(dataset, cleaned)
             if check is None:
                 return _refuse(NOT_CHECKED)
-            if not _has_split(check, job.config, job.split):
+            files = job.options_json.get("files")
+            if files:
+                if not _has_files(check, files):
+                    return _refuse(NO_SUCH_FILES)
+            elif not _has_split(check, job.config, job.split):
                 return _refuse(NOT_FOUND_THERE)
             job.revision_sha = check.revision_sha
             job.source_license = check.source_license

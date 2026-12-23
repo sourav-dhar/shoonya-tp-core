@@ -60,6 +60,9 @@ def save_inspect(job_id, inspect):
             job.error_message = OTHER_COMMIT
             return
         license = _text(inspect["license"] or "")
+        if "files" in inspect:
+            # as with splits: a path that would have to be changed could never be asked for
+            inspect["files"] = [entry for entry in inspect["files"] if _text(entry["path"]) == entry["path"]]
         job.inspect_json = dict(
             inspect,
             license=license or None,

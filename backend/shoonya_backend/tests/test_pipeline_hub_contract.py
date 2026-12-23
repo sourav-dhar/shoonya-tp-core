@@ -83,7 +83,7 @@ class ValidateTests(SimpleTestCase):
         side only."""
         applied = {
             "$ref", "additionalProperties", "anyOf", "enum", "items", "maxItems", "maxLength", "maxProperties",
-            "maximum", "minProperties", "minimum", "pattern", "properties", "propertyNames", "required", "type",
+            "maximum", "minItems", "minProperties", "minimum", "pattern", "properties", "propertyNames", "required", "type",
         }  # fmt: skip
 
         def walk(schema, place):

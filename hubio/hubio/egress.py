@@ -305,6 +305,19 @@ class HubResponse:
     content: bytes
 
 
+@dataclass
+class HubStream:
+    """A response whose body is read piece by piece. `blocks` raises EgressError only."""
+
+    status: int
+    headers: httpx2.Headers
+    blocks: object
+
+
+#: the pieces a streamed body is read in
+STREAM_BLOCK = 64 * 1024
+
+
 class HubHttp:
     """GET requests of hub-io's own code to the Hub and the dataset viewer."""
 
@@ -323,12 +336,52 @@ class HubHttp:
         url = build(base, path_parts, query)
         failure = None
         try:
-            return self._get(httpx2.URL(url), max_bytes)
+            response = self._open(httpx2.URL(url), max_bytes)
+            try:
+                return HubResponse(response.status_code, response.headers, response.read())
+            finally:
+                response.close()
         except (httpx2.HTTPError, httpx2.InvalidURL, ValueError) as error:
             failure = RequestFailed(type(error).__name__, httpx2.URL(base).host)
         raise failure from None
 
-    def _get(self, url, max_bytes):
+    @contextmanager
+    def stream(self, base, path_parts, *, size):
+        """The final response of a download of a file of `size` bytes, as a `HubStream`: redirects, retries and the
+        deadline as in `get`. A file the Hub says is larger (`x-linked-size`) is not asked for, and a body that is
+        longer is cut off with ResponseTooLarge."""
+        url, host = build(base, path_parts), httpx2.URL(base).host
+        response = failure = None
+        try:
+            # the floor: the body of a redirect or of an error can be longer than a tiny file
+            response = self._open(httpx2.URL(url), max(size, STREAM_BLOCK), file_size=size)
+        except (httpx2.HTTPError, httpx2.InvalidURL, ValueError) as error:
+            failure = RequestFailed(type(error).__name__, host)
+        if failure:
+            raise failure from None
+        try:
+            yield HubStream(response.status_code, response.headers, self._blocks(response, size, host))
+        finally:
+            response.close()
+
+    @staticmethod
+    def _blocks(response, size, host):
+        received, failure = 0, None
+        try:
+            for block in response.iter_bytes(STREAM_BLOCK):
+                received += len(block)
+                if received > size:
+                    raise ResponseTooLarge(f"the response is larger than {size} bytes")
+                yield block
+        except (httpx2.HTTPError, ValueError) as error:
+            failure = RequestFailed(type(error).__name__, host)
+        if failure:
+            raise failure from None
+        if received < size:  # a connection that ended early must not pass for the whole file
+            raise RequestFailed("ShortBody", host)
+
+    def _open(self, url, max_bytes, file_size=None):
+        """The final response with its body not yet read. The caller closes it."""
         deadline = self._clock() + REQUEST_DEADLINE_SECONDS
         redirects, attempt = 0, 1
         while True:
@@ -336,8 +389,12 @@ class HubHttp:
             request = self._client.build_request("GET", url, headers=headers)
             request.extensions.update(hub_max_bytes=max_bytes, hub_deadline=deadline)
             response = self._client.send(request, stream=True)
+            keep = False
             try:
                 status = response.status_code
+                linked = response.headers.get("x-linked-size", "")
+                if file_size is not None and linked.isdigit() and int(linked) > file_size:
+                    raise ResponseTooLarge(f"the file is larger than {file_size} bytes")
                 if response.has_redirect_location:
                     redirects += 1
                     if redirects > MAX_REDIRECTS:
@@ -351,9 +408,11 @@ class HubHttp:
                         self._sleep(wait)
                         attempt += 1
                         continue
-                return HubResponse(status, response.headers, response.read())
+                keep = True
+                return response
             finally:
-                response.close()
+                if not keep:
+                    response.close()
 
     def close(self):
         self._client.close()

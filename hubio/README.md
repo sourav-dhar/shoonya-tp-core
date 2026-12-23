@@ -2,12 +2,12 @@
 
 The only part of the platform that talks to Hugging Face: a small Celery worker (queue `hubio`, one job at a time) in
 its own image, with no database credentials. The service is off by default on the server (profile `hub`; switching it
-on, limits and tokens: `docs/DEPLOY_LINODE.md`, "hub-io"). No token exists yet, so only public datasets can be read.
-Tasks: `ping`, `inspect`, `preview`, `fetch`.
+on, limits and tokens: `docs/DEPLOY_LINODE.md`, "hub-io"). Public datasets need no token; private and gated ones need
+the server's read token (`HUB_READ_TOKEN` in `hub.env`). Tasks: `ping`, `inspect`, `preview`, `fetch`.
 
 | File | What it holds |
 |---|---|
-| `hubio/egress.py` | the guard every request passes: allowed hosts, https only, public addresses only, token to the two Hub hosts only, timeouts, a 10-minute deadline, no compression, size caps, retries; `huggingface_hub` is put behind it too |
+| `hubio/egress.py` | the guard every request passes: allowed hosts, https only, public addresses only, token to the two Hub hosts only, timeouts, a 10-minute deadline, no compression, size caps, retries, streamed downloads; `huggingface_hub` is put behind it too |
 | `hubio/redact.py` | takes query strings (signed CDN addresses) and tokens out of every log record |
 | `hubio/jobs.py` | job directories on the shared volume, disk budgets, chunk files, cancel flag |
 | `hubio/contract.py` | checks messages against `../hub-contract.json`, which the Django side shares |
@@ -15,10 +15,36 @@ Tasks: `ping`, `inspect`, `preview`, `fetch`.
 | `hubio/columns.py` | the columns of a dataset from its `features`: label numbers as names, one level of nested columns flattened (`translation.en` to `translation_en`), name clashes suffixed; a row that would grow too large raises `RowTooLarge`. A fetch of rows must use it too |
 | `hubio/sampling.py` | which rows a fetch asks for: `head`, `spread` (random blocks) or `random`, from the seed and the row count alone |
 | `hubio/fetch.py` | the fetch of an import: paced calls within a budget, filters, chunk files, resume |
-| `hubio/app.py`, `hubio/tasks.py` | the Celery app and its tasks |
+| `hubio/files.py` | raw data files, for datasets the viewer cannot show: the file list of a commit, and the fetch of chosen files |
+| `hubio/app.py`, `hubio/tasks.py` | the Celery app and its tasks; `tasks.py` reads the token |
 
 Settings: `CELERY_BROKER_URL` (in compose: `hubredis`, the worker's own Redis), `HUB_JOBS_DIR` (default
 `/var/lib/shoonya-hub`). The process runs as uid 10001 and needs a writable `HUB_JOBS_DIR` and `/tmp`.
+
+## The read token
+
+`HUB_READ_TOKEN` is read from the environment when a job starts (`tasks.new_http`) and handed to `HubHttp` only. It goes
+to `huggingface.co` and `datasets-server.huggingface.co`, never along a redirect to the CDN, and never into a message, a
+file of a job or a log line. Django has no token and no setting for one. Without a token, everything public works.
+Tests use made-up tokens only.
+
+## Raw files
+
+When the viewer has no split of a dataset, `inspect` also returns `files`: `{path, size}` of the files of the pinned
+commit ending in `.jsonl`, `.json`, `.csv`, `.tsv` or one of these with `.gz` (lower case; at most 500 files and 10
+pages of the tree; `files_truncated` says there are more). An import of files (`options.source: files`, `options.files`,
+or `hub_import --files`) reads them from their start, in the order given, until the row cap:
+
+- At most 50 files and 512 MiB of them as stored, checked from the tree listing before the first download; the download
+  is refused when `x-linked-size` or the body is larger than listed, and a shorter body counts as a broken connection.
+- `.gz` files may unpack to 1 GiB per job. A line, record or array element may be 1 MiB; a `.json` file 50 MiB, and it
+  must be an array (read element by element, never as a whole).
+- A line that cannot be read is left out and counted (`errors`). A JSON array or a quoted CSV record that cannot be
+  followed any further fails the job (`bad_file`); the rows before it are kept.
+- A `.tsv` has no quoting: a `"` is part of the text. CSV is read strictly. UTF-8 only.
+- One level of nested objects is flattened (`translation.en` is `translation_en`), the rest stays JSON text. A mapped
+  column that the header, or the first 100 rows, do not have fails the job (`bad_mapping`).
+- There is no preview of files. A filter on numbers reads the text of a CSV cell as a number.
 
 ## Django treats this container as possibly taken over
 
@@ -53,11 +79,13 @@ The Django side validates with JSON Schema draft 7: a test there refuses newer k
 
 ## Chunk files and messages of an import
 
-Written by `hubio/fetch.py`, read by `backend/hub/import_tasks.py`:
+Written by `hubio/fetch.py` and `hubio/files.py`, read by `backend/hub/import_tasks.py`:
 
 - `<HUB_JOBS_DIR>/<job_key>/chunk-<n>.jsonl`, numbered from 0, at most 500 lines, UTF-8, one `chunk_row` of the
   contract a line: `{"row_index": <number of the row in the split>, "cells": {<source column>: <value>}}`, the columns
   being those of `mapping.columns` and `mapping.external_id_column`. A cell is null, a boolean, a number or a string;
+  A line of an import of files also has `"file"`, the number of its file in the job's list, and `row_index` is then the
+  number of the row in that file. Django takes the path from its own job, and keys the row by it.
   NUL and lone surrogates are replaced by U+FFFD; a string is cut at 100,001 characters (Django keeps 100,000 and counts
   the cut). Django maps, cleans and de-duplicates; a row index is how it knows a row it has saved before.
 - After each file, `hub.tasks.ingest_chunk(job_id, n, counts)`; the counts are those of that chunk: `rows` (lines),
@@ -105,6 +133,9 @@ Dependencies are locked with hashes; the commands are at the top of `requirement
   Past that the job fails with `too_large`, so a preview of very long documents can fail.
 - A split the viewer converted only in part has `partial: true` and, when known, `estimated_num_rows`; `num_rows`
   is what can be read.
+- A file that takes more than 10 minutes to download fails the job after its retries (the guard's deadline), and waiting
+  for Django to load chunks counts into it.
+- Parquet files cannot be read yet (card P4-4b).
 - Xet transfers are switched off: `hf_xet` is native code and would not pass the guard.
 - The guard is in-process. It stops mistakes and hostile redirects, not code that opens its own sockets; a host
   firewall rule would be a second layer.

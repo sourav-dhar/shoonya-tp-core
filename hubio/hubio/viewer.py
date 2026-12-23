@@ -1,5 +1,5 @@
-"""Looking at a public dataset: `inspect` (commit, licence, gated, splits) through the Hub API and the dataset viewer,
-and `preview` (the first rows). Only GET requests, all through the egress guard. No token yet (card P4-4).
+"""Looking at a dataset: `inspect` (commit, licence, gated, splits) through the Hub API and the dataset viewer,
+and `preview` (the first rows). Only GET requests, all through the egress guard, with the server's read token when it has one.
 
 The viewer serves only the current `main` of a repository and ignores `?revision=` (card P0-2). Every one of its
 answers names the commit it was made from (`x-revision`); an answer from another commit than the pinned one, or
@@ -31,8 +31,11 @@ MAX_EXACT = 2**53 - 1
 
 #: what a person is told, by code; never the text of an error, which can quote addresses
 MESSAGES = {
-    "not_accessible": "Hugging Face does not serve this dataset without access rights: check the name. Private and "
-    "gated datasets cannot be read yet.",
+    "not_accessible": "Hugging Face does not serve this dataset without access rights: check the name. A private or "
+    "gated dataset needs the server's read token, and that token needs access to it.",
+    "no_such_file": "A chosen file is not in this dataset. Check the repository again.",
+    "files_too_large": "The chosen files are larger than one import may read. Choose fewer or smaller files.",
+    "bad_file": "A chosen file cannot be read as the kind its name says.",
     "not_found": "Hugging Face has no such dataset or revision.",
     "rate_limited": "Hugging Face asked to slow down. Try again in a few minutes.",
     "unavailable": "Hugging Face could not answer. Try again later.",
@@ -144,7 +147,7 @@ def _splits(http, repo_id, sha, closed, main):
     """The configs and splits the viewer can read at commit `sha`, with their row counts; none if it cannot.
 
     "Cannot" is stored with the job, so it is only reported when it will stay so: the viewer has nothing for this
-    dataset, refuses a `closed` one (gated or private; there is no token) or was asked about a revision that is not
+    dataset, refuses a `closed` one (gated or private) or was asked about a revision that is not
     `main`. A viewer that is behind `main`, or refuses an open dataset, fails the job: it can be tried again.
     """
 

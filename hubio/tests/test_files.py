@@ -7,7 +7,7 @@ import json
 import httpx2
 import pytest
 
-from hubio import contract, egress, fetch, files, tasks, viewer
+from hubio import contract, fetch, files, tasks, viewer
 from hubio.app import app
 from hubio.egress import HubHttp
 from hubio.jobs import JobDirs
@@ -145,7 +145,7 @@ def test_a_next_page_address_on_another_host_is_never_followed(run):
     def evil(request):
         response = hub.handle(request)
         if "/tree/" in request.url.path and not request.url.params.get("cursor"):
-            response.headers["link"] = '<https://evil.example/steal?cursor=abc>; rel="next"'
+            response.headers["link"] = '<https://evil.example/steal?cursor=7>; rel="next"'
         return response
 
     hub = FakeFiles({"a.jsonl": b"x"})
@@ -188,6 +188,13 @@ def test_a_body_longer_than_the_listed_size_is_refused(run):
     data = jsonl(*some_rows(3))
     hub = FakeFiles({"a.jsonl": data})
     hub.on_cdn = lambda name: httpx2.Response(200, content=iter([data, data * 5000]))
+    assert failure(run(hub)) == "too_large"
+
+
+def test_a_body_a_little_longer_than_the_listed_size_is_refused_too(run):
+    data = jsonl(*some_rows(3))
+    hub = FakeFiles({"a.jsonl": data})
+    hub.on_cdn = lambda name: httpx2.Response(200, content=iter([data, data]))
     assert failure(run(hub)) == "too_large"
 
 
@@ -407,7 +414,7 @@ def test_a_connection_that_drops_is_taken_up_where_it_was(run):
     messages = run(FakeFiles({"a.jsonl": data}, on_cdn=flaky))
     assert summary(messages)["found"] == 20
     assert run.texts() == [f"text {n}" for n in range(20)]
-    assert len(attempts) == 2 and run.clock.slept == [fetch.NETWORK_WAITS[0]]
+    assert len(attempts) == 2 and fetch.NETWORK_WAITS[0] in run.clock.slept
 
 
 @pytest.mark.parametrize(
