@@ -26,8 +26,8 @@ from django.contrib import admin
 from django.test import RequestFactory, override_settings
 from django.utils import timezone
 
-from dataset.models import DocumentRecord
-from hub import broker, export_bundle, export_jobs, jobfiles, lifecycle
+from dataset.models import DatasetInstance, DocumentRecord
+from hub import broker, export_bundle, export_jobs, import_tasks, jobfiles, lifecycle, results
 from hub import tasks as hub_tasks
 from hub.models import (
     ConsentAttestation,
@@ -39,7 +39,8 @@ from hub.models import (
 )
 from projects.models import Project
 
-from .test_pipeline_export_bundle import BundleCase, choice, typed
+from .test_pipeline_export_bundle import SHA, BundleCase, choice, typed
+from .test_pipeline_hub_import import mapping
 
 URL = "/hub/exports/"
 EXCLUSIONS = "/hub/exclusions/"
@@ -587,8 +588,6 @@ class LifecycleTests(ExportRouteCase):
         self.assertEqual(job.state, HubExportJob.FAILED)
 
     def test_the_periodic_task_reaps_exports_too(self):
-        from hub import import_tasks
-
         self.done(0)
         job = self.queued()
         self.age(job, hours=25)
@@ -641,8 +640,221 @@ class AdminExportTests(ExportRouteCase):
         self.assertEqual(list(model_admin.get_queryset(request)), [])
         self.assertFalse(model_admin.has_change_permission(request))
         self.assertFalse(model_admin.has_add_permission(request))
+        for user in (self.owner, self.superuser):
+            request.user = user
+            self.assertFalse(model_admin.has_delete_permission(request))
+            self.assertFalse(model_admin.has_delete_permission(request, job))
+        request.user = self.other_owner
         shown = model_admin.get_fields(request, job)
         for secret in ("job_key", "record_ids", "target"):
             self.assertNotIn(secret, shown)
         self.assertNotIn(HubExportTarget, admin.site._registry)
         self.assertNotIn(HubExportPrivateCopy, admin.site._registry)
+
+
+class FindingCase(ExportRouteCase):
+    """Rows of a finished task, from an import whose own check found the repository public."""
+
+    def setUp(self):
+        super().setUp()
+        self.done(0)
+        HubImportJob.objects.filter(pk=self.job.pk).update(source_public=True)
+
+    def check(self, repo="HuggingFaceFW/fineweb-2", org_dataset=None, revision="", user=None):
+        """A check that hub-io has not answered yet."""
+        dataset = org_dataset or self.ds
+        return HubImportJob.objects.create(
+            organization=dataset.organisation_id, dataset_instance=dataset, kind=HubImportJob.INSPECT,
+            repo_id=repo, revision_requested=revision, created_by=user or self.owner,
+        )
+
+    def answered(self, private=False, gated=False, sha=SHA, **where):
+        job = self.check(**where)
+        results.save_inspect(job.pk, {
+            "revision_sha": sha, "private": private, "gated": gated, "license": "odc-by", "viewer": False,
+            "splits": [],
+        })
+        return job
+
+    def pruned(self):
+        HubImportJob.objects.filter(kind=HubImportJob.INSPECT).update(
+            finished_at=timezone.now() - datetime.timedelta(days=8)
+        )
+        lifecycle.prune_jobs()
+        self.assertFalse(HubImportJob.objects.filter(kind=HubImportJob.INSPECT).exists())
+
+    def public(self):
+        self.job.refresh_from_db()
+        return self.job.source_public
+
+
+class RememberedFindingTests(FindingCase):
+    """H1: a private or gated finding stays with the organisation's imports after the check is pruned."""
+
+    def restricted_for_good(self):
+        self.assertIs(self.public(), False)
+        self.pruned()
+        self.assertEqual(self.built().state, HubExportJob.FAILED)
+
+    def test_private(self):
+        self.answered(private=True)
+        self.restricted_for_good()
+
+    def test_private_seen_by_a_superuser(self):
+        self.answered(private=True, user=self.superuser)
+        self.restricted_for_good()
+
+    def test_gated_and_written_in_another_case(self):
+        self.answered(gated=True, repo="huggingfacefw/FineWeb-2")
+        self.restricted_for_good()
+
+    def test_access_refused(self):
+        """Without a read token this is all that a repository turned private shows."""
+        import_tasks.job_failed(self.check().pk, "not_accessible", "x")
+        self.restricted_for_good()
+
+    def test_a_check_of_the_repository_that_finds_nothing_there(self):
+        """With a read token that may not see it, Hugging Face answers a private repository with "not found"."""
+        import_tasks.job_failed(self.check().pk, "not_found", "x")
+        self.restricted_for_good()
+
+    def test_a_revision_that_is_not_there_says_nothing(self):
+        import_tasks.job_failed(self.check(revision="no-such-branch").pk, "not_found", "x")
+        import_tasks.job_failed(self.check().pk, "rate_limited", "x")
+        self.answered()
+        self.assertIs(self.public(), True)
+
+    def test_the_finding_of_another_organisation_does_not_count(self):
+        self.answered(private=True, org_dataset=self.ds_of_the_other_organisation(), user=self.other_owner)
+        self.assertIs(self.public(), True)
+
+    def ds_of_the_other_organisation(self):
+        return DatasetInstance.objects.create(
+            instance_name="B docs", organisation_id=self.other_org, dataset_type="DocumentRecord"
+        )
+
+    def test_false_restricts_whatever_a_check_says(self):
+        HubImportJob.objects.filter(pk=self.job.pk).update(source_public=False)
+        self.assertEqual(self.built().state, HubExportJob.FAILED)
+
+    def test_an_import_from_a_check_older_than_a_finding_is_not_public(self):
+        """Only a superuser can still make one (pull request 48)."""
+        old = self.answered(user=self.superuser)
+        HubImportJob.objects.filter(pk=old.pk).update(
+            inspect_json={"private": False, "gated": False, "splits": [{"config": "trp_Latn", "split": "train"}]}
+        )
+        import_tasks.job_failed(self.check().pk, "not_accessible", "x")
+        body = {
+            "dataset_instance_id": self.ds.pk, "kind": "import", "repo_id": "HuggingFaceFW/fineweb-2",
+            "config": "trp_Latn", "split": "train", "mapping": mapping(),
+            "options": {"license_acknowledged": True},
+        }
+        with mock.patch.object(broker, "send"):
+            response = self.client_for(self.superuser).post("/hub/imports/", body, format="json")
+        self.assertEqual(response.status_code, 201, response.content[:400])
+        self.assertIs(HubImportJob.objects.get(pk=response.json()["id"]).source_public, False)
+
+
+class OtherCommitFindingTests(FindingCase):
+    """M1: a later finding counts whatever commit it looked at."""
+
+    def recorded(self, when, **found):
+        """A finding that was stored before findings were written onto imports."""
+        job = self.check()
+        HubImportJob.objects.filter(pk=job.pk).update(
+            state=HubImportJob.DONE, revision_sha="d" * 40, finished_at=when, created_at=when,
+            gated=found.get("gated", False), inspect_json=dict({"private": False, "gated": False}, **found),
+        )
+
+    def test_a_later_gated_or_private_finding(self):
+        for found in ({"gated": True}, {"private": True}):
+            with self.subTest(found=found):
+                HubImportJob.objects.filter(revision_sha="d" * 40).delete()
+                self.recorded(timezone.now(), **found)
+                self.assertEqual(self.built().state, HubExportJob.FAILED)
+
+    def test_one_from_before_the_import_does_not(self):
+        self.recorded(self.job.created_at - datetime.timedelta(days=1), gated=True)
+        self.assertEqual(self.built().state, HubExportJob.BUILT)
+
+
+class SinceTheBuildTests(FindingCase):
+    """L1: what else makes a built export stale."""
+
+    def test_a_source_that_turned_private(self):
+        job = self.built()
+        self.assertEqual(export_jobs.stale(job), [])
+        self.answered(private=True)
+        self.assertEqual(export_jobs.stale(job), [export_jobs.STALE_SOURCE])
+        self.assertEqual(self.detail(job)["stale"], [export_jobs.STALE_SOURCE])
+
+    def test_a_repository_that_now_belongs_to_another_project(self):
+        job = self.built()
+        other = Project.objects.create(
+            title="other", organization_id=self.org, workspace_id=self.ws_a, project_type="CustomAnnotation"
+        )
+        HubExportTarget.objects.filter(pk=job.target_id).update(project=other)
+        job = HubExportJob.objects.get(pk=job.pk)
+        self.assertEqual(export_jobs.stale(job), [export_jobs.STALE_PROJECT])
+
+    def test_a_deleted_project(self):
+        job = self.built()
+        Project.objects.filter(pk=self.project.pk).delete()
+        job = HubExportJob.objects.get(pk=job.pk)
+        self.assertIn(export_jobs.STALE_PROJECT, export_jobs.stale(job))
+
+
+class ConsentDateTests(ExportRouteCase):
+    def test_the_manifest_has_the_day_consent_was_confirmed_not_the_day_of_the_build(self):
+        self.done(0)
+        job = self.queued()
+        then = timezone.now() - datetime.timedelta(days=3)
+        ConsentAttestation.objects.filter(export_job=job).update(attested_at=then)
+        hub_tasks.build_exports()
+        job.refresh_from_db()
+        self.assertEqual(job.manifest_json["consent"]["confirmed_on"], then.strftime("%Y-%m-%d"))
+
+
+class SuperuserExclusionTests(ExportRouteCase):
+    """M2: the list is an organisation's, and a person can have changed it."""
+
+    def setUp(self):
+        super().setUp()
+        self.done(0)
+        type(self.annotator).objects.filter(pk=self.annotator.pk).update(organization=self.other_org)
+
+    def add(self, user=None, **body):
+        body = dict({"user_id": self.annotator.pk}, **body)
+        return self.client_for(user or self.superuser).post(EXCLUSIONS, body, format="json")
+
+    def test_two_organisations_must_be_named(self):
+        response = self.add()
+        self.assertEqual(response.status_code, 400, response.content[:300])
+        self.assertIn("organization_id", response.json()["message"])
+        self.assertFalse(ContributionExclusion.objects.exists())
+
+    def test_by_organisation_or_by_project(self):
+        for body in ({"organization_id": self.org.pk}, {"project_id": self.project.pk}):
+            with self.subTest(body=body):
+                ContributionExclusion.objects.all().delete()
+                response = self.add(**body)
+                self.assertEqual(response.status_code, 201, response.content[:300])
+                self.assertEqual(response.json()["organization_id"], self.org.pk)
+
+    def test_what_cannot_be_named(self):
+        third = type(self.org).objects.create(title="Org C")
+        for body, code in (
+            ({"organization_id": third.pk}, 404),
+            ({"organization_id": 987654}, 404),
+            ({"project_id": 987654}, 404),
+            ({"organization_id": self.other_org.pk, "project_id": self.project.pk}, 400),
+            ({"organization_id": "1"}, 400),
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(self.add(**body).status_code, code)
+        self.assertFalse(ContributionExclusion.objects.exists())
+
+    def test_only_a_superuser_names_one(self):
+        for body in ({"organization_id": self.org.pk}, {"project_id": self.project.pk}):
+            self.assertEqual(self.add(self.owner, **body).status_code, 400)
+        self.assertEqual(self.add(self.owner).status_code, 201)

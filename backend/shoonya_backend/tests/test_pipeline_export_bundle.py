@@ -979,7 +979,8 @@ class LicensingTests(BundleCase):
         # the owner's word about texts the export does not hold changes nothing
         self.assertEqual(self.card(community_texts=True), web)
         self.uploaded(1)
-        self.assertEqual(self.card(), web)
+        # private only: the card is given no licence to state
+        self.assertEqual(self.card(), {"license": None, "community_texts": False})
         self.assertEqual(self.card(community_texts=True), {"license": "cc-by-nc-4.0", "community_texts": True})
 
     def test_written_answers_are_gated_on_the_card_too(self):
@@ -987,9 +988,9 @@ class LicensingTests(BundleCase):
         self.assertEqual(self.card(), {"license": "cc-by-nc-4.0", "community_texts": True})
         # but texts nobody vouched for are not said to be the community's
         self.uploaded(1)
-        self.assertEqual(self.card(), {"license": "cc-by-nc-4.0", "community_texts": False})
+        self.assertEqual(self.card(), {"license": None, "community_texts": False})
 
-    def test_a_private_export_of_a_non_commercial_source_still_has_a_card_licence(self):
+    def test_an_export_that_may_only_stay_private_gives_the_card_no_licence(self):
         record = self.records[1]
         DocumentRecord.objects.filter(pk=record.pk).update(
             source_json=dict(record.source_json, license="cc-by-nc-nd-4.0")
@@ -997,7 +998,7 @@ class LicensingTests(BundleCase):
         self.done(1)
         licensing = self.licensing()
         self.assertEqual((licensing["license"], licensing["visibility"]), (None, ["private"]))
-        self.assertEqual(licensing["card"], {"license": "cc-by-nc-4.0", "community_texts": False})
+        self.assertEqual(licensing["card"], {"license": None, "community_texts": False})
 
 
 class NothingLeftOutIsAnnouncedTests(BundleCase):
