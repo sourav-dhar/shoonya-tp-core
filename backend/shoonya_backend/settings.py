@@ -393,6 +393,10 @@ CELERY_BEAT_SCHEDULER = "django_celery_beat.schedulers:DatabaseScheduler"
 HUB_BROKER_URL = os.getenv("HUB_BROKER_URL", "")
 # the volume hub-io writes rows into; celery-hub mounts it here (docker-compose-linode.yml)
 HUB_JOBS_DIR = os.getenv("HUB_JOBS_DIR") or "/var/lib/shoonya-hub"
+# the Hugging Face namespaces an export may go into (comma separated, the first is the default); empty: no export
+HUB_EXPORT_NAMESPACES = [
+    name.strip() for name in os.getenv("HUB_EXPORT_NAMESPACES", "").split(",") if name.strip()
+]
 
 
 # Project lock TTL for task pulling(in seconds)

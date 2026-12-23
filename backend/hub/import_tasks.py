@@ -14,7 +14,7 @@ from django.utils import timezone
 
 from hub import worker
 
-from . import ingest, jobfiles, lifecycle
+from . import export_jobs, findings, ingest, jobfiles, lifecycle
 from .models import HubImportJob
 
 logger = logging.getLogger(__name__)
@@ -178,6 +178,9 @@ def job_failed(job_id, code, message):
         if not lifecycle.lost_dataset(job):
             job.progress_json = dict(job.progress_json, error_code=code)
             job.heartbeat_at = timezone.now()
+            checked_head = job.kind == HubImportJob.INSPECT and not job.revision_requested
+            if code == "not_accessible" or (code == "not_found" and checked_head):
+                findings.remember(job)
             if job.state == HubImportJob.CANCEL_REQUESTED or code == "cancelled":
                 lifecycle.end(job, HubImportJob.CANCELLED)
             else:
@@ -208,6 +211,7 @@ def heartbeat(job_id):
 
 @worker.task("hub.tasks.reap_stale_jobs")
 def reap_stale_jobs():
+    export_jobs.reap()
     lifecycle.reap()
 
 

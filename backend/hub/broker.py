@@ -4,7 +4,7 @@ import redis
 from django.conf import settings
 
 from hub import contract
-from hub.worker import HubOff, app
+from hub.worker import MAINTENANCE, HubOff, app
 
 #: a request must not hang when the broker is down (without these a silent address holds a web worker for over a minute)
 TIMEOUTS = {"socket_connect_timeout": 2, "socket_timeout": 5}
@@ -23,12 +23,23 @@ def send(name, args, **options):
     if name not in contract.TO_HUBIO:
         raise contract.ContractError(f"{name!r} is not a task of hub-io")
     contract.validate(name, args)
+    _publish(name, args, contract.QUEUES["to_hubio"], **options)
+
+
+def send_to_worker(name):
+    """Wake ``celery-hub`` for one of its own tasks, which take no arguments (``hub.worker.MAINTENANCE``)."""
+    if name not in MAINTENANCE:
+        raise contract.ContractError(f"{name!r} is not a task of the hub worker")
+    _publish(name, [], contract.QUEUES["to_django"])
+
+
+def _publish(name, args, queue, **options):
     # its own connection: the timeouts are for this message
     with app.connection_for_write(transport_options=TIMEOUTS) as connection:
         app.send_task(
             name,
             args=list(args),
-            queue=contract.QUEUES["to_hubio"],
+            queue=queue,
             connection=connection,
             retry=True,
             retry_policy=PUBLISH_RETRY,

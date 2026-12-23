@@ -12,7 +12,7 @@ from django.utils import timezone
 
 from dataset.document_records import clean_cell
 
-from . import lifecycle
+from . import findings, lifecycle
 from .models import HubImportJob
 
 #: the longest cell of a preview, and the longest id Postgres can be asked for
@@ -54,6 +54,8 @@ def _end(job_id, kind, apply):
 
 def save_inspect(job_id, inspect):
     def apply(job):
+        if inspect["private"] or inspect["gated"]:
+            findings.remember(job)
         if inspect["private"] and not lifecycle.by_superuser(job):
             # nothing of it is kept: no commit, no splits, no file names
             job.state = HubImportJob.FAILED

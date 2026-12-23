@@ -7,7 +7,8 @@ reads and writes nothing else.
 ``license``
     The licence of what was added here (labels and written answers) and, for community texts, of the texts too. Which
     licence is allowed for which sources is the caller's to decide; the card only refuses what it could not state
-    truthfully (an open licence over a non-commercial source or over community texts).
+    truthfully (an open licence over a non-commercial source or over community texts). None when the export may only
+    stay private: the card then grants nothing and says so.
 ``community_texts``
     True when the text of the rows that have no source dataset was written by community contributors. The licence must
     then be ``cc-by-nc-4.0``. The card
@@ -271,15 +272,19 @@ _Dumper.add_representer(
 
 
 def _front_matter(title, form, found, license_id, community_texts, split, data_path):
-    licenses = [license_id]
-    others = found.licenses - {license_id}
-    licenses += sorted(others & _HUB_LICENSES)
-    other = bool(found.unknown_license or others - _HUB_LICENSES)
-    if other:
-        licenses.append("other")
-    front = {"license": licenses if len(licenses) > 1 else license_id}
-    if other:
-        front["license_name"] = "see-the-dataset-card"
+    if license_id is None:
+        # no licence of ours, and none of a source's either, which the Hub would show as the repository's
+        front = {"license": "other", "license_name": "see-the-dataset-card"}
+    else:
+        licenses = [license_id]
+        others = found.licenses - {license_id}
+        licenses += sorted(others & _HUB_LICENSES)
+        other = bool(found.unknown_license or others - _HUB_LICENSES)
+        if other:
+            licenses.append("other")
+        front = {"license": licenses if len(licenses) > 1 else license_id}
+        if other:
+            front["license_name"] = "see-the-dataset-card"
     front["language"] = sorted({LANGUAGE_CODES[name] for name in found.languages})
     front["pretty_name"] = _Quoted(title)
     front["task_categories"] = _task_categories(form["questions"])
@@ -489,10 +494,16 @@ def _personal_data(found, contact_removal, credited):
 
 
 def _licence(found, license_id, community_texts):
-    name, address = LICENSES[license_id]
-    named = "[%s](%s)" % (name, address)
+    if license_id is not None:
+        name, address = LICENSES[license_id]
+        named = "[%s](%s)" % (name, address)
     text = ["## Licence and attribution"]
-    if community_texts:
+    if license_id is None:
+        text.append(
+            "**No licence is granted** on this data: the labels, the written answers and the texts. This repository "
+            "must stay private."
+        )
+    elif community_texts:
         text.append(
             "**Text written by community contributors, and the labels and written answers** added in Shoonya: %s. "
             "Use them for non-commercial purposes only, and give credit." % named
@@ -605,9 +616,9 @@ def _body(title, manifest, form, found, license_id, community_texts):
 
 def render_card(manifest, form, rows, *, license, community_texts=False, split="train", data_path=None):
     """The text of ``README.md``. ``rows`` is read once. Raises ``CardError``."""
-    if license not in LICENSES:
+    if license is not None and license not in LICENSES:
         raise CardError("The card knows no such licence for an export: %r." % license)
-    non_commercial = bool(_NON_COMMERCIAL.search(license))
+    non_commercial = bool(_NON_COMMERCIAL.search(license or ""))
     if community_texts and license != _COMMUNITY_LICENSE:
         raise CardError("Texts written by the community go out under CC BY-NC 4.0, which is non-commercial.")
     if data_path is None:
@@ -619,7 +630,7 @@ def render_card(manifest, form, rows, *, license, community_texts=False, split="
     found = _Rows(rows, form, community_texts)
     if found.count != manifest["rows"]:
         raise CardError("The rows given are not the rows of this export.")
-    if not non_commercial and any(_NON_COMMERCIAL.search(source) for source in found.licenses):
+    if license is not None and not non_commercial and any(_NON_COMMERCIAL.search(s) for s in found.licenses):
         raise CardError("A source is under a non-commercial licence, so the export must be non-commercial too.")
     title = _one_line(form.get("title") or "")[:150].strip() or "Shoonya export"
     front = _front_matter(title, form, found, license, community_texts, split, data_path)

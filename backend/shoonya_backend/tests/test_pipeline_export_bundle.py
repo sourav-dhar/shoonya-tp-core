@@ -21,7 +21,7 @@ from django.test import RequestFactory
 from django.utils import timezone
 
 from dataset.models import DocumentRecord
-from hub import export_bundle
+from hub import card, export_bundle
 from hub.models import ContributionExclusion, HubImportJob
 from projects import custom_export
 from projects.models import ANNOTATION_STAGE, REVIEW_STAGE, SUPERCHECK_STAGE, Project
@@ -439,7 +439,7 @@ class PublicBundleTests(BundleCase):
         self.assertNotIn("meena-debbarma", self.everything(files))
         (row,) = self.rows(files)
         self.assertEqual(sorted(row["fields"]), ["doc", "heading", "text"])
-        self.assertEqual(self.manifest(files)["options"]["left_out_fields"], ["again", "contact"])
+        self.assertEqual(self.report["left_out_fields"], ["again", "contact"])
 
     def test_an_id_of_an_upload_is_not_published_and_ids_are_unique(self):
         upload = self.records[0]
@@ -612,7 +612,7 @@ class WhatIsLeftOutTests(BundleCase):
         files = self.build()
         self.assertEqual([row["record_id"] for row in self.rows(files)], ["urn:uuid:doc-1"])
         self.assertNotIn("Agartala", self.everything(files))
-        self.assertEqual(self.manifest(files)["left_out"]["withdrawn"], 1)
+        self.assertEqual(self.report["left_out"]["withdrawn"], 1)
 
     def test_an_excluded_person_takes_the_whole_task_with_them(self):
         for person in ("annotator", "reviewer", "checker"):
@@ -731,7 +731,8 @@ class ConsentAndCreditTests(BundleCase):
         self.done(0)
         consent = self.manifest(self.build())["consent"]
         self.assertEqual(consent["confirmed"], True)
-        self.assertEqual(consent["statement"], export_bundle.CONSENT_STATEMENT)
+        # the words the owner confirmed speak of the exclusion list: they stay on the server
+        self.assertEqual(sorted(consent), ["confirmed", "confirmed_on", "statement_version"])
         self.assertEqual(consent["statement_version"], export_bundle.CONSENT_VERSION)
         self.assertRegex(consent["confirmed_on"], r"^\d{4}-\d\d-\d\d$")
 
@@ -917,3 +918,133 @@ class RefusalTests(BundleCase):
     def test_only_projects_with_custom_questions(self):
         self.project = Project.objects.exclude(pk=self.project.pk).filter(organization_id=self.org).first()
         self.refused("custom questions")
+
+
+class LicensingTests(BundleCase):
+    """P5-1b: the licence of the labels and how far the export may be published (``hub.licenses``)."""
+
+    def licensing(self, **options):
+        files = self.build(**options)
+        self.assertEqual(self.manifest(files)["licensing"], self.report["licensing"])
+        return self.report["licensing"]
+
+    def uploaded(self, number):
+        DocumentRecord.objects.filter(pk=self.records[number].pk).update(source_json={"kind": "upload"})
+
+    def test_labels_on_web_text_are_cc_by_and_the_source_keeps_its_terms(self):
+        self.done(1)
+        licensing = self.licensing()
+        self.assertEqual(licensing["license"], "cc-by-4.0")
+        self.assertEqual(licensing["visibility"], ["private", "gated", "public"])
+        self.assertFalse(licensing["community_written"])
+        self.assertIn("keeps its own terms", licensing["covers"])
+
+    def test_a_licence_that_the_rows_do_not_allow_writes_nothing(self):
+        self.done(1)
+        self.uploaded(1)
+        self.refused("cc-by-4.0", license_id="cc-by-4.0")
+
+    def test_uploaded_texts_stay_private_until_the_owner_says_whose_they_are(self):
+        self.done(1)
+        self.uploaded(1)
+        licensing = self.licensing()
+        self.assertEqual((licensing["license"], licensing["visibility"]), (None, ["private"]))
+        licensing = self.licensing(community_texts=True)
+        self.assertEqual((licensing["license"], licensing["visibility"]), ("cc-by-nc-4.0", ["private", "gated"]))
+
+    def test_written_answers_make_the_export_community_written(self):
+        self.done(1, [choice("decision", "keep"), typed("fixed", "A better heading")])
+        licensing = self.licensing()
+        self.assertTrue(licensing["community_written"])
+        self.assertEqual(licensing["license"], "cc-by-nc-4.0")
+
+    def test_a_written_answer_that_is_not_published_does_not_count(self):
+        self.done(1, [choice("decision", "keep"), typed("comment", "written by a person")])
+        self.assertFalse(self.licensing()["community_written"])
+
+    def test_a_correction_left_as_it_was_is_not_writing(self):
+        self.done(1, [choice("decision", "keep"), typed("fixed", "Heading 1")])
+        (row,) = self.rows(self.build())
+        self.assertIsNone(row["answers"]["fixed"])
+        self.assertEqual(self.licensing()["license"], "cc-by-4.0")
+
+    def card(self, **options):
+        return self.licensing(**options)["card"]
+
+    def test_what_the_dataset_card_is_told(self):
+        """``hub.card.render_card`` (P5-2) takes a licence and whether the texts without a source are the community's."""
+        self.done(1)
+        web = {"license": "cc-by-4.0", "community_texts": False}
+        self.assertEqual(self.card(), web)
+        # the owner's word about texts the export does not hold changes nothing
+        self.assertEqual(self.card(community_texts=True), web)
+        self.uploaded(1)
+        # private only: the card is given no licence to state
+        self.assertEqual(self.card(), {"license": None, "community_texts": False})
+        self.assertEqual(self.card(community_texts=True), {"license": "cc-by-nc-4.0", "community_texts": True})
+
+    def test_written_answers_are_gated_on_the_card_too(self):
+        self.done(1, [choice("decision", "keep"), typed("fixed", "A better heading")])
+        self.assertEqual(self.card(), {"license": "cc-by-nc-4.0", "community_texts": True})
+        # but texts nobody vouched for are not said to be the community's
+        self.uploaded(1)
+        self.assertEqual(self.card(), {"license": None, "community_texts": False})
+
+    def test_an_export_that_may_only_stay_private_gives_the_card_no_licence(self):
+        record = self.records[1]
+        DocumentRecord.objects.filter(pk=record.pk).update(
+            source_json=dict(record.source_json, license="cc-by-nc-nd-4.0")
+        )
+        self.done(1)
+        licensing = self.licensing()
+        self.assertEqual((licensing["license"], licensing["visibility"]), (None, ["private"]))
+        self.assertEqual(licensing["card"], {"license": None, "community_texts": False})
+
+
+class NothingLeftOutIsAnnouncedTests(BundleCase):
+    """``export_manifest.json`` is uploaded with the data: a reader must not learn from it that somebody said no, that
+    a record was withdrawn or that a field was taken out. The owner's report still says so."""
+
+    def test_the_published_files(self):
+        self.done(0)
+        self.done(1, user=self.reviewer)
+        self.done(2)
+        self.exclude(self.reviewer)
+        DocumentRecord.objects.filter(pk=self.records[2].pk).update(withdrawn_at=timezone.now())
+        files = self.build(leave_out_fields=["contact"])
+        manifest = self.manifest(files)
+        self.assertNotIn("left_out", manifest)
+        self.assertEqual(manifest["options"], {"annotator_codes": False, "guidance_left_out": False})
+        published = self.everything(files).lower()
+        for word in ('"left_out"', "left_out_fields", "withdrawn", "exclu", "said no"):
+            self.assertNotIn(word, published)
+        self.assertEqual((self.report["left_out"]["excluded"], self.report["left_out"]["withdrawn"]), (1, 1))
+        self.assertEqual(self.report["left_out_fields"], ["contact"])
+
+
+class CardOfTheBundleTests(BundleCase):
+    """``hub.card`` takes what the manifest says about the licence, in every case an export can be in, private ones
+    included."""
+
+    def card_text(self, **options):
+        files = self.build(**options)
+        manifest = self.manifest(files)
+        return card.render_card(
+            manifest, json.loads(files["schema.json"]), self.rows(files), **manifest["licensing"]["card"]
+        )
+
+    def test_every_case(self):
+        self.done(1, [choice("decision", "keep"), typed("fixed", "A better heading")])
+        record = self.records[1]
+        sources = {
+            "web": (record.source_json, {}),
+            "upload, not vouched for": ({"kind": "upload"}, {}),
+            "upload, the community's": ({"kind": "upload"}, {"community_texts": True}),
+            "no derivatives": (dict(record.source_json, license="cc-by-nc-nd-4.0"), {}),
+            "share-alike": (dict(record.source_json, license="cc-by-sa-4.0"), {}),
+            "unknown": (dict(record.source_json, license=""), {}),
+        }
+        for case, (source, options) in sources.items():
+            with self.subTest(case=case):
+                DocumentRecord.objects.filter(pk=record.pk).update(source_json=source)
+                self.assertIn("## Licence and attribution", self.card_text(**options))
