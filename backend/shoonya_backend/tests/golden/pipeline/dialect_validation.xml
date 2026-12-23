@@ -13,7 +13,7 @@
       <Choice value="Yes" alias="yes" hotkey="y"/>
       <Choice value="Standard Bengali" alias="standard_bengali" hotkey="s"/>
       <Choice value="Another dialect" alias="another_dialect" hotkey="a"/>
-      <Choice value="Unsure" alias="unsure"/>
+      <Choice value="Unsure" alias="unsure" hotkey="6"/>
     </Choices>
     <Header value="Yes - It is the claimed dialect" size="6"/>
     <Header value="Standard Bengali - It is standard Bengali, not a dialect" size="6"/>
@@ -22,32 +22,32 @@
   <View visibleWhen="choice-selected" whenTagName="q_is_claimed" whenChoiceValue="another_dialect">
     <Header value="Which dialect is it?" size="4"/>
     <Choices name="q_which_dialect" toName="f_dialect_text" choice="single-radio" layout="select" required="true" requiredMessage="Please answer: Which dialect is it?">
-      <Choice value="Khas Bangla" alias="khas_bangla"/>
-      <Choice value="Sylheti" alias="sylheti"/>
-      <Choice value="Noakhali" alias="noakhali"/>
-      <Choice value="Chittagonian" alias="chittagonian"/>
-      <Choice value="Cumilla" alias="cumilla"/>
-      <Choice value="Mymensingh" alias="mymensingh"/>
-      <Choice value="Dhakaiya" alias="dhakaiya"/>
-      <Choice value="Another dialect" alias="other"/>
+      <Choice value="Khas Bangla" alias="khas_bangla" hotkey="7"/>
+      <Choice value="Sylheti" alias="sylheti" hotkey="8"/>
+      <Choice value="Noakhali" alias="noakhali" hotkey="9"/>
+      <Choice value="Chittagonian" alias="chittagonian" hotkey="0"/>
+      <Choice value="Cumilla" alias="cumilla" hotkey="q"/>
+      <Choice value="Mymensingh" alias="mymensingh" hotkey="w"/>
+      <Choice value="Dhakaiya" alias="dhakaiya" hotkey="e"/>
+      <Choice value="Another dialect" alias="other" hotkey="t"/>
     </Choices>
   </View>
   <View>
     <Header value="How natural does it sound?" size="4"/>
     <Choices name="q_naturalness" toName="f_dialect_text" choice="single-radio" showInline="true">
-      <Choice value="1 - Unnatural" alias="1"/>
-      <Choice value="2" alias="2"/>
-      <Choice value="3 - Understandable but odd" alias="3"/>
-      <Choice value="4" alias="4"/>
-      <Choice value="5 - Natural" alias="5"/>
+      <Choice value="1 - Unnatural" alias="1" hotkey="1"/>
+      <Choice value="2" alias="2" hotkey="2"/>
+      <Choice value="3 - Understandable but odd" alias="3" hotkey="3"/>
+      <Choice value="4" alias="4" hotkey="4"/>
+      <Choice value="5 - Natural" alias="5" hotkey="5"/>
     </Choices>
   </View>
   <View>
     <Header value="Which script is it written in?" size="4"/>
     <Choices name="q_script" toName="f_dialect_text" choice="single-radio" showInline="true" required="true" requiredMessage="Please answer: Which script is it written in?">
-      <Choice value="Bengali script" alias="bengali_script"/>
-      <Choice value="Romanised (Latin letters)" alias="romanised"/>
-      <Choice value="Mixed" alias="mixed"/>
+      <Choice value="Bengali script" alias="bengali_script" hotkey="d"/>
+      <Choice value="Romanised (Latin letters)" alias="romanised" hotkey="f"/>
+      <Choice value="Mixed" alias="mixed" hotkey="g"/>
     </Choices>
   </View>
   <View>

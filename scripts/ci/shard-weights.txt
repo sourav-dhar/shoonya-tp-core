@@ -18,6 +18,7 @@ shoonya_backend.tests.test_pipeline_advice_hooks 20.0
 shoonya_backend.tests.test_pipeline_agreement 1.0
 shoonya_backend.tests.test_pipeline_card 3.0
 shoonya_backend.tests.test_pipeline_carry 8.0
+shoonya_backend.tests.test_pipeline_choice_keys 6.0
 shoonya_backend.tests.test_pipeline_contacts 2.0
 shoonya_backend.tests.test_pipeline_custom_export 0.1
 shoonya_backend.tests.test_pipeline_demo_rows 0.1
@@ -48,6 +49,7 @@ shoonya_backend.tests.test_pipeline_strings 11.2
 shoonya_backend.tests.test_pipeline_task_data 0.0
 shoonya_backend.tests.test_pull_double_assign 16.0
 shoonya_backend.tests.test_sampling_seed 28.1
+shoonya_backend.tests.test_supercheck_recheck 6.0
 shoonya_backend.tests.test_task_list_plan 16.0
 shoonya_backend.tests.test_upload_robustness 52.0
 shoonya_backend.tests.test_wave2_flows 12.5

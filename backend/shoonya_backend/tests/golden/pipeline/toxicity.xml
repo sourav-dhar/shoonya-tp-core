@@ -9,27 +9,27 @@
     <Choices name="q_toxic" toName="f_text" choice="single-radio" showInline="true" required="true" requiredMessage="Please answer: Is this text toxic?">
       <Choice value="Not toxic" alias="not_toxic" hotkey="n"/>
       <Choice value="Toxic" alias="toxic" hotkey="t"/>
-      <Choice value="Unsure" alias="unsure"/>
+      <Choice value="Unsure" alias="unsure" hotkey="4"/>
     </Choices>
   </View>
   <View visibleWhen="choice-selected" whenTagName="q_toxic" whenChoiceValue="toxic">
     <Header value="Which kinds of toxicity?" size="4"/>
     <Choices name="q_categories" toName="f_text" choice="multiple" required="true" requiredMessage="Please answer: Which kinds of toxicity?">
-      <Choice value="Insult" alias="insult"/>
-      <Choice value="Hate against a group" alias="identity_hate"/>
-      <Choice value="Threat" alias="threat"/>
-      <Choice value="Sexual content" alias="sexual"/>
-      <Choice value="Profanity" alias="profanity"/>
-      <Choice value="Self-harm" alias="self_harm"/>
-      <Choice value="Harassment" alias="harassment"/>
+      <Choice value="Insult" alias="insult" hotkey="5"/>
+      <Choice value="Hate against a group" alias="identity_hate" hotkey="6"/>
+      <Choice value="Threat" alias="threat" hotkey="7"/>
+      <Choice value="Sexual content" alias="sexual" hotkey="8"/>
+      <Choice value="Profanity" alias="profanity" hotkey="9"/>
+      <Choice value="Self-harm" alias="self_harm" hotkey="0"/>
+      <Choice value="Harassment" alias="harassment" hotkey="q"/>
     </Choices>
   </View>
   <View visibleWhen="choice-selected" whenTagName="q_toxic" whenChoiceValue="toxic">
     <Header value="How severe is it?" size="4"/>
     <Choices name="q_severity" toName="f_text" choice="single-radio" showInline="true" required="true" requiredMessage="Please answer: How severe is it?">
-      <Choice value="1 - Mild" alias="1"/>
-      <Choice value="2 - Moderate" alias="2"/>
-      <Choice value="3 - Severe" alias="3"/>
+      <Choice value="1 - Mild" alias="1" hotkey="1"/>
+      <Choice value="2 - Moderate" alias="2" hotkey="2"/>
+      <Choice value="3 - Severe" alias="3" hotkey="3"/>
     </Choices>
   </View>
   <View>

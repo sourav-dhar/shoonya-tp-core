@@ -134,18 +134,18 @@ class ExactShapeTests(SimpleTestCase):
   <View visibleWhen="choice-selected" whenTagName="q_decision" whenChoiceValue="drop">
     <Header value="Why drop it?" size="4"/>
     <Choices name="q_drop_reasons" toName="f_text" choice="multiple" required="true" requiredMessage="Please answer: Why drop it?">
-      <Choice value="Spam or advertising" alias="spam_ads"/>
-      <Choice value="Wrong language" alias="wrong_language"/>
+      <Choice value="Spam or advertising" alias="spam_ads" hotkey="6"/>
+      <Choice value="Wrong language" alias="wrong_language" hotkey="7"/>
     </Choices>
   </View>
   <View>
     <Header value="Content quality" size="4"/>
     <Choices name="q_quality" toName="f_text" choice="single-radio" showInline="true">
-      <Choice value="1 - Very poor" alias="1"/>
-      <Choice value="2" alias="2"/>
-      <Choice value="3 - Acceptable" alias="3"/>
-      <Choice value="4" alias="4"/>
-      <Choice value="5 - Excellent" alias="5"/>
+      <Choice value="1 - Very poor" alias="1" hotkey="1"/>
+      <Choice value="2" alias="2" hotkey="2"/>
+      <Choice value="3 - Acceptable" alias="3" hotkey="3"/>
+      <Choice value="4" alias="4" hotkey="4"/>
+      <Choice value="5 - Excellent" alias="5" hotkey="5"/>
     </Choices>
   </View>
   <View>
@@ -280,7 +280,7 @@ class ExactShapeTests(SimpleTestCase):
     <Labels name="q_entities" toName="f_text">
       <Label value="Person" alias="person" background="#1b7f3b" hotkey="p" hint="A named person"/>
       <Label value="Place" alias="place" background="#a8232b" hotkey="l"/>
-      <Label value="Organisation" alias="org" background="#1f5fa8"/>
+      <Label value="Organisation" alias="org" background="#1f5fa8" hotkey="1"/>
     </Labels>
   </View>
   <View>
@@ -1162,7 +1162,9 @@ class QuestionShapeTests(SimpleTestCase):
                 ("hint", "Alpha"),
             ],
         )
-        self.assertEqual(list(second.attrib), ["value", "alias", "background"])
+        self.assertEqual(
+            list(second.attrib), ["value", "alias", "background", "hotkey"]
+        )
         # every label has a colour: the one from the palette, or one picked by position
         self.assertRegex(second.attrib["background"], r"^#[0-9a-f]{6}$")
         single = doc(
@@ -1255,7 +1257,7 @@ class QuestionShapeTests(SimpleTestCase):
             ],
         )
 
-    def test_hotkeys_only_where_given(self):
+    def test_every_choice_and_label_has_a_key_the_owner_s_first(self):
         data = doc(
             [
                 two(
@@ -1282,7 +1284,13 @@ class QuestionShapeTests(SimpleTestCase):
             for n in checks.parse(xml).iter()
             if "hotkey" in n.attrib
         ]
-        self.assertEqual(keyed, [("Choice", "yes", "y"), ("Label", "a", "9")])
+        levels = [("Choice", level, level) for level in "12345"]
+        self.assertEqual(
+            keyed,
+            [("Choice", "yes", "y"), ("Choice", "no", "6")]
+            + levels
+            + [("Label", "a", "9"), ("Label", "b", "7")],
+        )
 
     def test_instructions_and_titles_of_the_schema_are_not_in_the_xml(self):
         data = doc([two()])
