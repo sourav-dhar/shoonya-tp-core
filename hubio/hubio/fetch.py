@@ -191,16 +191,24 @@ class Fetch:
 
     def _take(self, index, row):
         """Add one row to the open chunk or to its counts."""
-        counts = self.counts
-        counts["fetched"] += 1
+        self.counts["fetched"] += 1
+        line = self._line(index, row)
+        if line is None:
+            self.counts["errors"] += 1
+        elif line is False:
+            self.counts["filtered_out"] += 1
+        else:
+            self._append(*line)
+
+    def _line(self, index, row):
+        """The chunk line of a row as `(line, what it says, replaced characters)`; False when a filter drops the row,
+        None when it cannot be passed on."""
         if row is None:
-            counts["errors"] += 1
-            return
+            return None
         try:
             flat = self._flatten(row)
             if not self._kept(flat):
-                counts["filtered_out"] += 1
-                return
+                return False
             cells, replaced = {}, 0
             for name in self.written:
                 cells[name], found = _clean(flat.get(name))
@@ -208,17 +216,16 @@ class Fetch:
             made = self._made(index, cells)
             data = chunk_line(made).encode("utf-8")
         except (columns.RowTooLarge, TypeError, ValueError, RecursionError):
-            data = None
-        if (
-            data is None
-            or len(data) > MAX_LINE_BYTES
-            or data.count(b",") + data.count(b"[") + data.count(b"{") > MAX_LINE_VALUES
-        ):
-            counts["errors"] += 1
-            return
+            return None
+        if len(data) > MAX_LINE_BYTES or data.count(b",") + data.count(b"[") + data.count(b"{") > MAX_LINE_VALUES:
+            return None
+        return data, made, replaced
+
+    def _append(self, data, made, replaced):
+        """Put a line into the open chunk; its row is already counted as fetched."""
         if self.buffer and self.buffered + len(data) > CHUNK_BYTES:
             # the row in hand belongs to the next chunk
-            counts["fetched"] -= 1
+            self.counts["fetched"] -= 1
             self._flush(self.position)
             self.counts["fetched"] += 1
         self.buffer.append(made)

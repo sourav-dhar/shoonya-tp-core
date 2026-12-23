@@ -1,5 +1,5 @@
 {
-  "version": 4,
+  "version": 5,
   "comment": "Messages between Django and hub-io (Celery, JSON, positional arguments as listed). They carry ids, small specs and counts only: rows travel as files on the shared volume, tokens never. Both containers run as uid 10001. A chunk file holds one JSON object per '\\n'-terminated line, UTF-8, each a chunk_row: the row number in the split and the cells by their source column (the mapped ones and the external id column). Chunks are numbered from 0 to fetch_summary.chunks - 1; the counts of an ingest_chunk message are those of its one chunk: errors are rows hub-io could not pass on, replaced_characters the NUL and lone surrogates it replaced. fetch_summary.partial: the viewer can read only a part of the split, and the sample is from that part. A fetch of files (fetch_spec.files, in place of config and split) says in every chunk_row which of them the row is from (file, its index in fetch_spec.files), and row_index is its number in that file. The sender of hubio.ping deletes the heartbeat key first and waits for it to appear. Change the shape of a message: raise the version.",
   "queues": {
     "to_hubio": "hubio",
@@ -307,7 +307,7 @@
     "file_path": {
       "type": "string",
       "maxLength": 300,
-      "pattern": "^(?![\\s\\S]*(^|/)\\.{0,2}(/|(?![\\s\\S])))[^\\x00-\\x1f\\x7f\\\\]+\\.(jsonl|json|csv|tsv)(\\.gz)?(?![\\s\\S])"
+      "pattern": "^(?![\\s\\S]*(^|/)\\.{0,2}(/|(?![\\s\\S])))[^\\x00-\\x1f\\x7f\\\\]+\\.((jsonl|json|csv|tsv)(\\.gz)?|parquet)(?![\\s\\S])"
     },
     "mapping": {
       "type": "object",

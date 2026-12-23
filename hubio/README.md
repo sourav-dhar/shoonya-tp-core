@@ -16,6 +16,7 @@ the server's read token (`HUB_READ_TOKEN` in `hub.env`). Tasks: `ping`, `inspect
 | `hubio/sampling.py` | which rows a fetch asks for: `head`, `spread` (random blocks) or `random`, from the seed and the row count alone |
 | `hubio/fetch.py` | the fetch of an import: paced calls within a budget, filters, chunk files, resume |
 | `hubio/files.py` | raw data files, for datasets the viewer cannot show: the file list of a commit, and the fetch of chosen files |
+| `hubio/parquet.py`, `hubio/parquet_child.py` | Parquet files by byte ranges: the file is parsed in a process of its own with a memory limit |
 | `hubio/app.py`, `hubio/tasks.py` | the Celery app and its tasks; `tasks.py` reads the token |
 
 Settings: `CELERY_BROKER_URL` (in compose: `hubredis`, the worker's own Redis), `HUB_JOBS_DIR` (default
@@ -35,11 +36,12 @@ Tests use made-up tokens only.
 ## Raw files
 
 When the viewer has no split of a dataset, `inspect` also returns `files`: `{path, size}` of the files of the pinned
-commit ending in `.jsonl`, `.json`, `.csv`, `.tsv` or one of these with `.gz` (lower case; at most 500 files and 10
+commit ending in `.parquet`, `.jsonl`, `.json`, `.csv`, `.tsv` or one of the last four with `.gz` (lower case; at most 500 files and 10
 pages of the tree; `files_truncated` says there are more). An import of files (`options.source: files`, `options.files`,
 or `hub_import --files`) reads them from their start, in the order given, until the row cap:
 
-- At most 50 files and 512 MiB of them as stored, checked from the tree listing before the first download; the download
+- At most 50 files. An import downloads at most 512 MiB: text files count whole, checked from the tree listing before
+  the first download; of Parquet files only the ranges that are read count. The download
   is refused when `x-linked-size` or the body is larger than listed, and a shorter body counts as a broken connection.
 - `.gz` files may unpack to 1 GiB per job and hold 100,000 members each. A line, record or array element may be 1 MiB;
   a `.json` file 50 MiB unpacked, and it must be an array (read element by element, never as a whole). A CSV or TSV
@@ -50,6 +52,37 @@ or `hub_import --files`) reads them from their start, in the order given, until 
 - One level of nested objects is flattened (`translation.en` is `translation_en`), the rest stays JSON text. A mapped
   column that the header, or the first 100 rows, do not have fails the job (`bad_mapping`).
 - There is no preview of files. A filter on numbers reads the text of a CSV cell as a number.
+
+## Parquet
+
+Only the footer and the chunks of the mapped (and filtered) columns in the row groups that hold a wanted row are
+downloaded, by `Range` requests of the pinned commit (`resolve`, then the CDN; the token goes to the Hub only). An
+answer must be 206 with exactly the range asked for.
+
+- **Sampling.** Rows have numbers, so when every chosen file is Parquet, `spread` and `random` work as well as `head`,
+  over the rows of all the files one after the other. The planned rows are read one row group at a time, each group
+  once a job, in the (random) order in which the plan comes to them, 8 groups of a file and then 8 of the next.
+- **Sampling with a filter.** A row group gives at most `cap / min(groups, 20)` rows (rounded up), taken by chance
+  (from the seed) among those of its planned rows that pass, after the group is read whole; at most 16 MiB of chunk
+  lines are held back meanwhile. When all groups are done and the cap is not reached, the groups that had more are read
+  again (their bytes count again), with what is missing shared among them. So one group or file does not fill the cap
+  while others have rows, and the cap is reached when the planned rows hold enough of them.
+- **A process of its own.** `parquet_child.py` parses and unpacks the file; `parquet.py` starts it for each file, with
+  none of hub-io's environment (no token, no broker address), downloads the ranges it asks for and takes its rows. It
+  has a data segment of 288 MiB (`RLIMIT_DATA`), 30 minutes of processor time, and is first in line if the container
+  runs out of memory. A crash, an abort or a kill fails the job, not the worker. It is stopped after 120 s of silence
+  and when the job is cancelled. It is a wall against what a file does to the reader, not a sandbox against code that
+  runs in it (it has the worker's user).
+- **Limits.** Footer 16 MiB (measured before it is parsed); 1,000 leaf columns; 100,000 row groups; schema depth 64;
+  the wanted columns of one row group 64 MiB, unpacked and stored, and 8 million values (by what the footer says; where
+  it says less than is true, the memory limit holds); one download 64 MiB; one row 8 MiB or 200,000 values as JSON
+  (else left out and counted). Real datasets seen (card P0-2): footers up to 10 MiB, row groups of 3-9 MiB.
+- **Budgets of a job.** 512 MiB downloaded (footers included), 3,000 ranges, 0.2 s between two, and the time of a
+  fetch. At the first three the job ends normally with what it found.
+- **Rows.** Columns as for the other files (one level of a struct flattened). Label numbers become their names when
+  `datasets` wrote the names into the file. Dates, times and decimals are written as text; bytes that are UTF-8 become
+  text, a row with other bytes in a mapped column is left out.
+- Encrypted files and codecs pyarrow does not have are `bad_file`.
 
 ## Django treats this container as possibly taken over
 
@@ -140,7 +173,15 @@ Dependencies are locked with hashes; the commands are at the top of `requirement
   is what can be read.
 - A file that takes more than 10 minutes to download fails the job after its retries (the guard's deadline; the time
   hub-io waits for Django to load chunks is not counted).
-- Parquet files cannot be read yet (card P4-4b).
+- Sampled Parquet with a filter: the plan of `random` holds at most 20,000 runs of rows (of `spread`, 20,000 blocks),
+  so with a filter that few rows pass, `random` over a large dataset can end below the cap although more rows would
+  pass. A job stopped by its time limit inside a row group takes nothing of that group.
+- Footers are kept in memory up to 32 MiB a job; past that (many files with large footers) a footer is downloaded again
+  when a file is opened again, and counts against the download budget.
+- The bytes and ranges a job has used are noted with each chunk: a job that starts again after a crash gets back what
+  it used after the last chunk.
+- The file list of an import holds the first 500 files the Hub names: a Parquet file of a very large repository that
+  is not among them cannot be chosen.
 - Xet transfers are switched off: `hf_xet` is native code and would not pass the guard.
 - The guard is in-process. It stops mistakes and hostile redirects, not code that opens its own sockets; a host
   firewall rule would be a second layer.

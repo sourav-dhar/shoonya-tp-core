@@ -108,6 +108,42 @@ class RouteTests(FilesCase):
         self.assertIn("config", self.assert_refused(body).data["message"])
 
 
+PARQUET = [{"path": "data/a.parquet", "size": 10}, {"path": "data/b.parquet", "size": 10}]
+
+
+class ParquetTests(FilesCase):
+    """P4-4b: rows of Parquet files can be reached by their number, so the sampling modes work on them."""
+
+    def listed(self):
+        self.done_inspect(inspect_json=dict(LISTED, files=FILES + PARQUET))
+
+    def test_parquet_files_are_chosen_from_the_check(self):
+        self.listed()
+        for mode in ("head", "spread", "random"):
+            with self.subTest(mode=mode):
+                options = files_options(files=["data/a.parquet", "data/b.parquet"], mode=mode)
+                response = self.post(self.owner, self.files_body(options=options))
+                self.assertEqual(response.status_code, 201, response.content)
+                job = HubImportJob.objects.get(pk=response.data["id"])
+                self.assertEqual(job.options_json["mode"], mode)
+                (name, args), _ = self.send.call_args
+                contract.validate(name, args)
+                HubImportJob.objects.filter(pk=job.pk).update(state="done")
+
+    def test_from_their_start_is_the_default(self):
+        self.listed()
+        response = self.post(self.owner, self.files_body(options=files_options(files=["data/a.parquet"])))
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertEqual(HubImportJob.objects.get(pk=response.data["id"]).options_json["mode"], "head")
+
+    def test_a_sample_is_refused_when_a_file_is_not_parquet(self):
+        self.listed()
+        for mode in ("spread", "random"):
+            options = files_options(files=["data/a.parquet", "data/train.jsonl"], mode=mode)
+            response = self.assert_refused(self.files_body(options=options))
+            self.assertIn("mode", response.data["message"])
+
+
 class CheckTests(FilesCase):
     def test_the_files_of_a_check_are_stored(self):
         job = self.make_job(kind="inspect", state="running")

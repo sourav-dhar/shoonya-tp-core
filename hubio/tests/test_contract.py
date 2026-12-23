@@ -150,7 +150,7 @@ def test_odd_revisions_are_refused(revision):
 
 def test_the_contract_parses_and_has_a_version():
     data = contract.load()
-    assert data["version"] == contract.VERSION == 4
+    assert data["version"] == contract.VERSION == 5
     assert data["queues"] == {"to_hubio": "hubio", "to_django": "default"}
     assert data["redis_keys"] == {"heartbeat": "hubio:heartbeat", "cancel": "hubjob:{job_key}:cancel"}
     assert data["job_files"]["chunk"] == "chunk-{number}.jsonl"
@@ -186,11 +186,15 @@ def test_the_messages_added_by_version_4():
 @pytest.mark.parametrize(
     "path",
     ["../x.jsonl", "a/../x.jsonl", "./x.jsonl", "a/./x.jsonl", "/x.jsonl", "a//x.jsonl", "a\\b.jsonl", "a\nb.jsonl",
-     "x.py", "x.pkl", "x.zip", "x.arrow", "x.parquet", "x.jsonl\n", "x.gz", "", "x" * 300 + ".jsonl", 3],
+     "x.py", "x.pkl", "x.zip", "x.arrow", "x.parquet.gz", "x.PARQUET", "x.jsonl\n", "x.gz", "", "x" * 300 + ".jsonl", 3],
 )
 def test_file_paths_that_are_refused(path):
     with pytest.raises(contract.ContractError):
         contract.validate("hubio.fetch", [changed(FILES_FETCH, ["files"], [path])])
+
+
+def test_the_paths_added_by_version_5():
+    contract.validate("hubio.fetch", [changed(FILES_FETCH, ["files"], ["data/train-00000-of-00002.parquet"])])
 
 
 def test_a_fetch_needs_a_split_or_files():

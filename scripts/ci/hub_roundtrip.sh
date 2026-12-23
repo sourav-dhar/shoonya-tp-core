@@ -52,9 +52,16 @@ step command_done
 # a dataset the viewer cannot show: the same command, with data files instead of a config and split
 files_dataset=$(step prepare_files | tail -n 1)
 $COMPOSE run --rm -T web python manage.py hub_import --as-user "$owner" --dataset "$files_dataset" \
-    --repo fake/rawfiles --files data/first.jsonl data/second.csv.gz --rows 1000 --language Kokborok \
+    --repo fake/rawfiles --files data/first.jsonl data/second.csv.gz data/third.parquet --rows 1000 --language Kokborok \
     --text-column translation_trp --external-id-column id --column translation_en=english --accept-license --timeout 90
 step files_done
+
+# a sample of a Parquet file: only its ranges are downloaded, its rows are picked by number
+sample_dataset=$(step prepare_sample | tail -n 1)
+$COMPOSE run --rm -T web python manage.py hub_import --as-user "$owner" --dataset "$sample_dataset" \
+    --repo fake/rawfiles --files data/third.parquet --mode spread --block-size 10 --rows 30 --language Kokborok \
+    --text-column translation_trp --external-id-column id --accept-license --timeout 90
+step sample_done
 
 step start_resume
 stop_hubio

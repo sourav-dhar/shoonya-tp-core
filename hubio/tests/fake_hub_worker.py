@@ -12,6 +12,7 @@ Redis. The guard's name resolver is made up too, so nothing has to resolve. Ever
 """
 
 import gzip
+import io
 import json
 import os
 import sys
@@ -19,6 +20,8 @@ import time
 from pathlib import Path
 
 import httpx2
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -64,12 +67,23 @@ def jsonl(start, count):
     ).encode()
 
 
+def parquet(start, count):
+    out = io.BytesIO()
+    table = pa.table({
+        "id": [f"raw-{n}" for n in range(start, start + count)],
+        "translation": [{"trp": f"raw row {n}", "en": f"english {n}"} for n in range(start, start + count)],
+    })
+    pq.write_table(table, out, row_group_size=40)
+    return out.getvalue()
+
+
 RAW_FILES = {
     "data/first.jsonl": jsonl(0, 700),
     "data/second.csv.gz": gzip.compress(
         ("id,translation_trp,translation_en\n" + "".join(f'raw-{n},"raw row, {n}",english {n}\n'
                                                           for n in range(700, 800))).encode()
     ),
+    "data/third.parquet": parquet(800, 100),
 }
 
 

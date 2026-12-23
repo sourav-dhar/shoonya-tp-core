@@ -29,7 +29,7 @@ from users.models import User  # noqa: E402
 
 EMAIL = "roundtrip@example.org"
 REPO = "fake/kokborok"
-DATASETS = {"files": "Round trip files", "command": "Round trip command", "resume": "Round trip resume", "cancel": "Round trip cancel"}
+DATASETS = {"files": "Round trip files", "sample": "Round trip sample", "command": "Round trip command", "resume": "Round trip resume", "cancel": "Round trip cancel"}
 
 
 def owner():
@@ -130,12 +130,26 @@ def prepare_files():
 
 def files_done():
     saved = list(records("files"))
-    assert len(saved) == 800, len(saved)
+    assert len(saved) == 900, len(saved)
     assert saved[0].source_json["file"] == "data/first.jsonl" and saved[0].source_json["row_index"] == 0
     assert saved[700].source_json["file"] == "data/second.csv.gz" and saved[700].source_json["row_index"] == 0
     assert saved[700].fields_json == {"text": "raw row, 700", "english": "english 700"}, saved[700].fields_json
     assert saved[699].external_id == "raw-699" and "config" not in saved[0].source_json
-    print("ok: 800 records from two raw files")
+    assert saved[800].source_json["file"] == "data/third.parquet" and saved[800].source_json["row_index"] == 0
+    assert saved[899].external_id == "raw-899" and saved[899].fields_json["text"] == "raw row 899"
+    print("ok: 900 records from three raw files, one of them Parquet")
+
+
+def prepare_sample():
+    print(dataset("sample").pk)
+
+
+def sample_done():
+    saved = list(records("sample"))
+    rows = [record.source_json["row_index"] for record in saved]
+    assert len(saved) == 30 and len(set(rows)) == 30 and rows != list(range(30)), rows
+    assert all(record.external_id == "raw-%d" % (800 + record.source_json["row_index"]) for record in saved)
+    print("ok: a spread sample of 30 records from a Parquet file")
 
 
 def start_resume():
@@ -179,7 +193,7 @@ def cancel():
 
 if __name__ == "__main__":
     {step.__name__: step for step in (
-        prepare_command, command_done, prepare_files, files_done, start_resume, finish_resume, cancel
+        prepare_command, command_done, prepare_files, files_done, prepare_sample, sample_done, start_resume, finish_resume, cancel
     )}[
         sys.argv[1]
     ]()

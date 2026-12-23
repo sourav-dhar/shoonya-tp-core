@@ -354,22 +354,33 @@ class HubHttp:
         raise failure from None
 
     @contextmanager
-    def stream(self, base, path_parts, *, size):
+    def stream(self, base, path_parts, *, size, part=None):
         """The final response of a download of a file of `size` bytes, as a `HubStream`: redirects, retries and the
         deadline as in `get`. A file the Hub says is larger (`x-linked-size`) is not asked for, and a body that is
-        longer is cut off with ResponseTooLarge."""
+        longer is cut off with ResponseTooLarge.
+
+        With `part`, `(first byte, bytes)`, only that range of the file is asked for, and the body is that long. The
+        caller checks that the answer is that range (status 206 and `content-range`)."""
         url, host = build(base, path_parts), httpx2.URL(base).host
+        headers, expected = {}, size
+        if part:
+            first, expected = part
+            if not (0 <= first and 0 < expected and first + expected <= size):
+                raise EgressRefused("refused: a range outside the file")
+            headers = {"range": f"bytes={first}-{first + expected - 1}"}
         response = failure = None
         waited = [0.0]
         try:
             # the floor: the body of a redirect or of an error can be longer than a tiny file
-            response = self._open(httpx2.URL(url), max(size, STREAM_BLOCK), file_size=size, waited=waited)
+            response = self._open(
+                httpx2.URL(url), max(expected, STREAM_BLOCK), file_size=size, waited=waited, extra=headers
+            )
         except (httpx2.HTTPError, httpx2.InvalidURL, ValueError) as error:
             failure = RequestFailed(type(error).__name__, host)
         if failure:
             raise failure from None
         try:
-            yield HubStream(response.status_code, response.headers, self._blocks(response, size, host), waited)
+            yield HubStream(response.status_code, response.headers, self._blocks(response, expected, host), waited)
         finally:
             response.close()
 
@@ -389,13 +400,13 @@ class HubHttp:
         if received < size:  # a connection that ended early must not pass for the whole file
             raise RequestFailed("ShortBody", host)
 
-    def _open(self, url, max_bytes, file_size=None, waited=None):
+    def _open(self, url, max_bytes, file_size=None, waited=None, extra=None):
         """The final response with its body not yet read. The caller closes it."""
         deadline = self._clock() + REQUEST_DEADLINE_SECONDS
         redirects, attempt = 0, 1
         while True:
             headers = {"authorization": f"Bearer {self._token}"} if self._token and url.host in TOKEN_HOSTS else {}
-            request = self._client.build_request("GET", url, headers=headers)
+            request = self._client.build_request("GET", url, headers={**headers, **(extra or {})})
             request.extensions.update(hub_max_bytes=max_bytes, hub_deadline=deadline, hub_waited=waited)
             response = self._client.send(request, stream=True)
             keep = False
