@@ -271,6 +271,14 @@ class PrivateRepositoryTests(FilesCase):
             self.assertNotIn(b"a private row", hidden.content)
             self.assertNotIn(b"data/train.jsonl", hidden.content)
 
+    def test_an_older_public_check_does_not_outlive_a_repository_that_turned_private(self):
+        self.checked(self.owner, LISTED)
+        self.checked(self.admin_a, PRIVATE)
+        self.assertIn("private", self.assert_refused(self.files_body()).data["message"])
+        # public again, and checked again
+        self.checked(self.owner, LISTED)
+        self.assertEqual(self.post(self.owner, self.files_body()).status_code, 201)
+
     def test_a_gated_public_repository_stays_open_to_the_organisation(self):
         job = self.checked(self.owner, dict(LISTED, gated=True))
         self.assertEqual(job.state, "done")
