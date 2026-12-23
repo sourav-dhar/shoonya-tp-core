@@ -54,12 +54,21 @@ def _end(job_id, kind, apply):
 
 def save_inspect(job_id, inspect):
     def apply(job):
+        if inspect["private"] and not lifecycle.by_superuser(job):
+            # nothing of it is kept: no commit, no splits, no file names
+            job.state = HubImportJob.FAILED
+            job.error_message = lifecycle.NOT_SEEN
+            job.progress_json = {"private": True}
+            return
         sha = inspect["revision_sha"]
         if _COMMIT.fullmatch(job.revision_requested) and job.revision_requested != sha:
             job.state = HubImportJob.FAILED
             job.error_message = OTHER_COMMIT
             return
         license = _text(inspect["license"] or "")
+        if "files" in inspect:
+            # as with splits: a path that would have to be changed could never be asked for
+            inspect["files"] = [entry for entry in inspect["files"] if _text(entry["path"]) == entry["path"]]
         job.inspect_json = dict(
             inspect,
             license=license or None,

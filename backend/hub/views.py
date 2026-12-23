@@ -14,6 +14,8 @@ job is pinned to, the licence and the configs and splits that exist.
 
 201 the job; 400 the body; 404 the dataset or job; 409 another import is running, or the job is already finished;
 413 body over 64 KB;
+A private repository is the superuser's alone: anyone else's check of one fails, and their preview or import of it is
+refused (400), whoever checked it.
 (400 also: near-de-duplication for a dataset of more than ``limits.NEAR_DEDUP_MAX_ROWS`` records); 415 not JSON; 429 the daily limit of rows or of imports (``retry_at``, ``Retry-After``), too many checks and previews of
 the organisation, or too many requests;
 503 the job could not be handed to hub-io, or the job could not be cancelled (also when hub-io is switched off).
@@ -51,6 +53,10 @@ NOT_CHECKED = (
     "Check the repository first (kind inspect), for this dataset and revision."
 )
 NOT_FOUND_THERE = "The checked repository has no such config and split."
+PRIVATE_REPOSITORY = "This dataset is private: only the server's administrator can preview or import it."
+NO_SUCH_FILES = (
+    "The checked repository has no such files. Files are listed only when the dataset viewer cannot show the dataset."
+)
 TOO_MANY_IMPORTS = (
     "Your organisation has asked for %d imports in the last 24 hours, the most there can be."
 )
@@ -91,8 +97,14 @@ def _retry_later(message, retry_at, now, **extra):
     return response
 
 
-def job_data(job, results=True):
-    """A job as the caller sees it. Never the job key; ``results`` adds what hub-io found (the long parts)."""
+def _is_private(job):
+    """Whether the job read a private repository: its own check says so, or the check it was built on did."""
+    return bool((job.inspect_json or {}).get("private") or (job.options_json or {}).get("private"))
+
+
+def job_data(job, user, results=True):
+    """A job as ``user`` sees it. Never the job key; ``results`` adds what hub-io found (the long parts), which of a
+    private repository only a superuser is shown."""
     data = {
         "id": job.pk,
         "kind": job.kind,
@@ -114,8 +126,9 @@ def job_data(job, results=True):
         "finished_at": job.finished_at,
     }
     if results:
-        data["inspect"] = job.inspect_json
-        data["preview"] = job.preview_json
+        shown = user.is_superuser or not _is_private(job)
+        data["inspect"] = job.inspect_json if shown else None
+        data["preview"] = job.preview_json if shown else None
     return data
 
 
@@ -136,6 +149,22 @@ def _checked_repository(dataset, cleaned):
     else:
         checks = checks.filter(revision_requested="")
     return checks.exclude(revision_sha="").order_by("-created_at", "-pk").first()
+
+
+def _turned_private(job, check):
+    """Whether a later check of the organisation found the repository private (and so kept nothing)."""
+    return HubImportJob.objects.filter(
+        organization_id=job.organization_id,
+        kind=HubImportJob.INSPECT,
+        repo_id__iexact=job.repo_id,
+        created_at__gt=check.created_at,
+        progress_json__private=True,
+    ).exists()
+
+
+def _has_files(check, files):
+    listed = {entry.get("path") for entry in (check.inspect_json or {}).get("files", [])}
+    return set(files) <= listed
 
 
 def _has_split(check, config, split):
@@ -196,13 +225,24 @@ class HubImportJobViewSet(ScopedViewSetMixin, viewsets.GenericViewSet):
         )
         if job.kind != HubImportJob.INSPECT:
             check = _checked_repository(dataset, cleaned)
+            superuser = request.user.is_superuser
+            private = bool(check and (check.inspect_json or {}).get("private"))
+            # a superuser's check does not open a private repository to the others of the organisation
+            if not superuser and (private or (check and _turned_private(job, check))):
+                return _refuse(PRIVATE_REPOSITORY)
             if check is None:
                 return _refuse(NOT_CHECKED)
-            if not _has_split(check, job.config, job.split):
+            files = job.options_json.get("files")
+            if files:
+                if not _has_files(check, files):
+                    return _refuse(NO_SUCH_FILES)
+            elif not _has_split(check, job.config, job.split):
                 return _refuse(NOT_FOUND_THERE)
             job.revision_sha = check.revision_sha
             job.source_license = check.source_license
             job.gated = check.gated
+            if private:
+                job.options_json = dict(job.options_json, private=True)
         if job.kind == HubImportJob.IMPORT:
             if job.options_json["dedupe"]["near"]:
                 records = DocumentRecord.objects.filter(instance_id=dataset).count()
@@ -242,7 +282,7 @@ class HubImportJobViewSet(ScopedViewSetMixin, viewsets.GenericViewSet):
                 finished_at=timezone.now(),
             )
             return _refuse(NOT_HANDED_OVER, status.HTTP_503_SERVICE_UNAVAILABLE)
-        return Response(job_data(job), status=status.HTTP_201_CREATED)
+        return Response(job_data(job, request.user), status=status.HTTP_201_CREATED)
 
     def _over_limit(self, job):
         """The answer that refuses this import, or None."""
@@ -276,11 +316,11 @@ class HubImportJobViewSet(ScopedViewSetMixin, viewsets.GenericViewSet):
         )
         page = self.paginate_queryset(jobs)
         return self.get_paginated_response(
-            [job_data(job, results=False) for job in page]
+            [job_data(job, request.user, results=False) for job in page]
         )
 
     def retrieve(self, request, pk=None):
-        return Response(job_data(self.get_object()))
+        return Response(job_data(self.get_object(), request.user))
 
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
@@ -300,4 +340,4 @@ class HubImportJobViewSet(ScopedViewSetMixin, viewsets.GenericViewSet):
         job.refresh_from_db()
         if job.state not in (HubImportJob.CANCEL_REQUESTED, HubImportJob.CANCELLED):
             return _refuse(FINISHED, status.HTTP_409_CONFLICT)
-        return Response(job_data(job))
+        return Response(job_data(job, request.user))

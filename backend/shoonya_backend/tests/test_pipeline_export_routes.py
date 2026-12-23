@@ -452,6 +452,7 @@ class RowTests(ExportCase):
             split="train",
             source_license="odc-by",
             mapping_json={"columns": {"body": "text"}, "language": "Bengali"},
+            options_json={},
         )
         imported, _, _ = ingest._record(
             job, self.ds, {"row_index": 7, "cells": {"body": "a\x00b"}}

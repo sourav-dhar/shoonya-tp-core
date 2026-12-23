@@ -1,4 +1,4 @@
-"""Import a sample of a public Hugging Face dataset from the command line: a check of the repository, then the import.
+"""Import a sample of a Hugging Face dataset from the command line: a check of the repository, then the import.
 
     python manage.py hub_import --as-user 1 --dataset 5 --repo HuggingFaceFW/fineweb-2 --config trp_Latn \\
         --split train --rows 50 --seed 7 --language Kokborok --external-id-column id --accept-license
@@ -6,6 +6,10 @@
 It asks the same route as the screens (``POST /hub/imports/``), as the given account: who may import, the datasets
 they may see and every limit of decision D6 hold here too. Without ``--accept-license`` it stops after the check and
 prints the licence. The hub worker (``celery-hub``) and hub-io must be running.
+
+A dataset the viewer cannot show (a private one of a free account, or one without a viewer) is imported from its data
+files: the check lists them, and ``--files data/train.jsonl ...`` takes the place of ``--config`` and ``--split``. They
+are read from their start. A private or gated dataset needs the read token in hub-io's settings.
 """
 
 import json
@@ -53,18 +57,21 @@ def _filter(text):
 
 
 class Command(BaseCommand):
-    help = "Import a sample of a public Hugging Face dataset into a DocumentRecord dataset."
+    help = "Import a sample of a Hugging Face dataset into a DocumentRecord dataset."
 
     def add_arguments(self, parser):
         parser.add_argument("--as-user", type=int, required=True, help="id of an organisation owner or Admin")
         parser.add_argument("--dataset", type=int, required=True, help="id of a DocumentRecord dataset")
         parser.add_argument("--repo", required=True, help="owner/name of the Hugging Face dataset")
-        parser.add_argument("--config", required=True)
-        parser.add_argument("--split", required=True)
+        parser.add_argument("--config")
+        parser.add_argument("--split")
+        parser.add_argument("--files", nargs="+", help="data files to read instead of a config and split")
         parser.add_argument("--language", required=True, help="language of the records, e.g. Kokborok")
         parser.add_argument("--rows", type=int, default=1000)
         parser.add_argument("--seed", type=int, help="the same seed gives the same sample")
-        parser.add_argument("--mode", choices=("head", "random", "spread"), default="spread")
+        parser.add_argument(
+            "--mode", choices=("head", "random", "spread"), help="default: spread; files are always read from the start"
+        )
         parser.add_argument("--block-size", type=int, help="rows of one block (spread)")
         parser.add_argument("--text-column", default="text", help="the primary text column (default: text)")
         parser.add_argument("--external-id-column")
@@ -81,15 +88,15 @@ class Command(BaseCommand):
         if user is None:
             raise CommandError("There is no active user with this id.")
         self.user, self.timeout = user, options["timeout"]
+        if options["files"]:
+            if options["config"] or options["split"]:
+                raise CommandError("Give --files, or --config and --split, not both.")
+        elif options["accept_license"] and not (options["config"] and options["split"]):
+            raise CommandError("Give --config and --split, or --files.")
         repository = {"dataset_instance_id": options["dataset"], "repo_id": options["repo"]}
-        body = dict(
-            repository,
-            kind="import",
-            config=options["config"],
-            split=options["split"],
-            mapping=self._mapping(options),
-            options=self._options(options),
-        )
+        body = dict(repository, kind="import", mapping=self._mapping(options), options=self._options(options))
+        if not options["files"]:
+            body.update(config=options["config"], split=options["split"])
 
         check = self._run(dict(repository, kind="inspect"))
         found = check.inspect_json or {}
@@ -104,6 +111,12 @@ class Command(BaseCommand):
                         "Hugging Face can read only the first %s rows of this split: the sample is from those."
                         % split["num_rows"]
                     )
+        if "files" in found:
+            self.stdout.write("the dataset viewer cannot show this dataset; data files that can be read (--files):")
+            for entry in found["files"]:
+                self.stdout.write("  %s (%d bytes)" % (entry["path"], entry["size"]))
+            if found.get("files_truncated"):
+                self.stdout.write("  ... and more, which are not listed")
         if not options["accept_license"]:
             raise CommandError("Run again with --accept-license to import under this licence.")
 
@@ -127,11 +140,13 @@ class Command(BaseCommand):
     def _options(self, options):
         made = {
             "row_cap": options["rows"],
-            "mode": options["mode"],
+            "mode": options["mode"] or ("head" if options["files"] else "spread"),
             "filters": [_filter(text) for text in options["filter"]],
             "dedupe": {"near": options["near_dedupe"]},
             "license_acknowledged": options["accept_license"],
         }
+        if options["files"]:
+            made.update(source="files", files=options["files"])
         for key in ("seed", "block_size"):
             if options[key] is not None:
                 made[key] = options[key]

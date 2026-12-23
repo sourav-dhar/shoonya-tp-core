@@ -486,9 +486,8 @@ Then revert the change in the repository, or keep the two excludes on every `rsy
 
 `hubio` is the only container that talks to Hugging Face (`hubio/README.md`): a small Celery worker on the queue
 `hubio`, one job at a time, in its own image (`hubio/Dockerfile`). Two more services belong to it: `hubredis`, a Redis
-of its own, and `celery-hub`, the Django worker that receives its messages. Its tasks: `ping`, and `inspect` and
-`preview` of a public dataset (fetching rows and exports come later). Do not switch it on for imports before the job
-reaper of card P4-1b is deployed: without it a job whose message is lost stays queued for ever.
+of its own, and `celery-hub`, the Django worker that receives its messages. Its tasks: `ping`, and `inspect`, `preview`
+and `fetch` (the import of a sample; exports come later).
 
 - **Off by default.** All three are in the compose profile `hub`: without it, `up` neither builds nor starts them and
   needs no `hub.env`.
@@ -525,7 +524,7 @@ a tree that changed the contract.
 **Limits.** An organisation imports at most 20,000 rows at once and 100,000 in 24 hours, asks for at most 20 imports in
 24 hours (also ones that save nothing) and runs one at a time. hub-io does one job at a time, for all organisations.
 
-**Importing without the screens.** `hub_import` checks a public dataset and imports a sample of it into a
+**Importing without the screens.** `hub_import` checks a dataset and imports a sample of it into a
 `DocumentRecord` dataset, as an organisation owner or Admin and within the same limits as the screens:
 
 ```
@@ -535,6 +534,14 @@ deploy/linode/compose.sh exec web python manage.py hub_import --as-user <user id
 ```
 
 It stops after the check and prints the licence; add `--accept-license` to import.
+
+For a dataset the viewer cannot show (a private one of a free account, or one without a viewer) the check also lists its
+data files (`.jsonl`, `.json`, `.csv`, `.tsv`, also `.gz`). Name the ones to read, instead of `--config` and `--split`:
+
+```
+deploy/linode/compose.sh exec web python manage.py hub_import --as-user <user id> --dataset <dataset id> \
+  --repo <owner>/<name> --files data/train.jsonl --rows 100 --language Kokborok --accept-license
+```
 
 While hub-io runs a job, `hub_ping` can report no answer: the ping waits behind the job. A `COMPOSE_PROFILES` variable in
 your shell overrides the one in `.env.prod`.
@@ -549,14 +556,25 @@ update".
 
 ### Tokens
 
-There are none yet. They will live in `/opt/shoonya/hub.env` and nowhere else (not in `.env.prod`, the database, git or
-a chat); the variable names come with the change that first reads them. Compose reads the file as the user who runs
+Optional: public datasets need none. Tokens live in `/opt/shoonya/hub.env` and nowhere else (not in `.env.prod`, the
+database, git or a chat), and only `hubio` reads that file. The operator types them in. Compose reads the file as the user who runs
 `compose.sh`, so it must be **owned by the deploy user, mode 600**: with a root-only file `up` fails with
 "permission denied" while hub-io is on.
 
 ```
 install -m 600 /dev/null /opt/shoonya/hub.env   # once, as the deploy user; then edit it
 ```
+
+| Line in `hub.env` | What it is for |
+|---|---|
+| `HUB_READ_TOKEN=` | reading private and gated datasets |
+
+Create it on Hugging Face as a **fine-grained token with read access only**, limited to the repositories (or the one
+organisation) whose data may be imported. Private repositories the token can read are checked, previewed and imported
+by a superuser only; every organisation owner and Admin on this server can import any **gated** dataset the account of
+the token has been given access to. A gated dataset needs its terms accepted by that account. After editing the file,
+recreate `hubio` (the command below, without the revoking). A wrong or expired token can make public datasets fail too:
+remove the line to go back to anonymous reading.
 
 To rotate a token: create the new one on Hugging Face, put it in `hub.env`, run
 `deploy/linode/compose.sh up -d --force-recreate --no-deps hubio`, check `hub_ping`, then revoke the old one on Hugging

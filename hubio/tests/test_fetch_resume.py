@@ -480,7 +480,7 @@ def test_an_answer_from_another_commit_fails(run):
 
 def test_gated_dataset_without_token_gives_a_clear_error(run):
     assert failure(run(FakeHf(gated=True))) == "not_accessible"
-    assert "Private and gated datasets cannot be read yet" in viewer.MESSAGES["not_accessible"]
+    assert "needs the server's read token" in viewer.MESSAGES["not_accessible"]
 
 
 @pytest.mark.parametrize("kept", [0, 3, 99])

@@ -2,16 +2,23 @@
 
     docker compose -f docker-compose-test.yml run -d hubio python tests/fake_hub_worker.py
 
+A dataset without a viewer (`fake/rawfiles`) is there too: two data files, one of them gzipped, downloaded through a
+redirect to a made-up CDN.
+
 Everything else is what runs on the server: the Celery app and its tasks, the egress guard, the job volume and hub-io's
 Redis. The guard's name resolver is made up too, so nothing has to resolve. Every `/rows` call is printed.
 
 `FAKE_HANG_AT=<offset>`: the first call at or after that row never returns (the test then kills the worker).
 """
 
+import gzip
+import json
 import os
 import sys
 import time
 from pathlib import Path
+
+import httpx2
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -19,7 +26,7 @@ from hubio import fetch, tasks  # noqa: E402
 from hubio.app import app  # noqa: E402
 from hubio.egress import HubHttp  # noqa: E402
 
-from fake_hf import FakeHf, value  # noqa: E402
+from fake_hf import CDN, FILES_REPO, FakeFiles, FakeHf, value  # noqa: E402
 
 FEATURES = [
     {"name": "id", "type": value("string")},
@@ -50,9 +57,31 @@ def on_rows(offset, length):
         time.sleep(3600)
 
 
+def jsonl(start, count):
+    return "".join(
+        json.dumps({"id": f"raw-{n}", "translation": {"trp": f"raw row {n}", "en": f"english {n}"}}) + "\n"
+        for n in range(start, start + count)
+    ).encode()
+
+
+RAW_FILES = {
+    "data/first.jsonl": jsonl(0, 700),
+    "data/second.csv.gz": gzip.compress(
+        ("id,translation_trp,translation_en\n" + "".join(f'raw-{n},"raw row, {n}",english {n}\n'
+                                                          for n in range(700, 800))).encode()
+    ),
+}
+
+
 def new_http():
-    fake = FakeHf(num_rows=NUM_ROWS, row=row, features=FEATURES, on_rows=on_rows)
-    return HubHttp(transport=fake.transport, resolve=lambda host: ["1.1.1.1"])
+    viewed = FakeHf(num_rows=NUM_ROWS, row=row, features=FEATURES, on_rows=on_rows)
+    raw = FakeFiles(RAW_FILES)
+
+    def handle(request):
+        repo = request.url.params.get("dataset", request.url.path)
+        return (raw if request.url.host == CDN or FILES_REPO in repo else viewed).handle(request)
+
+    return HubHttp(transport=httpx2.MockTransport(handle), resolve=lambda host: ["1.1.1.1"])
 
 
 tasks.new_http = new_http

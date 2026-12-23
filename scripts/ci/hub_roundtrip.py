@@ -29,7 +29,7 @@ from users.models import User  # noqa: E402
 
 EMAIL = "roundtrip@example.org"
 REPO = "fake/kokborok"
-DATASETS = {"command": "Round trip command", "resume": "Round trip resume", "cancel": "Round trip cancel"}
+DATASETS = {"files": "Round trip files", "command": "Round trip command", "resume": "Round trip resume", "cancel": "Round trip cancel"}
 
 
 def owner():
@@ -124,6 +124,20 @@ def command_done():
     print("ok: hub_import saved 50 records")
 
 
+def prepare_files():
+    print(dataset("files").pk)
+
+
+def files_done():
+    saved = list(records("files"))
+    assert len(saved) == 800, len(saved)
+    assert saved[0].source_json["file"] == "data/first.jsonl" and saved[0].source_json["row_index"] == 0
+    assert saved[700].source_json["file"] == "data/second.csv.gz" and saved[700].source_json["row_index"] == 0
+    assert saved[700].fields_json == {"text": "raw row, 700", "english": "english 700"}, saved[700].fields_json
+    assert saved[699].external_id == "raw-699" and "config" not in saved[0].source_json
+    print("ok: 800 records from two raw files")
+
+
 def start_resume():
     check("resume")
     job = post("/hub/imports/", import_body("resume"))
@@ -164,6 +178,8 @@ def cancel():
 
 
 if __name__ == "__main__":
-    {step.__name__: step for step in (prepare_command, command_done, start_resume, finish_resume, cancel)}[
+    {step.__name__: step for step in (
+        prepare_command, command_done, prepare_files, files_done, start_resume, finish_resume, cancel
+    )}[
         sys.argv[1]
     ]()
