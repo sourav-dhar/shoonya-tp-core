@@ -20,7 +20,6 @@ from celery.schedules import crontab
 from django.conf import settings
 
 from hub import contract
-from hub.steady_loop import SteadyLoop
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "shoonya_backend.settings")
 
@@ -97,7 +96,6 @@ def create_app():
 
 
 app = create_app()
-app.steps["worker"].add(SteadyLoop)
 
 
 def task(name, **options):
