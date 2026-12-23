@@ -21,7 +21,7 @@ from django.test import RequestFactory
 from django.utils import timezone
 
 from dataset.models import DocumentRecord
-from hub import export_bundle
+from hub import card, export_bundle
 from hub.models import ContributionExclusion, HubImportJob
 from projects import custom_export
 from projects.models import ANNOTATION_STAGE, REVIEW_STAGE, SUPERCHECK_STAGE, Project
@@ -1019,3 +1019,31 @@ class NothingLeftOutIsAnnouncedTests(BundleCase):
             self.assertNotIn(word, published)
         self.assertEqual((self.report["left_out"]["excluded"], self.report["left_out"]["withdrawn"]), (1, 1))
         self.assertEqual(self.report["left_out_fields"], ["contact"])
+
+
+class CardOfTheBundleTests(BundleCase):
+    """``hub.card`` takes what the manifest says about the licence, in every case an export can be in, private ones
+    included."""
+
+    def made(self, **options):
+        files = self.build(**options)
+        manifest = self.manifest(files)
+        return card.render_card(
+            manifest, json.loads(files["schema.json"]), self.rows(files), **manifest["licensing"]["card"]
+        )
+
+    def test_every_case(self):
+        self.done(1, [choice("decision", "keep"), typed("fixed", "A better heading")])
+        record = self.records[1]
+        sources = {
+            "web": (record.source_json, {}),
+            "upload, not vouched for": ({"kind": "upload"}, {}),
+            "upload, the community's": ({"kind": "upload"}, {"community_texts": True}),
+            "no derivatives": (dict(record.source_json, license="cc-by-nc-nd-4.0"), {}),
+            "share-alike": (dict(record.source_json, license="cc-by-sa-4.0"), {}),
+            "unknown": (dict(record.source_json, license=""), {}),
+        }
+        for case, (source, options) in sources.items():
+            with self.subTest(case=case):
+                DocumentRecord.objects.filter(pk=record.pk).update(source_json=source)
+                self.assertIn("## Licence and attribution", self.made(**options))
