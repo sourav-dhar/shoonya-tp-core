@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import HubImportJob
+from .models import ContributionExclusion, HubImportJob
 
 
 @admin.register(HubImportJob)
@@ -26,3 +26,17 @@ class HubImportJobAdmin(admin.ModelAdmin):
 
     def has_change_permission(self, request, obj=None):
         return False
+
+
+@admin.register(ContributionExclusion)
+class ContributionExclusionAdmin(admin.ModelAdmin):
+    """The people whose work is never exported (card P5-1a)."""
+
+    list_display = ("id", "organization", "user", "created_by", "created_at")
+    raw_id_fields = ("organization", "user")
+    exclude = ("created_by",)
+
+    def save_model(self, request, obj, form, change):
+        if not change:
+            obj.created_by = request.user
+        super().save_model(request, obj, form, change)

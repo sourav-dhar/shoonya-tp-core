@@ -108,3 +108,36 @@ class HubImportJob(models.Model):
 
     def __str__(self):
         return "%s %s #%s" % (self.kind, self.repo_id, self.pk)
+
+
+class ContributionExclusion(models.Model):
+    """A person who said no: nothing they worked on leaves in an export of this organisation (card P5-1a, owner
+    decision D3, design spec D.8). Read by ``hub.export_bundle``."""
+
+    organization = models.ForeignKey(
+        "organizations.Organization", on_delete=models.CASCADE, related_name="+"
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+"
+    )
+    reason = models.CharField(max_length=500, blank=True, default="")
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Export exclusion"
+        verbose_name_plural = "Export exclusions"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["organization", "user"], name="hub_one_exclusion_per_person"
+            )
+        ]
+
+    def __str__(self):
+        return "user %s of organisation %s" % (self.user_id, self.organization_id)
