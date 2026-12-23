@@ -51,9 +51,10 @@ GOOD = {
             "job_key": KEY,
             "repo_id": "test-space/keep-or-drop",
             "version": 2,
+            "attempt": 3,
             "community": True,
             "parent": SHA,
-            "unconfirmed": [1],
+            "unconfirmed": [{"version": 1, "manifest_blob": SHA}],
             "not_after": 1_800_000_000,
             "files": {
                 name: {"sha256": "b" * 64, "bytes": 3}
@@ -69,7 +70,7 @@ GOOD = {
             "files": [{"path": "data/train-00000-of-00001.parquet", "sha256": "b" * 64, "bytes": 3}],
         },
     ],
-    "hub.tasks.export_failed": [1, "repo_public", False],
+    "hub.tasks.export_failed": [1, 3, "repo_public", False],
     "hub.tasks.export_heartbeat": [1],
 }
 
@@ -126,8 +127,11 @@ BAD = [
     ("hubio.push", [changed(GOOD["hubio.push"][0], ["parent"], "main")]),
     ("hub.tasks.export_pushed", [1, changed(GOOD["hub.tasks.export_pushed"][1], ["tag"], "v1")]),
     ("hub.tasks.export_pushed", [1, changed(GOOD["hub.tasks.export_pushed"][1], ["files", 0, "path"], "../x")]),
-    ("hub.tasks.export_failed", [1, "anything_else", False]),
-    ("hub.tasks.export_failed", [1, "network", 1]),
+    ("hub.tasks.export_failed", [1, 1, "anything_else", False]),
+    ("hub.tasks.export_failed", [1, 1, "network", 1]),
+    ("hub.tasks.export_failed", [1, "network", False]),
+    ("hubio.push", [changed(GOOD["hubio.push"][0], ["unconfirmed"], [1])]),
+    ("hubio.push", [changed(GOOD["hubio.push"][0], ["attempt"], 0)]),
 ]
 
 

@@ -110,7 +110,7 @@ class Push:
             self.spec_files[name] = {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
 
     def spec(self, **changes):
-        spec = {"job_id": JOB_ID, "job_key": KEY, "repo_id": REPO, "version": 1, "community": False,
+        spec = {"job_id": JOB_ID, "job_key": KEY, "repo_id": REPO, "version": 1, "attempt": 1, "community": False,
                 "not_after": int(time.time()) + 600, "files": self.spec_files}
         spec.update(changes)
         return spec
@@ -133,8 +133,13 @@ class Push:
     def failed(self, **changes):
         name, args = self(**changes)
         assert name == "hub.tasks.export_failed", (name, args)
-        assert args[0] == JOB_ID
-        return args[1], args[2]
+        assert args[:2] == [JOB_ID, changes.get("attempt", 1)]
+        return args[2], args[3]
+
+    def earlier(self, version):
+        """A version whose push never answered, as Django names it: by its number and the manifest it wrote."""
+        data = (self.folder / "export_manifest.json").read_bytes()
+        return {"version": version, "manifest_blob": hashlib.sha1(b"blob %d\x00" % len(data) + data).hexdigest()}
 
     def repo(self):
         return self.hub.repo(REPO)
@@ -371,8 +376,9 @@ def test_a_repository_that_was_deleted_and_made_again_is_fresh(push):
 
 def test_a_head_left_by_an_unconfirmed_push_of_ours_is_accepted(push):
     push.done()
+    first = push.earlier(1)
     push.files([row(9)])
-    push.done(version=2, unconfirmed=[1])
+    push.done(version=2, unconfirmed=[first])
     assert push.repo().tags["shoonya-export-2"] == push.repo().sha
 
 
@@ -476,6 +482,104 @@ def test_a_commit_whose_answer_never_came(push):
 
     push.hub.hooks["commit"] = lost
     assert push.failed() == ("network", True)
+
+
+# ---- a commit whose answer was lost, and no tag ----
+
+
+def lose_the_commit_answer(push):
+    """The commit is made; nothing comes back, so no tag is made either."""
+    commit = push.hub._commit
+
+    def lost(repo, request):
+        commit(repo, request)
+        raise httpx2.ReadError("connection reset")
+
+    push.hub._commit = lost
+    return commit
+
+
+@pytest.mark.parametrize("pushed_before", [False, True])
+def test_a_new_build_goes_on_top_of_our_own_untagged_commit(push, pushed_before):
+    parent = {"parent": push.done()["commit_sha"]} if pushed_before else {}
+    push.files([row(4)])
+    version = 2 if pushed_before else 1
+    commit = lose_the_commit_answer(push)
+    assert push.failed(version=version, **parent) == ("network", True)
+    push.hub._commit = commit
+    lost = push.earlier(version)
+    push.files([row(5), row(6)])  # built again: other rows, another manifest
+    push.done(version=version + 1, unconfirmed=[lost], **parent)
+    assert push.repo().tags[f"shoonya-export-{version + 1}"] == push.repo().sha
+    assert push.table().num_rows == 2
+
+
+@pytest.mark.parametrize("what", ["a commit on top", "another manifest", "not one of ours"])
+def test_an_untagged_head_that_is_not_shown_to_be_ours_is_left_alone(push, what):
+    commit = lose_the_commit_answer(push)
+    assert push.failed() == ("network", True)
+    push.hub._commit = commit
+    lost = push.earlier(1)
+    repo = push.repo()
+    if what == "a commit on top":  # the manifest is still ours, the head is not
+        repo.files["README.md"] = b"changed by hand"
+        repo.commit("edit")
+    elif what == "another manifest":
+        lost["manifest_blob"] = "d" * 40
+    push.files([row(5), row(6)])
+    unconfirmed = [] if what == "not one of ours" else [lost]
+    head = repo.sha
+    assert push.failed(version=2, unconfirmed=unconfirmed) == ("repo_not_ours", False)
+    assert repo.sha == head
+
+
+# ---- an upload address the guard does not know ----
+
+
+def test_an_upload_host_that_is_not_listed_has_its_own_code_and_is_logged(push, caplog):
+    other = "hf-hub-lfs-eu-west-3.s3-accelerate.amazonaws.com"
+    batch = push.hub._batch
+
+    def elsewhere(request, repo_id):
+        return httpx2.Response(200, content=batch(request, repo_id).content.replace(STORAGE.encode(), other.encode()),
+                               headers={"content-type": "application/json"})
+
+    push.hub._batch = elsewhere
+    caplog.set_level(logging.WARNING)
+    assert push.failed() == ("upload_host", False)
+    assert push.hub.made("commit") == 0
+    assert other in caplog.text and "signed-secret" not in caplog.text and "X-Amz" not in caplog.text
+
+
+@pytest.mark.parametrize("host", ["cdn-lfs.hf.co", "us.aws.cdn.hf.co", "cas.huggingface.co"])
+def test_only_the_two_hub_hosts_are_written_to(host):
+    url, public = httpx2.URL(f"https://{host}/x"), Resolver()
+    egress.check_url(url, public, method="GET")
+    egress.check_url(url, public, method="HEAD")
+    for method in ("POST", "PUT", "DELETE", "PATCH"):
+        with pytest.raises(egress.EgressRefused):
+            egress.check_url(url, public, method=method)
+    with egress.uploads(), pytest.raises(egress.EgressRefused):
+        egress.check_url(url, public, method="PUT")
+    for hub in egress.TOKEN_HOSTS:
+        egress.check_url(httpx2.URL(f"https://{hub}/x"), public, method="POST")
+
+
+# ---- the gate, when the files are there already ----
+
+
+def test_the_gate_is_turned_on_again_when_the_files_are_already_there(push):
+    push.done(community=True)
+    push.repo().gated = False  # switched off on the Hub
+    push.done(community=True)
+    assert push.repo().gated == "manual" and push.hub.made("commit") == 1
+
+
+def test_a_gate_that_cannot_be_turned_on_again_is_a_failure_with_the_data_on_the_hub(push):
+    push.done(community=True)
+    push.repo().gated = False
+    push.hub.hooks["settings"] = lambda request: httpx2.Response(200, json={})
+    assert push.failed(community=True) == ("gate_failed", True)
 
 
 # ---- the token ----

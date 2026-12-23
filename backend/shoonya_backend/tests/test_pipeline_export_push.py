@@ -166,11 +166,11 @@ class RequestTests(PushCase):
         first = self.pushed()
         second, _ = self.sent()
         self.assertEqual((first.version, second.version), (1, 2))
-        hub_tasks.export_failed(second.pk, "network", False)
+        hub_tasks.export_failed(second.pk, second.push_attempt, "network", False)
         second.refresh_from_db()
         again = self.requested(second)
         self.assertEqual((again.version, again.error_message), (2, ""))
-        hub_tasks.export_failed(again.pk, "network", False)
+        hub_tasks.export_failed(again.pk, again.push_attempt, "network", False)
         self.assertEqual(self.requested(self.built(repo_name="elsewhere")).version, 1)
 
 
@@ -222,9 +222,13 @@ class SendTests(PushCase):
         self.pushed()
         second, spec = self.sent()
         self.assertEqual((spec["parent"], spec["unconfirmed"], spec["version"]), (COMMIT, [], 2))
-        hub_tasks.export_failed(second.pk, "network", True)
+        hub_tasks.export_failed(second.pk, second.push_attempt, "network", True)
         third, spec = self.sent()
-        self.assertEqual((spec["parent"], spec["unconfirmed"], spec["version"]), (COMMIT, [2], 3))
+        data = self.file_of(second, "export_manifest.json")
+        second.refresh_from_db()
+        lost = {"version": 2, "manifest_blob": second.manifest_blob_id}
+        self.assertEqual((spec["parent"], spec["unconfirmed"], spec["version"]), (COMMIT, [lost], 3))
+        self.assertEqual(second.manifest_blob_id, hashlib.sha1(b"blob %d\x00" % len(data) + data).hexdigest())
 
     def test_it_is_checked_again_when_it_leaves(self):
         job = self.requested()
@@ -324,7 +328,7 @@ class AnswerTests(PushCase):
         )
         # a second answer changes nothing
         hub_tasks.export_pushed(job.pk, self.result(job, "b" * 40))
-        hub_tasks.export_failed(job.pk, "network", True)
+        hub_tasks.export_failed(job.pk, job.push_attempt, "network", True)
         job.refresh_from_db()
         self.assertEqual((job.state, job.commit_sha, job.may_be_on_hub), (HubExportJob.PUSHED, COMMIT, False))
 
@@ -332,7 +336,7 @@ class AnswerTests(PushCase):
         job = self.built()
         hub_tasks.export_pushed(job.pk, {"commit_sha": COMMIT, "tag": "shoonya-export-1", "files": []})
         hub_tasks.export_pushed(10**30, {"commit_sha": COMMIT, "tag": "shoonya-export-1", "files": []})
-        hub_tasks.export_failed(10**30, "network", True)
+        hub_tasks.export_failed(10**30, 1, "network", True)
         job.refresh_from_db()
         self.assertEqual(job.state, HubExportJob.BUILT)
         job, _ = self.sent(job)
@@ -347,19 +351,19 @@ class AnswerTests(PushCase):
         for code in codes:
             with self.subTest(code=code):
                 job, _ = self.sent(job)
-                hub_tasks.export_failed(job.pk, code, False)
+                hub_tasks.export_failed(job.pk, job.push_attempt, code, False)
                 job = self.back_to_built(job, export_push.FAILURES[code])
                 self.assertFalse(job.may_be_on_hub)
         self.assertEqual(export_jobs.files_until(job), job.finished_at + export_jobs.FILES_KEPT)
 
     def test_rows_that_may_be_on_the_hub_count_as_published(self):
         job, _ = self.sent()
-        hub_tasks.export_failed(job.pk, "network", True)
+        hub_tasks.export_failed(job.pk, job.push_attempt, "network", True)
         job = self.back_to_built(job, export_push.FAILURES["network"])
         self.assertTrue(job.may_be_on_hub)
         # a later failure that wrote nothing does not take that back
         job, _ = self.sent(job)
-        hub_tasks.export_failed(job.pk, "expired", False)
+        hub_tasks.export_failed(job.pk, job.push_attempt, "expired", False)
         job.refresh_from_db()
         self.assertTrue(job.may_be_on_hub)
         # another version is compared with it
@@ -416,6 +420,58 @@ class ReapTests(PushCase):
         HubExportJob.objects.filter(pk=job.pk).update(finished_at=timezone.now() - datetime.timedelta(days=8))
         self.assertEqual(export_jobs.folders_to_keep([job.job_key]), {job.job_key})
         self.assertIn(job.job_key, export_jobs.folders_in_use())
+
+
+class OlderBuildTests(PushCase):
+    def test_a_build_older_than_what_reached_the_hub_is_not_pushed(self):
+        older = self.built()
+        self.pushed(self.built())
+        for user in (self.owner, self.admin_a, self.superuser):
+            with self.subTest(user=user.email):
+                self.refused(older, user, says=export_push.NEWER_ON_HUB)
+
+    def test_nor_older_than_one_that_may_have_reached_it(self):
+        older = self.built()
+        newer, _ = self.sent()
+        hub_tasks.export_failed(newer.pk, newer.push_attempt, "network", True)
+        self.to_hubio.reset_mock()
+        self.refused(older, says=export_push.NEWER_ON_HUB)
+        # the newer one itself is tried again, and a later build goes on top
+        self.requested(HubExportJob.objects.get(pk=newer.pk))
+
+    def test_a_newer_one_that_wrote_nothing_stands_in_no_ones_way(self):
+        older = self.built()
+        newer, _ = self.sent()
+        hub_tasks.export_failed(newer.pk, newer.push_attempt, "repo_public", False)
+        self.assertEqual(self.requested(older).state, HubExportJob.PUSHING)
+
+    def test_it_is_asked_again_when_the_push_leaves(self):
+        older = self.requested()
+        HubExportJob.objects.create(
+            organization=self.org, target=older.target, project=older.project, state=HubExportJob.PUSHED
+        )
+        hub_tasks.push_exports()
+        self.to_hubio.assert_not_called()
+        self.back_to_built(older, export_push.NEWER_ON_HUB)
+
+
+class AttemptTests(PushCase):
+    def test_the_answer_of_an_earlier_attempt_does_not_end_the_next(self):
+        first, spec = self.sent()
+        self.assertEqual((spec["attempt"], first.push_attempt), (1, 1))
+        hub_tasks.export_failed(first.pk, 1, "network", False)
+        first.refresh_from_db()
+        second, spec = self.sent(first)
+        self.assertEqual((spec["attempt"], second.version), (2, 1))
+        hub_tasks.export_failed(second.pk, 1, "expired", False)
+        second.refresh_from_db()
+        self.assertEqual((second.state, second.error_message, second.may_be_on_hub), (HubExportJob.PUSHING, "", False))
+        # but what it says about the Hub is kept
+        hub_tasks.export_failed(second.pk, 1, "network", True)
+        second.refresh_from_db()
+        self.assertEqual((second.state, second.may_be_on_hub), (HubExportJob.PUSHING, True))
+        hub_tasks.export_failed(second.pk, 2, "expired", False)
+        self.back_to_built(second, export_push.FAILURES["expired"])
 
 
 class HeartbeatTests(PushCase):
@@ -482,7 +538,8 @@ class CommandTests(PushCase):
         job = self.built()
 
         def answer():
-            hub_tasks.export_failed(job.pk, "repo_public", False)
+            job.refresh_from_db()
+            hub_tasks.export_failed(job.pk, job.push_attempt, "repo_public", False)
 
         with self.assertRaisesMessage(CommandError, export_push.FAILURES["repo_public"]):
             self.run_push(job, self.owner, answer)
