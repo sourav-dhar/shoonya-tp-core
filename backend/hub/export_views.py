@@ -7,6 +7,8 @@
   GET  /hub/exports/?project_id=            organisation owner and Admin, superuser. Others: 403 (before any id is
   GET  /hub/exports/<id>/                   looked at)
   GET  /hub/exports/options/?project_id=
+  POST /hub/exports/<id>/push/              the same
+  POST /hub/exports/<id>/publish/           organisation owner of the job's organisation, superuser. Others: 403
   GET, POST /hub/exclusions/                the same
   DELETE /hub/exclusions/<id>/
 
@@ -16,6 +18,13 @@ An owner or Admin of another organisation gets 404; not logged in: 401.
 options?}``; ``options`` are ``annotator_codes``, ``remove_contacts``, ``leave_out_guidance``, ``community_texts``
 (booleans), ``leave_out_fields``, ``credit_names`` (lists) and ``license`` (``hub.export_payload``). It saves a
 queued job and wakes ``celery-hub``, which builds the files (``hub.export_jobs``). Nothing goes to Hugging Face here.
+
+``POST .../push/`` takes ``{}`` and asks for a built export to go into its private repository (``hub.export_push``):
+202 the job. ``POST .../publish/`` takes ``{confirm_repo_id, visibility: gated|public, license, attestation:
+{text_version, text}}`` and asks for a pushed version to be made gated or public (``hub.export_publish``): 202 the job,
+200 when the same publication is waiting already. ``GET /hub/exports/<id>/`` says under ``publish`` what to confirm and
+what stands in the way; with ``?acknowledge_scrub=1``, the owner's or a superuser's, it records that they saw the
+report, which publishing asks for. 400 a refused push or publication says why.
 
 201 the job; 400 the body; 404 the project or job; 409 another export of the organisation is unfinished; 413, 415 as
 for every JSON body; 429 too many requests; 503 exports are not set up on this server or the worker could not be told.
@@ -27,6 +36,7 @@ import secrets
 from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.http import HttpResponse
+from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import BasePermission, IsAuthenticated
@@ -45,7 +55,7 @@ from shoonya_backend.throttling import GlobalUserThrottle, HubJobThrottle
 from tasks.models import Annotation
 from users.models import User
 
-from . import broker, export_bundle, export_jobs, export_payload, export_push
+from . import broker, export_bundle, export_jobs, export_payload, export_publish, export_push
 from .models import (
     ConsentAttestation,
     ContributionExclusion,
@@ -113,8 +123,26 @@ def _person(user):
     }
 
 
-def job_data(job, detail=True):
-    """A job as the caller sees it. Never the job key, the secret of the repository or internal record ids."""
+def publication_data(publication):
+    who = _person(publication.requested_by)
+    return {
+        "id": publication.pk,
+        "visibility": publication.visibility,
+        "license": publication.license,
+        "state": publication.state,
+        "statement_version": publication.statement_version,
+        "requested_by_id": publication.requested_by_user_id,
+        "requested_by": None if who is None else who["name"],
+        "requested_at": publication.requested_at,
+        "finished_at": publication.finished_at,
+        "error_message": publication.error_message,
+        "may_be_public": publication.may_be_public,
+    }
+
+
+def job_data(job, user, detail=True, visibilities=None):
+    """A job as ``user`` sees it. Never the job key, the secret of the repository, internal record ids or the digests
+    of its rows. ``visibilities`` remembers, over a list, what each repository is."""
     attestation = getattr(job, "attestation", None)
     consent = None
     if attestation is not None:
@@ -141,7 +169,16 @@ def job_data(job, detail=True):
         "tag": export_push.TAG % job.version if job.state == HubExportJob.PUSHED and job.version else None,
         "commit_sha": job.commit_sha or None,
         "pushed_at": job.pushed_at,
+        "version": job.version,
     }
+    visibilities = {} if visibilities is None else visibilities
+    if job.target_id not in visibilities:
+        visibilities[job.target_id] = export_publish.repository_visibility(job.target_id)
+    publications = sorted(job.publications.all(), key=lambda each: each.pk, reverse=True)
+    data.update(
+        repository_visibility=visibilities[job.target_id],
+        publications=[publication_data(each) for each in publications],
+    )
     if not detail:
         return data
     changes = export_jobs.changes_since_published(job)
@@ -155,6 +192,8 @@ def job_data(job, detail=True):
         changes_since_published=changes,
         stale=stale,
         has_private_copy=HubExportPrivateCopy.objects.filter(export_job_id=job.pk).exists(),
+        scrub_acknowledged=job.scrub_acknowledged_by_id == user.pk,
+        publish=export_publish.publish_block(job),
     )
     return data
 
@@ -197,16 +236,21 @@ class _ExportRoutes(ScopedViewSetMixin, viewsets.GenericViewSet):
 
 class HubExportViewSet(_ExportRoutes):
     def get_permissions(self):
-        of_the_owner = self.action in ("create", "private_copy")
+        of_the_owner = self.action in ("create", "private_copy", "publish")
         return [IsAuthenticated(), IsExportOwner() if of_the_owner else IsExportReader()]
 
     def get_throttles(self):
-        if self.action == "create":
+        # each of these makes hub-io, now or later, call Hugging Face
+        if self.action in ("create", "push", "publish"):
             return [GlobalUserThrottle(), HubJobThrottle()]
         return super().get_throttles()
 
     def scoped_objects(self):
-        return self._own(HubExportJob).select_related("target", "attestation", "attestation__attested_by")
+        return (
+            self._own(HubExportJob)
+            .select_related("target", "attestation", "attestation__attested_by")
+            .prefetch_related("publications__requested_by")
+        )
 
     def create(self, request):
         body = request.data if isinstance(request.data, dict) else {}
@@ -260,7 +304,7 @@ class HubExportViewSet(_ExportRoutes):
             logger.error("hub export %s not started: %s", job.pk, type(error).__name__)
             export_jobs.fail(job, export_jobs.NOT_STARTED)
             return _refuse(export_jobs.NOT_STARTED, status.HTTP_503_SERVICE_UNAVAILABLE)
-        return Response(job_data(job), status=status.HTTP_201_CREATED)
+        return Response(job_data(job, request.user), status=status.HTTP_201_CREATED)
 
     def list(self, request):
         """The exports of one project, newest first."""
@@ -270,14 +314,48 @@ class HubExportViewSet(_ExportRoutes):
         jobs = (
             self.get_queryset()
             .filter(project=project)
-            .defer("report_json", "manifest_json", "record_ids")
+            .defer("report_json", "manifest_json", "record_ids", "row_digests")
             .order_by("-created_at", "-pk")
         )
         page = self.paginate_queryset(jobs)
-        return self.get_paginated_response([job_data(job, detail=False) for job in page])
+        visibilities = {}
+        return self.get_paginated_response(
+            [job_data(job, request.user, detail=False, visibilities=visibilities) for job in page]
+        )
 
     def retrieve(self, request, pk=None):
-        return Response(job_data(self.get_object()))
+        job = self.get_object()
+        if (
+            request.query_params.get("acknowledge_scrub") == "1"
+            and job.report_json is not None
+            and export_publish.is_publisher(request.user, job)
+        ):
+            job.scrub_acknowledged_by, job.scrub_acknowledged_at = request.user, timezone.now()
+            job.save(update_fields=["scrub_acknowledged_by", "scrub_acknowledged_at"])
+        return Response(job_data(job, request.user))
+
+    @action(detail=True, methods=["post"])
+    def push(self, request, pk=None):
+        """Ask for this built export to be pushed into its private repository."""
+        job = self.get_object()
+        if not isinstance(request.data, dict) or request.data:
+            return _refuse("The request takes no values: send {}.")
+        try:
+            export_push.request_push(job.pk, request.user)
+        except export_push.PushRefused as error:
+            return _refuse(str(error), error.status)
+        return Response(job_data(self.get_object(), request.user), status=status.HTTP_202_ACCEPTED)
+
+    @action(detail=True, methods=["post"])
+    def publish(self, request, pk=None):
+        """Ask for this pushed version to be made gated or public."""
+        job = self.get_object()
+        try:
+            _, made = export_publish.request_publish(job.pk, request.user, request.data)
+        except export_publish.PublishRefused as error:
+            return _refuse(str(error), error.status)
+        code = status.HTTP_202_ACCEPTED if made else status.HTTP_200_OK
+        return Response(job_data(self.get_object(), request.user), status=code)
 
     @action(detail=False, methods=["get"], url_path="options", url_name="options")
     def before_a_build(self, request):

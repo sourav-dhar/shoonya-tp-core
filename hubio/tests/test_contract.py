@@ -72,6 +72,20 @@ GOOD = {
     ],
     "hub.tasks.export_failed": [1, 3, "repo_public", False],
     "hub.tasks.export_heartbeat": [1],
+    "hubio.set_visibility": [
+        {
+            "publication_id": 1,
+            "repo_id": "test-space/keep-or-drop",
+            "version": 2,
+            "commit_sha": SHA,
+            "visibility": "gated",
+            "community": True,
+            "sources": [{"repo_id": "HuggingFaceFW/fineweb-2", "license": "odc-by"}, {"repo_id": "a/b", "license": None}],
+            "not_after": 1_800_000_000,
+        }
+    ],
+    "hub.tasks.visibility_changed": [1],
+    "hub.tasks.visibility_failed": [1, "source_changed", False],
 }
 
 
@@ -189,9 +203,19 @@ def test_odd_revisions_are_refused(revision):
         contract.validate("hubio.inspect", [changed(INSPECT, ["revision"], revision)])
 
 
+@pytest.mark.parametrize("path, value", [
+    (["visibility"], "private"), (["visibility"], "protected"), (["token"], "x"), (["commit_sha"], "main"),
+    (["sources", 0, "repo_id"], "../x"), (["sources"], [{"repo_id": "a/b"}]), (["publication_id"], 0),
+    (["repo_id"], "keep-or-drop"),
+])
+def test_publications_that_are_refused(path, value):
+    with pytest.raises(contract.ContractError):
+        contract.validate("hubio.set_visibility", [changed(GOOD["hubio.set_visibility"][0], path, value)])
+
+
 def test_the_contract_parses_and_has_a_version():
     data = contract.load()
-    assert data["version"] == contract.VERSION == 6
+    assert data["version"] == contract.VERSION == 7
     assert data["queues"] == {"to_hubio": "hubio", "to_django": "default"}
     assert data["redis_keys"] == {"heartbeat": "hubio:heartbeat", "cancel": "hubjob:{job_key}:cancel"}
     assert data["job_files"]["chunk"] == "chunk-{number}.jsonl"
@@ -247,7 +271,9 @@ def test_a_fetch_needs_a_split_or_files():
 
 def test_task_names_in_both_directions():
     data = contract.load()
-    assert sorted(data["to_hubio"]) == ["hubio.fetch", "hubio.inspect", "hubio.ping", "hubio.preview", "hubio.push"]
+    assert sorted(data["to_hubio"]) == [
+        "hubio.fetch", "hubio.inspect", "hubio.ping", "hubio.preview", "hubio.push", "hubio.set_visibility",
+    ]
     assert sorted(data["to_django"]) == sorted(name for name in GOOD if name.startswith("hub.tasks."))
 
 

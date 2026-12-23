@@ -210,6 +210,12 @@ def _info(http, repo_id, revision, expand):
     return info, sha
 
 
+def public_source(http, repo_id):
+    """`(private, gated, licence)` of a dataset repository as it is now."""
+    info, _ = _info(http, repo_id, None, ("sha", "private", "gated", "cardData"))
+    return info.get("private"), info.get("gated"), _license(info.get("cardData"))
+
+
 def current_sha(http, repo_id):
     """The commit of the repository's `main`, the only one the viewer serves."""
     return _info(http, repo_id, None, ("sha",))[1]

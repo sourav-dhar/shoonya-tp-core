@@ -1,6 +1,12 @@
 from django.contrib import admin
 
-from .models import ConsentAttestation, ContributionExclusion, HubExportJob, HubImportJob
+from .models import (
+    ConsentAttestation,
+    ContributionExclusion,
+    HubExportJob,
+    HubExportPublication,
+    HubImportJob,
+)
 
 
 @admin.register(HubImportJob)
@@ -68,6 +74,30 @@ class ConsentAttestationInline(admin.StackedInline):
         return False
 
 
+class PublicationInline(admin.TabularInline):
+    model = HubExportPublication
+    fields = (
+        "visibility",
+        "license",
+        "state",
+        "requested_by",
+        "requested_by_user_id",
+        "requested_at",
+        "sent_at",
+        "finished_at",
+        "error_message",
+        "may_be_public",
+        "statement_version",
+        "statement",
+    )
+    readonly_fields = fields
+    extra = 0
+    can_delete = False
+
+    def has_add_permission(self, request, obj=None):
+        return False
+
+
 @admin.register(HubExportJob)
 class HubExportJobAdmin(admin.ModelAdmin):
     """For looking, not for changing (card P5-1b): an export, what it counted and who confirmed consent. Not the
@@ -96,8 +126,10 @@ class HubExportJobAdmin(admin.ModelAdmin):
         "pushed_files",
         "pushed_at",
         "may_be_on_hub",
+        "scrub_acknowledged_by",
+        "scrub_acknowledged_at",
     )
-    inlines = [ConsentAttestationInline]
+    inlines = [ConsentAttestationInline, PublicationInline]
 
     def repository(self, job):
         return job.target.repo_id

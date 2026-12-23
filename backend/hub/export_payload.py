@@ -1,4 +1,4 @@
-"""What ``POST /hub/exports/`` and ``POST /hub/exclusions/`` accept (card P5-1b). Every key is known, every value is
+"""What ``POST /hub/exports/``, ``POST /hub/exports/<id>/publish/`` and ``POST /hub/exclusions/`` accept (cards P5-1b, P5-3b). Every key is known, every value is
 checked; a refusal names the place, never what was sent."""
 
 import re
@@ -73,6 +73,33 @@ def _options(value):
     )
     options["license"] = license_id
     return options
+
+
+def publish_request(data, version, statement):
+    """``{confirm_repo_id, visibility, license, attestation}`` of a publication; ``attestation`` is the statement that
+    was shown (``version``, ``statement``), as it was shown. Whether the name is the repository's, and whether the
+    rows allow the licence, the caller checks."""
+    _need(_storable(data), "The request has a character that cannot be stored.")
+    _only_keys(data, ("confirm_repo_id", "visibility", "license", "attestation"), "The request")
+    name = data.get("confirm_repo_id")
+    _need(isinstance(name, str), "confirm_repo_id must be the name of the repository, exactly.")
+    visibility = data.get("visibility")
+    _need(visibility in (licenses.GATED, licenses.PUBLIC), "visibility must be gated or public.")
+    license_id = data.get("license")
+    _need(
+        isinstance(license_id, str) and license_id in licenses.EXPORT_LICENSES,
+        "license must be one of: %s." % ", ".join(licenses.EXPORT_LICENSES),
+    )
+    confirmed = data.get("attestation")
+    _need(confirmed is not None, "attestation: confirm the statement as it is shown.")
+    _only_keys(confirmed, ("text_version", "text"), "attestation")
+    _need(
+        type(confirmed.get("text_version")) is int
+        and confirmed["text_version"] == version
+        and confirmed.get("text") == statement,
+        "attestation: the statement to confirm is not the current one: read it again.",
+    )
+    return {"confirm_repo_id": name, "visibility": visibility, "license": license_id}
 
 
 def _id(data, key):

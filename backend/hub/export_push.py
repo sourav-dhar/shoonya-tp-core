@@ -5,7 +5,8 @@ holds a token: hub-io does both (``hubio/hubio/export.py``).
 P5-3b and ``manage.py hub_push`` call it). ``celery-hub``, which has the job's folder, then checks again, writes the
 dataset card and sends ``hubio.push``. hub-io answers ``export_pushed`` or ``export_failed``.
 
-A push goes into a **private** repository and changes nothing about who may see it. Publishing is card P5-3b.
+A push goes into a **private** repository and changes nothing about who may see it. Publishing is
+``hub.export_publish``.
 
 hub-io reads the volume and is treated as possibly taken over: what lies in the folder is used only when its sha256
 is the one of the build, as the database has it, and its answers move a job only where the job's state allows.
@@ -25,7 +26,7 @@ from django.utils import timezone
 from shoonya_backend.scope import is_org_wide
 
 from . import broker, card, contract, export_bundle, export_jobs, jobfiles, licenses
-from .models import HubExportJob
+from .models import HubExportJob, HubExportPublication, HubExportTarget
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +52,7 @@ NEWER_ON_HUB = "A newer export of this repository has reached Hugging Face, or m
 ALREADY_RUNNING = "Another export of your organisation is not finished yet."
 NOT_STARTED = "The push could not be started. Try again later."
 NOT_PREPARED = "The export could not be prepared for the push."
+BEING_PUBLISHED = "This repository is being published: push once that has an answer."
 GONE_USER = "The person who asked for this push can no longer do so."
 NO_ANSWER = "No answer came about this push. Look at the repository before trying again."
 
@@ -76,7 +78,11 @@ FAILURES = {
 
 
 class PushRefused(ValueError):
-    """Nothing was changed. The message is for the person who asked."""
+    """Nothing was changed. The message is for the person who asked; ``status`` is the answer of the route."""
+
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.status = status
 
 
 def _may_push(user, job):
@@ -101,6 +107,9 @@ def check(job):
     newer = HubExportJob.objects.filter(HubExportJob.on_hub(), target_id=job.target_id, pk__gt=job.pk)
     if newer.exists():
         return [NEWER_ON_HUB]
+    waiting = HubExportPublication.objects.filter(target_id=job.target_id, state=HubExportPublication.PENDING)
+    if waiting.exists():
+        return [BEING_PUBLISHED]
     reasons = export_jobs.stale(job)
     licensing = manifest["licensing"]
     # every push goes to a private repository
@@ -114,9 +123,11 @@ def request_push(job_id, user):
         with transaction.atomic():
             job = HubExportJob.objects.select_for_update().filter(pk=job_id).first()
             if job is None or not (user.is_superuser or user.organization_id == job.organization_id):
-                raise PushRefused(NOT_THERE)
+                raise PushRefused(NOT_THERE, 404)
             if not _may_push(user, job):
-                raise PushRefused(NOT_ALLOWED)
+                raise PushRefused(NOT_ALLOWED, 403)
+            # a publication of the same repository takes the same lock: one of the two sees the other
+            HubExportTarget.objects.select_for_update().get(pk=job.target_id)
             if job.state != HubExportJob.BUILT:
                 raise PushRefused(NOT_BUILT)
             reasons = check(job)
@@ -145,7 +156,7 @@ def request_push(job_id, user):
             )
     except IntegrityError as error:
         if "hub_one_active_export" in str(error):
-            raise PushRefused(ALREADY_RUNNING) from None
+            raise PushRefused(ALREADY_RUNNING, 409) from None
         raise
     try:
         broker.send_to_worker(WAKE)
@@ -153,7 +164,7 @@ def request_push(job_id, user):
         # not the text of the error: it can name the broker's address
         logger.error("hub export %s: push not started: %s", job.pk, type(error).__name__)
         _give_back(job.pk, NOT_STARTED)
-        raise PushRefused(NOT_STARTED) from None
+        raise PushRefused(NOT_STARTED, 503) from None
     return job
 
 

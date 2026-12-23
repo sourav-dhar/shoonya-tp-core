@@ -129,6 +129,7 @@ def _build(job):
                 consented_at=job.attestation.attested_at,
             )
     record_ids = report.pop("record_ids")
+    row_digests = report.pop("row_digests")
     manifest = report.pop("manifest")
     with transaction.atomic():
         saved = HubExportJob.objects.filter(pk=job.pk, state=HubExportJob.BUILDING).update(
@@ -136,6 +137,7 @@ def _build(job):
             report_json=report,
             manifest_json=manifest,
             record_ids=record_ids,
+            row_digests=row_digests,
             finished_at=timezone.now(),
         )
         if saved:
