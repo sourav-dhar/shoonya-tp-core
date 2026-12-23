@@ -9,7 +9,8 @@ reads and writes nothing else.
     licence is allowed for which sources is the caller's to decide; the card only refuses what it could not state
     truthfully (an open licence over a non-commercial source or over community texts).
 ``community_texts``
-    True when the text of the rows that have no source dataset was written by community contributors. The card then
+    True when the text of the rows that have no source dataset was written by community contributors. The licence must
+    then be ``cc-by-nc-4.0``. The card
     carries the terms of a gated repository; turning the gate on is the caller's job, the metadata alone does not.
 ``split`` and ``data_path``
     Where the data files are in the repository.
@@ -91,6 +92,12 @@ _HUB_LICENSES = frozenset(LICENSES) | frozenset(
     "cc-by-nc-sa-3.0 odbl pddl cdla-permissive-2.0 cdla-sharing-1.0".split()
 )
 _NON_COMMERCIAL = re.compile(r"(?:^|-)nc(?:-|$)|non-?commercial")
+#: what community texts go out under; the terms of the gate name it
+_COMMUNITY_LICENSE = "cc-by-nc-4.0"
+#: sources whose own card says that more than their licence applies: repository to (name of the terms, address)
+_FURTHER_TERMS = {
+    "HuggingFaceFW/fineweb-2": ("CommonCrawl's Terms of Use", "https://commoncrawl.org/terms-of-use"),
+}
 
 _GATED_PROMPT = (
     "This data holds text written by members of language communities. It is shared under CC BY-NC 4.0, for "
@@ -195,18 +202,18 @@ class _Rows:
                 self._answer(name, kind, row["answers"].get(name))
 
     def _source(self, source, community_texts):
-        license_id = str(source.get("license") or "").strip().lower()
-        if license_id in ("unknown", "other"):
-            license_id = ""
         repo = source.get("repo_id")
-        if license_id:
-            self.licenses.add(license_id)
-        elif repo or not community_texts:
+        # the import joins the list of licences on a source's card with commas
+        parts = [part.strip() for part in str(source.get("license") or "").lower().split(",")]
+        ids = sorted({part for part in parts if part not in ("", "unknown", "other")})
+        self.licenses.update(ids)
+        # "other" next to a known licence is still terms that nobody here has read
+        if any(part in ("unknown", "other") for part in parts) or (not ids and (repo or not community_texts)):
             self.unknown_license += 1
         if not repo:
             self.own += 1
             return
-        key = (repo, source.get("config"), source.get("split"), source.get("revision"), license_id)
+        key = (repo, source.get("config"), source.get("split"), source.get("revision"), ", ".join(ids))
         self.sources[tuple("" if part is None else str(part) for part in key)] += 1
 
     def _answer(self, name, kind, answer):
@@ -337,7 +344,8 @@ def _columns(form, found):
     return [
         "## What a row holds",
         "Columns: %s." % ", ".join("`%s`" % name for name in names),
-        "`fields` holds the record that was labelled:",
+        "`fields` holds the values of the record at the time of the export. They may differ from what the labeller saw, "
+        "if the record was changed after the task was made.",
         fields,
         "`answers` holds one entry per question below, empty when the question was not answered.",
     ]
@@ -473,8 +481,8 @@ def _personal_data(found, contact_removal, credited):
         text.append("It is a filter, not a guarantee. It does not find:")
         text.append("\n".join("- " + escape_markdown(limit) for limit in contact_removal["cannot_catch"]))
     text.append(
-        "Apart from that, the texts, the written answers and the words of the form are as they were written. A name, "
-        "a postal address or a social media handle in them is still there."
+        "%s texts, the written answers and the words of the form are as they were written. A name, a postal address "
+        "or a social media handle in them is still there." % ("Apart from that, the" if contact_removal.get("on") else "The")
     )
     return text
 
@@ -499,12 +507,22 @@ def _licence(found, license_id, community_texts):
             "**Source text** is not relicensed. What stands in `fields` and `shown_fields`, and the words that marks "
             "and corrected texts copy from it, keeps the terms of its source; the licence above does not cover it."
         )
+    repos = sorted({key[0] for key in found.sources})
+    if repos:
+        text.append("A source's own dataset card can set further terms of use: read it before you use that text.")
+    for repo in repos:
+        if repo in _FURTHER_TERMS:
+            terms, where = _FURTHER_TERMS[repo]
+            text.append(
+                "The card of %s says that the use of its data is also subject to [%s](%s)."
+                % (_repo(repo), terms, where)
+            )
     if any(_NON_COMMERCIAL.search(source) for source in found.licenses):
         text.append(
             "Some source text is under a non-commercial licence: use it, and this dataset, for non-commercial "
             "purposes only."
         )
-    for repo in sorted({key[0] for key in found.sources if key[4] == "odc-by"}):
+    for repo in sorted({key[0] for key in found.sources if "odc-by" in key[4].split(", ")}):
         text.append(
             "The text from %s is published there under the [Open Data Commons Attribution licence (ODC-BY 1.0)](%s). "
             "If you share it, or a database made from it, keep the attribution: say that it comes from %s."
@@ -560,11 +578,17 @@ def _body(title, manifest, form, found, license_id, community_texts):
             "\n".join("- " + escape_markdown(name) for name in manifest["credits"]),
         ]
     text += _licence(found, license_id, community_texts)
+    limitations = [
+        "- The labels and answers are the judgements of people and can be wrong. No agreement figure comes with them.",
+        "- The language of a row is that of its record. A written answer can be in another dialect or script.",
+    ]
+    if manifest["contact_removal"].get("on"):
+        limitations.append("- Contact removal is a filter and misses things: see Personal data.")
+    else:
+        limitations.append("- No contact removal was applied: see Personal data.")
     text += [
         "## Known limitations",
-        "- The labels and answers are the judgements of people and can be wrong. No agreement figure comes with them.\n"
-        "- The language of a row is that of its record. A written answer can be in another dialect or script.\n"
-        "- Contact removal is a filter and misses things: see Personal data.",
+        "\n".join(limitations),
         "## Asking for something to be removed",
         "To ask for that, open a discussion on this repository, without putting personal details in it, or ask the "
         "organisation that made the data. Later versions can leave it out. Earlier versions stay in the history of the repository until "
@@ -583,8 +607,8 @@ def render_card(manifest, form, rows, *, license, community_texts=False, split="
     if license not in LICENSES:
         raise CardError("The card knows no such licence for an export: %r." % license)
     non_commercial = bool(_NON_COMMERCIAL.search(license))
-    if community_texts and not non_commercial:
-        raise CardError("Texts written by the community go out under a non-commercial licence.")
+    if community_texts and license != _COMMUNITY_LICENSE:
+        raise CardError("Texts written by the community go out under CC BY-NC 4.0, which is non-commercial.")
     if data_path is None:
         data_path = "data/%s-*.parquet" % split
     if not _SPLIT.fullmatch(split) or not _DATA_PATH.fullmatch(data_path):

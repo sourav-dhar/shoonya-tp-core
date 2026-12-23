@@ -42,7 +42,7 @@ The `language` column of each row holds the name in the first column.
 
 Columns: `record_id`, `language`, `schema_version`, `stage`, `fields`, `answers`, `source`.
 
-`fields` holds the record that was labelled:
+`fields` holds the values of the record at the time of the export. They may differ from what the labeller saw, if the record was changed after the task was made.
 
 | Field | Title | Description |
 |---|---|---|
@@ -144,6 +144,10 @@ The person who made this export, the owner of the organisation or an administrat
 **Labels and written answers** added in Shoonya: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 **Source text** is not relicensed. What stands in `fields` and `shown_fields`, and the words that marks and corrected texts copy from it, keeps the terms of its source; the licence above does not cover it.
+
+A source's own dataset card can set further terms of use: read it before you use that text.
+
+The card of [HuggingFaceFW/fineweb\-2](https://huggingface.co/datasets/HuggingFaceFW/fineweb-2) says that the use of its data is also subject to [CommonCrawl's Terms of Use](https://commoncrawl.org/terms-of-use).
 
 The text from [HuggingFaceFW/fineweb\-2](https://huggingface.co/datasets/HuggingFaceFW/fineweb-2) is published there under the [Open Data Commons Attribution licence (ODC-BY 1.0)](https://opendatacommons.org/licenses/by/1-0/). If you share it, or a database made from it, keep the attribution: say that it comes from [HuggingFaceFW/fineweb\-2](https://huggingface.co/datasets/HuggingFaceFW/fineweb-2).
 
