@@ -18,8 +18,9 @@ GITATTRIBUTES = b"*.parquet filter=lfs diff=lfs merge=lfs -text\n"
 
 
 class Repo:
-    def __init__(self, repo_id, private=True, gated=False, files=None):
+    def __init__(self, repo_id, private=True, gated=False, files=None, license=None):
         self.id, self.private, self.gated = repo_id, private, gated
+        self.license = license
         self.files = {".gitattributes": GITATTRIBUTES}
         self.commits, self.tags = [], {}
         self.commit("initial commit")
@@ -62,6 +63,8 @@ class FakeHubRepos:
         #: what was uploaded to storage, by sha256
         self.storage = {}
         self.requests, self.calls, self.hooks = [], [], {}
+        #: the bodies of the settings calls; a push may only gate, so visibility is refused unless a test publishes
+        self.settings, self.allow_visibility = [], False
         self.transport = httpx2.MockTransport(self.handle)
 
     def repo(self, repo_id):
@@ -89,6 +92,9 @@ class FakeHubRepos:
             assert method == "PUT", method
             return "upload", lambda: self._upload(request)
         assert host == "huggingface.co", host
+        if "authorization" not in request.headers and method == "GET" and path.startswith("/api/datasets/"):
+            # without a token only public repositories show, as the sources of an export are looked at
+            return "public_info", lambda: self._public_info(path[len("/api/datasets/"):])
         if request.headers.get("authorization") != f"Bearer {self.token}":
             return "unauthorised", lambda: _json({"error": "Invalid credentials in Authorization header"}, 401)
         if path == "/api/repos/create":
@@ -133,10 +139,22 @@ class FakeHubRepos:
         return _json({"id": repo.id, "sha": repo.sha, "private": repo.private, "gated": repo.gated, "disabled": False,
                       "siblings": [_sibling(path, data) for path, data in sorted(repo.files.items())]})
 
+    def _public_info(self, repo_id):
+        repo = self.repo(repo_id)
+        if repo is None or repo.private:  # the Hub does not say which
+            return _json({"error": "Invalid username or password."}, 401)
+        card = {} if repo.license is None else {"cardData": {"license": repo.license}}
+        return _json({"id": repo.id, "sha": repo.sha, "private": False, "gated": repo.gated, **card})
+
     def _settings(self, repo, request):
         body = json.loads(request.content)
-        assert set(body) == {"gated"}, body  # a push changes nothing else, and never the visibility
-        repo.gated = body["gated"]
+        assert len(body) == 1 and set(body) <= {"gated", "visibility"}, body
+        self.settings.append(body)
+        if "gated" in body:
+            repo.gated = body["gated"]
+        else:
+            assert self.allow_visibility, "a push never changes the visibility"
+            repo.private = {"private": True, "public": False}[body["visibility"]]
         return _json({})
 
     def _refs(self, repo, request):

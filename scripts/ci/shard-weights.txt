@@ -33,6 +33,7 @@ shoonya_backend.tests.test_pipeline_generator 7.8
 shoonya_backend.tests.test_pipeline_hub_files 12.0
 shoonya_backend.tests.test_pipeline_hub_import 35.0
 shoonya_backend.tests.test_pipeline_hub_ingest 30.0
+shoonya_backend.tests.test_pipeline_hub_publish 40.0
 shoonya_backend.tests.test_pipeline_hub_results 10.1
 shoonya_backend.tests.test_pipeline_joins 0.4
 shoonya_backend.tests.test_pipeline_licenses 0.1
