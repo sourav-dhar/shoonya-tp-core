@@ -9,10 +9,14 @@ answers of retired questions, deprecated options and labels. The callers hold ``
 stored rows and write.
 """
 
+import logging
+
+from django.db import transaction
 from django.http import QueryDict
 from rest_framework import status
 from rest_framework.response import Response
 
+from projects.annotation_schema.advice import advise
 from projects.annotation_schema.carry import carry_over, for_screen
 from projects.annotation_schema.results import (
     ResultRefused,
@@ -27,6 +31,8 @@ from tasks.models import (
     TO_BE_REVISED,
     UNREVIEWED,
 )
+
+logger = logging.getLogger(__name__)
 
 #: the two ways of sending work back copy the result of the row onto the row below it
 _SENDING_BACK = (TO_BE_REVISED, REJECTED)
@@ -139,3 +145,31 @@ def refuse_or_clean_result(request, task, annotation=None, parent=None):
     except ResultRefused as refused:
         return _refusal(refused.message)
     return None
+
+
+def add_advice(request, task, response, partial):
+    """For a write of an annotation of ``task`` that has been stored: where it hands work in, put the advice on its
+    answers (card P8-3) into ``response.data["advice"]``; no key when there is nothing to say. It is advice: nothing
+    that goes wrong here fails the request, whose answer is saved by now."""
+    try:
+        project = task.project_id
+        if not is_custom_project_type(project.project_type) or not is_submission(
+            request.data, partial
+        ):
+            return
+        # the write is not committed yet: a failed read must not take the transaction, and the answer, with it
+        with transaction.atomic():
+            schema = active_schema(project)
+        advice = advise(
+            schema,
+            request.data.get("result"),
+            task.data or {},
+            project.tgt_language,
+        )
+        if advice:
+            response.data["advice"] = advice
+    except Exception as error:
+        # the type only: a message or a traceback could quote a record or an answer
+        logger.error(
+            "No advice for an annotation of task %s: %s", task.pk, type(error).__name__
+        )

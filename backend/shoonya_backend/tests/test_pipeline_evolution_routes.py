@@ -825,6 +825,25 @@ class WriteLockOrderTests(EvolutionCase):
         )
         self.assertEqual(response.status_code, 302, response.content[:2000])
 
+    def test_a_failed_read_for_the_advice_does_not_lose_the_answer(self):
+        # advice (card P8-3) is read inside the transaction of the write
+        row = self.annotator_row(status="draft", result=SHOWN)
+        read, calls = result_checks.active_schema, []
+
+        def failing(project):
+            # the first two reads are of the check and of the hidden answers; the next one is the advice's
+            calls.append(None)
+            if len(calls) > 1:
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT 1/0")
+            return read(project)
+
+        with mock.patch.object(result_checks, "active_schema", failing):
+            response = self.patch(row, ANSWERS, "labeled")
+        self.assertEqual(len(calls), 2)
+        self.assert_saved(response)
+        self.assertEqual(self.stored(row), ANSWERS)
+
     def test_a_fixed_type_takes_no_project_lock(self):
         task = Task.objects.create(project_id=self.project_a, data={"text": "t"})
         task.annotation_users.add(self.annotator)
