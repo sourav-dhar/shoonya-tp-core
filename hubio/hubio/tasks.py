@@ -204,14 +204,22 @@ def push(spec):
     send_back(*answer)
 
 
-@app.task(name="hubio.set_visibility")
-def set_visibility(spec):
+def redelivered(task):
+    """Whether the broker hands the message of `task` out again (its Redis transport marks what it restores)."""
+    return bool((task.request.delivery_info or {}).get("redelivered"))
+
+
+@app.task(name="hubio.set_visibility", bind=True)
+def set_visibility(self, spec):
     contract.validate("hubio.set_visibility", [spec])
     publication_id = spec["publication_id"]
+    journal = publish.Journal(redis_client(), publication_id)
     try:
-        publish.set_visibility(spec, new_anonymous_http)
+        publish.set_visibility(spec, new_anonymous_http, journal, redelivered(self))
         answer = ["hub.tasks.visibility_changed", [publication_id]]
     except publish.PublishFailed as failed:
         logger.warning("hub publication %s failed: %s", publication_id, failed.code)
         answer = ["hub.tasks.visibility_failed", [publication_id, failed.code, failed.may_be_public]]
     send_back(*answer)
+    # only now: until there is an answer, a message delivered again has to know that a change had begun
+    journal.clear()

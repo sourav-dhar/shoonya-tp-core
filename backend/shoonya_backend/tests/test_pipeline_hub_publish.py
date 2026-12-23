@@ -458,10 +458,10 @@ class HistoryTests(PublishCase):
         self.assertNotIn(job.row_digests[0], str(self.detail(job)))
 
 
-class HistoryContactTests(PublishCase):
-    """A form whose own words hold a contact: they go into ``schema.json``, which the digests of the rows do not see."""
+class FormWordsCase(PublishCase):
+    """A form whose own words go into ``schema.json``, which the digests of the rows do not see."""
 
-    INSTRUCTIONS = "Questions? Write to secret.person@private.example or call +91 98765 43210."
+    INSTRUCTIONS = ""
 
     def setUp(self):
         form = dict(bundle.FORM, instructions=self.INSTRUCTIONS)
@@ -481,6 +481,10 @@ class HistoryContactTests(PublishCase):
         self.acknowledge(two)
         return two
 
+
+class HistoryContactTests(FormWordsCase):
+    INSTRUCTIONS = "Questions? Write to secret.person@private.example or call +91 98765 43210."
+
     def test_contacts_that_an_earlier_version_left_in(self):
         job = self.versions(False, True)
         response = self.not_published(job, "new repository")
@@ -489,18 +493,15 @@ class HistoryContactTests(PublishCase):
     def test_removal_on_both_times(self):
         self.assertEqual(self.publish_it(self.versions(True, True)).status_code, 202)
 
-    def test_removal_that_is_off_now_hides_nothing_the_history_shows(self):
+    def test_removal_that_is_off_both_times(self):
         self.assertEqual(self.publish_it(self.versions(False, False)).status_code, 202)
 
 
-class HistoryWithoutContactsTests(PublishCase):
+class HistoryWithoutContactsTests(FormWordsCase):
+    INSTRUCTIONS = "Ask your reviewer when unsure."
+
     def test_removal_turned_on_with_nothing_to_remove(self):
-        self.tasks[0].task_status = "incomplete"
-        self.tasks[0].save()
-        self.done(1)
-        self.pushed(self.built(options={"remove_contacts": False}))
-        job = self.ready(self.built(options={"remove_contacts": True}))
-        self.assertEqual(self.publish_it(job).status_code, 202)
+        self.assertEqual(self.publish_it(self.versions(False, True)).status_code, 202)
 
 
 class RepeatTests(PublishCase):

@@ -8,7 +8,8 @@ sources again, sets the gate and reads it back, then opens the repository (``hub
 
 **The history of the repository.** Hugging Face keeps every commit, and whoever may see a repository may see its
 history. So a version is published only when every earlier version that reached the repository (or may have) holds
-nothing that this one does not: the same rows as they were, no other credit, annotator code, form guidance or licence.
+nothing that this one does not: the same rows as they were, no other credit, annotator code, form guidance or licence,
+and no contact in the form's words that is removed now.
 Nothing is ever rewritten or removed here; otherwise the export is built again into a **new repository name**, whose
 history holds that one version.
 """
@@ -23,7 +24,7 @@ from django.utils import timezone
 
 from users.models import User
 
-from . import broker, contract, export_jobs, export_payload, licenses
+from . import broker, contract, export_bundle, export_jobs, export_payload, licenses
 from .models import HubExportJob, HubExportPublication, HubExportTarget
 from .payload import Refused
 
@@ -137,6 +138,13 @@ def history_concerns(job):
             found.add("codes of annotators, which this one does not show")
         if not other["options"]["guidance_left_out"] and manifest["options"]["guidance_left_out"]:
             found.add("the form's guidance, which this one leaves out")
+        # contacts in the form's own words are in schema.json, which the digests of the rows do not see
+        if (
+            manifest["contact_removal"]["on"]
+            and not other["contact_removal"]["on"]
+            and other["files"][export_bundle.SCHEMA_FILE] != manifest["files"][export_bundle.SCHEMA_FILE]
+        ):
+            found.add("a form that may hold the contacts this one removes")
         if other["licensing"]["license"] != manifest["licensing"]["license"]:
             found.add("a card that states another licence")
     concerns = sorted(found)
