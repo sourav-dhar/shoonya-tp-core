@@ -71,6 +71,7 @@ from .label_config_source import (
     schema_write_lock,
 )
 from .schema_views import SchemaRoutesMixin
+from .removal import is_gone, release_all
 from .registry_helper import ProjectRegistry
 from . import custom_export
 from dataset import models as dataset_models
@@ -1407,7 +1408,28 @@ def claim_for_annotation(project, task_id, user):
                 if annotator_anno_count < project.required_annotators_per_task:
                     Annotation_model(result=result, task=task, completed_by=user).save()
                 else:
-                    task.annotation_users.remove(user)
+                    left = next(
+                        (
+                            row
+                            for row in annotations.exclude(completed_by__in=holders)
+                            .exclude(annotation_status=LABELED)
+                            .order_by("pk")
+                            if is_gone(project, row.completed_by)
+                        ),
+                        None,
+                    )
+                    if left is None:
+                        task.annotation_users.remove(user)
+                    else:
+                        sent_back = Annotation_model.objects.filter(
+                            parent_annotation=left
+                        ).exists()
+                        annotations.filter(pk=left.pk).update(
+                            completed_by=user,
+                            annotation_status=TO_BE_REVISED
+                            if sent_back
+                            else UNLABELED,
+                        )
             return True
     except IntegrityError:
         refuse_unless_annotated(task_id, user)
@@ -1432,7 +1454,12 @@ def claim_for_checking(
                 return False
             existing = annotations.filter(annotation_type=annotation_type)
             if existing:
-                task.update(**{field: existing[0].completed_by})
+                row = existing.select_related("task__project_id", "completed_by")[0]
+                if is_gone(row.task.project_id, row.completed_by):
+                    # the work of somebody who was taken off the project: whoever pulls the task takes it over
+                    existing.filter(pk=row.pk).update(completed_by=user)
+                else:
+                    task.update(**{field: row.completed_by})
             else:
                 # the work being checked is the annotation of the stage before
                 parent = annotations.filter(
@@ -1920,45 +1947,13 @@ class ProjectViewSet(SchemaRoutesMixin, ScopedViewSetMixin, viewsets.ModelViewSe
             )
             if response is not None:
                 return response
-            for user in users:
-                tasks = Task.objects.filter(
-                    Q(project_id=project.id) & Q(annotation_users__in=[user])
-                ).filter(Q(task_status="incomplete"))
-                annotator_annotation = Annotation_model.objects.filter(
-                    Q(completed_by=user)
-                    & Q(task__in=tasks)
-                    & Q(annotation_type=ANNOTATOR_ANNOTATION)
-                )
-                reviewer_annotation = Annotation_model.objects.filter(
-                    parent_annotation__in=annotator_annotation
-                )
-                superchecker_annotation = Annotation_model.objects.filter(
-                    parent_annotation__in=reviewer_annotation
-                )
-                superchecker_annotation.delete()
-                reviewer_annotation.delete()
-                annotator_annotation.delete()
-                for task in tasks:
-                    task.super_check_user = None
-                    task.review_user = None
-                    task.annotation_users.remove(user)
-                    task.revision_loop_count = {
-                        "super_check_count": 0,
-                        "review_count": 0,
-                    }
-                    # not the whole row: ``data`` may have been rewritten by a schema publish in the meantime
-                    task.save(
-                        update_fields=[
-                            "super_check_user",
-                            "review_user",
-                            "revision_loop_count",
-                        ]
-                    )
-                tasks.update(task_status="incomplete")  # unassign user from tasks
-                # project.annotators.remove(user)
-                if freeze_user == True:
-                    project.frozen_users.add(user)
-                project.save()
+            with transaction.atomic():
+                for user in users:
+                    release_all(project, user)
+                    # project.annotators.remove(user)
+                    if freeze_user == True:
+                        project.frozen_users.add(user)
+                    project.save()
 
             # Creating Notification
             title = f"{project.title}:{project.id} Some annotators have been removed from this project"
@@ -2136,42 +2131,12 @@ class ProjectViewSet(SchemaRoutesMixin, ScopedViewSetMixin, viewsets.ModelViewSe
             )
             if response is not None:
                 return response
-            for user in users:
-                tasks = (
-                    Task.objects.filter(project_id=project.id)
-                    .filter(review_user=user)
-                    .filter(task_status__in=[ANNOTATED])
-                )
-                reviewer_annotation = Annotation_model.objects.filter(
-                    Q(completed_by=user)
-                    & Q(task__in=tasks)
-                    & Q(annotation_type=REVIEWER_ANNOTATION)
-                )
-                superchecker_annotation = Annotation_model.objects.filter(
-                    parent_annotation__in=reviewer_annotation
-                )
-                superchecker_annotation.delete()
-                for an in reviewer_annotation:
-                    if an.annotation_status == TO_BE_REVISED:
-                        parent = an.parent_annotation
-                        parent.annotation_status = LABELED
-                        parent.save(update_fields=["annotation_status"])
-                    an.parent_annotation = None
-                    an.save()
-                    an.delete()
-
-                for task in tasks:
-                    task.super_check_user = None
-                    task.review_user = None
-                    task.revision_loop_count = {
-                        "super_check_count": 0,
-                        "review_count": 0,
-                    }
-                    task.task_status = ANNOTATED
-                    task.save()
-                if freeze_user == True:
-                    project.frozen_users.add(user)
-                project.save()
+            with transaction.atomic():
+                for user in users:
+                    release_all(project, user)
+                    if freeze_user == True:
+                        project.frozen_users.add(user)
+                    project.save()
 
             # Creating Notification
             title = f"{project.title}:{project.id} Some reviewers have been removed from this project"
@@ -2220,39 +2185,12 @@ class ProjectViewSet(SchemaRoutesMixin, ScopedViewSetMixin, viewsets.ModelViewSe
             )
             if response is not None:
                 return response
-            for user in users:
-                tasks = (
-                    Task.objects.filter(project_id=project.id)
-                    .filter(super_check_user=user)
-                    .filter(task_status__in=[REVIEWED])
-                )
-                superchecker_annotation = Annotation_model.objects.filter(
-                    Q(completed_by=user)
-                    & Q(task__in=tasks)
-                    & Q(annotation_type=SUPER_CHECKER_ANNOTATION)
-                )
-                for an in superchecker_annotation:
-                    if an.annotation_status == REJECTED:
-                        parent = an.parent_annotation
-                        grand_parent = parent.parent_annotation
-                        parent.annotation_status = ACCEPTED
-                        grand_parent.annotation_status = LABELED
-                        parent.save(update_fields=["annotation_status"])
-                        grand_parent.save(update_fields=["annotation_status"])
-                    an.parent_annotation = None
-                    an.save()
-                    an.delete()
-
-                for task in tasks:
-                    task.super_check_user = None
-                    rev_loop_count = task.revision_loop_count
-                    rev_loop_count["super_check_count"] = 0
-                    task.revision_loop_count = rev_loop_count
-                    task.task_status = REVIEWED
-                    task.save()
-                if freeze_user == True:
-                    project.frozen_users.add(user)
-                project.save()
+            with transaction.atomic():
+                for user in users:
+                    release_all(project, user)
+                    if freeze_user == True:
+                        project.frozen_users.add(user)
+                    project.save()
             # Creating Notification
             title = f"{project.title}:{project.id} Some supercheckers have been removed from this project"
             notification_type = "remove_member"
@@ -4443,7 +4381,9 @@ class ProjectViewSet(SchemaRoutesMixin, ScopedViewSetMixin, viewsets.ModelViewSe
                                 ACCEPTED_WITH_MAJOR_CHANGES,
                             ]:
                                 tas.correct_annotation = anns[0]
-                            tas.review_user = anns[0].completed_by
+                            author = anns[0].completed_by
+                            # a removed reviewer gets nothing back: the task is open to a pull
+                            tas.review_user = None if is_gone(project, author) else author
                             if tas.task_status == ANNOTATED and rew_status in [
                                 ACCEPTED,
                                 ACCEPTED_WITH_MINOR_CHANGES,
@@ -4523,7 +4463,9 @@ class ProjectViewSet(SchemaRoutesMixin, ScopedViewSetMixin, viewsets.ModelViewSe
                                 VALIDATED_WITH_CHANGES,
                             ]:
                                 tas.correct_annotation = anns[0]
-                            tas.super_check_user = anns[0].completed_by
+                            author = anns[0].completed_by
+                            # a removed super checker gets nothing back: the task is open to a pull
+                            tas.super_check_user = None if is_gone(project, author) else author
                             if tas.task_status == REVIEWED and supercheck_status in [
                                 VALIDATED,
                                 VALIDATED_WITH_CHANGES,

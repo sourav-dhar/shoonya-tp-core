@@ -1124,8 +1124,8 @@ All rules live in `backend/shoonya_backend/scope.py`; views use it instead of re
   and cannot be created through the API.
 - **Organisation owner and the Admin role** act on everything in their own organisation only. Nobody can assign a role
   above their own; only a superuser can create an Admin; only a superuser or an Organisation Owner can give somebody the
-  Organisation Owner role (the Admin role can still edit the owners, and demote or deactivate them); nobody edits someone
-  ranked above them.
+  Organisation Owner role, and only they can demote, deactivate or reactivate an Organisation Owner (the Admin role can
+  still edit the rest of an owner's record); nobody edits someone ranked above them.
 - **Workspace managers** act on the workspaces they manage (and see the projects they are members of). They cannot read
   reports, member lists or analytics of another workspace of the same organisation, and see activity only of people
   who work in their workspaces. In a project of ANOTHER workspace that they were added to as annotator, reviewer or super
@@ -1156,6 +1156,15 @@ All rules live in `backend/shoonya_backend/scope.py`; views use it instead of re
   that workspace only, `export_project_tasks` and `change_task_language_field_to_project_target_language` need the
   right to edit that project, a manager can start a project only from datasets shared with them, and the export results
   of a project (`get_async_task_results`) are for the people who run it (`test_wave5_minor`).
+- **Taking somebody off work** (deactivation, `removemembers`, the project's `remove_annotator`, `remove_reviewer` and
+  `remove_superchecker`) releases all three roles they hold in the project and deletes only their own rows that were
+  never submitted or given and that nothing is built on. Submitted work counts as submitted even if it was turned back
+  into a draft or skipped since. Submitted, reviewed and sent-back work stays. Work sent back to a removed annotator
+  returns to the review; a row that holds nothing to check (no answers, or a skipped return) is taken over by the next
+  annotator who pulls the task. A task that waits for a removed reviewer or super checker is open to a pull again, and
+  whoever pulls it takes their row over; a change of project stage does not hand it back. Nothing can be sent back to a
+  removed annotator (`test_removal_keeps_work`). Deactivation reaches every project the person works in; the project
+  editor's deallocate actions are unchanged and still delete what is built on the work.
 - **Annotators, reviewers and super checkers** see the projects they were added to. What the tests pin down for them:
   they write only their own annotations (an annotator patches only annotations they wrote); the only task update they
   can make is skipping a task, they cannot delete tasks, create projects or write predictions

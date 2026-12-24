@@ -13,6 +13,7 @@ from jwt import DecodeError, InvalidSignatureError
 from rest_framework import viewsets, status
 import re
 from rest_framework.response import Response
+from rest_framework.fields import BooleanField
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from django.db.models.functions import Lower
 from django.contrib.auth.hashers import check_password, make_password
@@ -26,8 +27,10 @@ from shoonya_backend.scope import (
     ScopedViewSetMixin,
     can_view_contact_details,
     can_view_user_activity,
+    managed_workspaces,
     max_assignable_role,
     max_editable_role,
+    may_change_standing,
     parse_plain_id,
     require_org_owner,
     same_organization,
@@ -92,13 +95,12 @@ from datetime import datetime
 import calendar
 from django.conf import settings
 from django.core.mail import send_mail, EmailMultiAlternatives
-from workspaces.views import WorkspaceCustomViewSet
-from .utils import generate_random_string, get_role_name
+from workspaces.views import freeze_workspace_member, unfreeze_workspace_member
+from .utils import generate_random_string
 from rest_framework_simplejwt.tokens import RefreshToken
 from users.authentication import tokens_for
 from dotenv import load_dotenv
 import logging
-from workspaces.views import WorkspaceusersViewSet
 from utils.constants import OFFERED_LANG_CHOICES
 
 logger = logging.getLogger(__name__)
@@ -1172,87 +1174,86 @@ class UserViewSet(ActionAccessMixin, ScopedViewSetMixin, viewsets.ViewSet):
                 {"message": "You cannot assign that role."},
                 status=status.HTTP_403_FORBIDDEN,
             )
+        # Read the flag the way the serializer will store it: "false" or 0 must count as a deactivation.
+        is_active = user.is_active
+        if "is_active" in request.data:
+            try:
+                is_active = BooleanField().to_internal_value(request.data["is_active"])
+            except Exception:  # ValidationError, or TypeError for a list or an object
+                return Response(
+                    {"message": "Invalid value for is_active"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        if not may_change_standing(caller, user) and (
+            requested_role != user.role or is_active != user.is_active
+        ):
+            return Response(
+                {
+                    "message": "Only an organisation owner can change the role or the active status of an Organisation Owner."
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
         serializer = UserUpdateSerializer(
             user, request.data, partial=True, context={"request": request}
         )
+        # The workspaces the caller runs (all of their organisation for an owner or the Admin role). The workspace
+        # routes are not called here: they refuse the Admin role, which may still deactivate and demote.
+        workspaces = managed_workspaces(caller)
 
-        existing_is_active = user.is_active
-        is_active_payload = request.data.get("is_active", existing_is_active)
-
-        if existing_is_active == is_active_payload:
-            pass
-        else:
-            if is_active_payload is False:
-                if user.enable_mail:
-                    user.enable_mail = False
-                    user.save()
-                workspaces = Workspace.objects.filter(
-                    Q(members=user) | Q(managers=user)
-                ).distinct()
-
-                workspacecustomviewset_obj = WorkspaceCustomViewSet()
-                request.data["ids"] = [user.id]
-
-                workspaceusersviewset_obj = WorkspaceusersViewSet()
-                request.data["user_id"] = user.id
-
-                for workspace in workspaces:
-                    workspacecustomviewset_obj.unassign_manager(
-                        request=request, pk=workspace.pk
-                    )
-
-                    workspaceusersviewset_obj.remove_members(
-                        request=request, pk=workspace.pk
-                    )
+        if user.is_active and not is_active:
+            with transaction.atomic():
+                # every workspace they are tied to: as member or manager, or through one of its projects
+                in_projects = Project.objects.filter(
+                    Q(annotators=user)
+                    | Q(annotation_reviewers=user)
+                    | Q(review_supercheckers=user)
+                ).values("workspace_id")
+                for workspace in workspaces.filter(
+                    Q(members=user) | Q(managers=user) | Q(pk__in=in_projects)
+                ).distinct():
+                    workspace.managers.remove(user)
+                    # also where they are frozen already: they may have been added to a project since
+                    failure = freeze_workspace_member(caller, workspace, user)
+                    if failure is not None:
+                        transaction.set_rollback(True)
+                        return Response(
+                            {
+                                "message": "The user was not deactivated and nothing was changed: removing them "
+                                "from a project of workspace %s failed (%s)."
+                                % (
+                                    workspace.pk,
+                                    failure.data.get("message", "unknown error"),
+                                )
+                            },
+                            status=failure.status_code,
+                        )
+                user.enable_mail = False
                 user.is_active = False
                 user.save()
-                return Response(
-                    {
-                        "message": "User removed from all workspaces both as workspace member and workspace manager"
-                    },
-                    status=status.HTTP_200_OK,
-                )
-            else:
-                if is_active_payload is True:
-                    workspaces = Workspace.objects.filter(
-                        Q(members=user) | Q(managers=user)
-                    ).distinct()
-
-                workspaceusersviewset_obj = WorkspaceusersViewSet()
-                request.data["user_id"] = user.id
-
-                for workspace in workspaces:
-                    workspaceusersviewset_obj.remove_frozen_user(
-                        request=request, pk=workspace.pk
-                    )
-
-        if requested_role != user.role:
-            new_role = requested_role
-            old_role = int(user.role)
-
-            if get_role_name(old_role) == "Workspace Manager" and get_role_name(
-                new_role
-            ) in ("Annotator", "Reviewer", "Super Checker"):
-                workspaces_viewset = WorkspaceCustomViewSet()
-                request.data["ids"] = [user.id]
-                workspaces = Workspace.objects.filter(managers__in=[user])
-                for workspace in workspaces:
-                    response = workspaces_viewset.unassign_manager(
-                        request=request, pk=workspace.id
-                    )
-                    if user not in workspace.members.all():
-                        workspace.members.add(user)
-                        workspace.save()
-
-        if serializer.is_valid():
-            serializer.save()
             return Response(
-                {"message": "User details edited"}, status=status.HTTP_200_OK
+                {
+                    "message": "User removed from all workspaces both as workspace member and workspace manager"
+                },
+                status=status.HTTP_200_OK,
             )
-        return Response(
-            {"message": "Error in updating user details"},
-            status=status.HTTP_403_FORBIDDEN,
-        )
+
+        # Checked before anything is changed, so a request that cannot be saved changes no workspace either.
+        if not serializer.is_valid():
+            return Response(
+                {"message": "Error in updating user details"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        with transaction.atomic():
+            if is_active and not user.is_active:
+                for workspace in workspaces.filter(frozen_users=user):
+                    unfreeze_workspace_member(workspace, user)
+            # demoted below workspace manager: no longer listed as a manager anywhere
+            if requested_role < User.WORKSPACE_MANAGER <= user.role:
+                for workspace in workspaces.filter(managers=user):
+                    workspace.managers.remove(user)
+                    workspace.members.add(user)
+            serializer.save()
+        return Response({"message": "User details edited"}, status=status.HTTP_200_OK)
 
     @swagger_auto_schema(request_body=ChangePasswordSerializer)
     @action(

@@ -187,25 +187,10 @@ class AdminKeepsTheRestTests(OwnerRoleTestCase):
                     (self.owner.role, self.owner.first_name), (OWNER, "Renamed")
                 )
 
-    def test_unchanged_an_admin_may_still_demote_and_deactivate_an_owner(self):
-        # reported to the owner of the fork, deliberately not changed here
-        response = self.edit(
-            self.admin_a, self.owner, role=User.ANNOTATOR, is_active=True
-        )
-        self.assertEqual(response.status_code, 200, response.content)
-        self.assertEqual(self.role_of(self.owner), User.ANNOTATOR)
-        # but cannot hand the role back
-        response = self.edit(self.admin_a, self.owner, role=OWNER, is_active=True)
-        self.assertEqual(response.status_code, 403, response.content)
-        self.assertEqual(self.role_of(self.owner), User.ANNOTATOR)
-
+    def test_an_admin_still_deactivates_a_colleague_below_owner(self):
+        # demoting or deactivating an OWNER is refused since: see test_admin_owner_guard
         response = self.edit(self.admin_a, self.other_manager, is_active=False)
         self.assertEqual(response.status_code, 200, response.content)
-        self.set_role(self.owner, OWNER)
-        response = self.edit(self.admin_a, self.owner, is_active=False)
-        self.assertEqual(response.status_code, 200, response.content)
-        self.owner.refresh_from_db()
-        self.assertEqual((self.owner.role, self.owner.is_active), (OWNER, False))
 
     def test_unchanged_admins_and_superusers_stay_out_of_an_admins_reach(self):
         second_admin = self.make_user("admin2@a.test", User.ADMIN)

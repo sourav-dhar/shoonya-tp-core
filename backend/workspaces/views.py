@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 from rest_framework import viewsets, status
 from rest_framework.response import Response
 from rest_framework.decorators import action
@@ -18,6 +20,7 @@ from users.models import User
 from users.serializers import UserProfileSerializer
 from tasks.models import Task
 from organizations.models import Organization
+from django.db import transaction
 from django.db.models import Q
 from projects.utils import no_of_words
 from tasks.models import (
@@ -46,6 +49,7 @@ from projects.utils import (
     ocr_word_count,
 )
 from projects.views import ProjectViewSet
+from projects.removal import release_all
 
 from .serializers import (
     UnAssignManagerSerializer,
@@ -3316,6 +3320,45 @@ class WorkspaceCustomViewSet(WorkspaceScopeMixin, viewsets.ViewSet):
         )
 
 
+def freeze_workspace_member(caller, workspace, user):
+    """Take ``user`` off the tasks of the workspace's projects and freeze them there and in the workspace.
+
+    The route that calls this has already decided that ``caller`` may do it. Returns None, or the response of the
+    project step that failed; call it inside a transaction and roll that back on a failure."""
+    project_viewset = ProjectViewSet()
+    as_caller = SimpleNamespace(user=caller, data={"ids": [user.pk]})
+    removed_from = []
+    for member_field, remove in (
+        ("annotators", project_viewset.remove_annotator),
+        ("annotation_reviewers", project_viewset.remove_reviewer),
+        ("review_supercheckers", project_viewset.remove_superchecker),
+    ):
+        # a project the person is frozen in was done earlier (the removal refuses to run twice)
+        projects = list(
+            Project.objects.filter(workspace_id=workspace, **{member_field: user})
+            .exclude(frozen_users=user)
+        )
+        for project in projects:
+            response = remove(as_caller, pk=project.pk, freeze_user=False)
+            if not 200 <= response.status_code < 300:
+                return response
+        removed_from += projects
+    # projects the person was frozen in before: the routes above refuse them, their tasks may still wait for them
+    for project in Project.objects.filter(workspace_id=workspace, frozen_users=user):
+        release_all(project, user)
+    for project in removed_from:
+        project.frozen_users.add(user)
+    workspace.frozen_users.add(user)
+    return None
+
+
+def unfreeze_workspace_member(workspace, user):
+    """Undo the freeze of ``user`` in the workspace and in its projects (the caller has been checked)."""
+    workspace.frozen_users.remove(user)
+    for project in Project.objects.filter(workspace_id=workspace, frozen_users=user):
+        project.frozen_users.remove(user)
+
+
 class WorkspaceusersViewSet(WorkspaceScopeMixin, viewsets.ViewSet):
     manager_only_actions = ("list_managers",)
     permission_classes = (IsAuthenticated,)
@@ -3466,7 +3509,6 @@ class WorkspaceusersViewSet(WorkspaceScopeMixin, viewsets.ViewSet):
                 )
             try:
                 user = User.objects.get(pk=user_id)
-                project_viewset = ProjectViewSet()
 
                 if user in workspace.frozen_users.all():
                     return Response(
@@ -3475,44 +3517,13 @@ class WorkspaceusersViewSet(WorkspaceScopeMixin, viewsets.ViewSet):
                     )
 
                 if user in workspace.members.all():
-                    request.data["ids"] = [
-                        user_id
-                    ]  # 'ids' key is used in remove_annotator and remove_reviewer functions
-
-                    annotation_projects = Project.objects.filter(
-                        workspace_id=workspace, annotators__in=[user_id]
-                    )
-                    for annotation_project in annotation_projects:
-                        pk = annotation_project.id
-                        response = project_viewset.remove_annotator(
-                            request, pk=pk, freeze_user=False
+                    with transaction.atomic():
+                        failure = freeze_workspace_member(
+                            request.user, workspace, user
                         )
-
-                    reviewer_projects = Project.objects.filter(
-                        workspace_id=workspace, annotation_reviewers__in=[user_id]
-                    )
-                    for reviewer_project in reviewer_projects:
-                        pk = reviewer_project.id
-                        response = project_viewset.remove_reviewer(
-                            request, pk=pk, freeze_user=False
-                        )
-
-                    superchecker_projects = Project.objects.filter(
-                        workspace_id=workspace, review_supercheckers__in=[user_id]
-                    )
-                    for superchecker_project in superchecker_projects:
-                        pk = superchecker_project.id
-                        response = project_viewset.remove_superchecker(
-                            request, pk=pk, freeze_user=False
-                        )
-
-                    for project in (
-                        annotation_projects | reviewer_projects | superchecker_projects
-                    ).distinct():
-                        project.frozen_users.add(user)
-                        project.save()
-
-                    workspace.frozen_users.add(user)
+                        if failure is not None:
+                            transaction.set_rollback(True)
+                            return failure
                     # workspace.members.remove(user)
                     return Response(
                         {"message": "User removed successfully"},
@@ -3581,14 +3592,7 @@ class WorkspaceusersViewSet(WorkspaceScopeMixin, viewsets.ViewSet):
                 )
             user = User.objects.get(pk=user_id)
             if user in workspace.frozen_users.all():
-                workspace.frozen_users.remove(user)
-                workspace.save()
-
-                projects = Project.objects.filter(workspace_id=pk)
-                for project in projects:
-                    if user in project.frozen_users.all():
-                        project.frozen_users.remove(user)
-                        project.save()
+                unfreeze_workspace_member(workspace, user)
                 return Response(
                     {
                         "message": "Frozen User removed from the workspace and workspace projects"
