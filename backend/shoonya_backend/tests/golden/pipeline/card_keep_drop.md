@@ -89,9 +89,9 @@ Rating. Answered in 3 of 4 records.
 | Rating | Meaning | Records |
 |---|---|---|
 | 1 | Very poor | 1 |
-| 2 |  | 0 |
+| 2 | Poor | 0 |
 | 3 | Acceptable | 0 |
-| 4 |  | 1 |
+| 4 | Good | 1 |
 | 5 | Excellent | 1 |
 
 ## Guidelines given to annotators

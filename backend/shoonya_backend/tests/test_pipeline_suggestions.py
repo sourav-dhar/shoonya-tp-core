@@ -38,7 +38,7 @@ PRESET_HASHES = {
     "entity_spans": "1c34c1133df96b20e229d7cee30cb781c3774e02f73740306213c2c7e34bf207",
     "toxicity": "8c9aa75a9b5a9f9c2265bb9cef33407745e387f21eba09347f2f83b4b1a635b3",
     "translation_correctness": "f62c41d1b82e02d42620d88c8678852ef3d72138f92ed7f77b4c17cba87ac30c",
-    "web_text_keep_drop": "b46a5548767e16f1d95ddbb8b85df5ad64241ce2945c82d4b67ebabea02a2317",
+    "web_text_keep_drop": "8920a34d56c71007e38e19f3f40e3371e49b37d792bf3ed2f38d10e6b3bd610e",
 }
 
 
