@@ -113,7 +113,20 @@ class AdminAgainstOwnerTests(OwnerStandingTestCase):
                     self.assertEqual(self.standing(), before)
 
     def test_no_spelling_of_a_lower_role_gets_past_an_admin(self):
-        for value in ("1", " 1 ", "01", "+1", "１", 1.0, 1.9, True, [1], [5, 1], "", None):
+        for value in (
+            "1",
+            " 1 ",
+            "01",
+            "+1",
+            "１",
+            1.0,
+            1.9,
+            True,
+            [1],
+            [5, 1],
+            "",
+            None,
+        ):
             with self.subTest(value=value):
                 self.reset()
                 response = self.edit(self.admin_a, self.target, role=value)

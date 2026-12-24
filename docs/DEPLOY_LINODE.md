@@ -1051,8 +1051,8 @@ All rules live in `backend/shoonya_backend/scope.py`; views use it instead of re
   and cannot be created through the API.
 - **Organisation owner and the Admin role** act on everything in their own organisation only. Nobody can assign a role
   above their own; only a superuser can create an Admin; only a superuser or an Organisation Owner can give somebody the
-  Organisation Owner role (the Admin role can still edit the owners, and demote or deactivate them); nobody edits someone
-  ranked above them.
+  Organisation Owner role, and only they can demote, deactivate or reactivate an Organisation Owner (the Admin role can
+  still edit the rest of an owner's record); nobody edits someone ranked above them.
 - **Workspace managers** act on the workspaces they manage (and see the projects they are members of). They cannot read
   reports, member lists or analytics of another workspace of the same organisation, and see activity only of people
   who work in their workspaces. In a project of ANOTHER workspace that they were added to as annotator, reviewer or super

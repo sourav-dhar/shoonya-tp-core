@@ -72,9 +72,7 @@ class RemovalTestCase(OwnerRoleTestCase):
             "role": user.role,
             "active": user.is_active,
             "mail": user.enable_mail,
-            "manages": names(
-                Workspace.objects.filter(managers=user), "workspace_name"
-            ),
+            "manages": names(Workspace.objects.filter(managers=user), "workspace_name"),
             "member": names(Workspace.objects.filter(members=user), "workspace_name"),
             "frozen_ws": names(
                 Workspace.objects.filter(frozen_users=user), "workspace_name"
@@ -177,9 +175,7 @@ class DeactivationTests(RemovalTestCase):
         for step in ("remove_annotator", "remove_reviewer", "remove_superchecker"):
             for caller in self.allowed():
                 with self.subTest(step=step, caller=caller.email):
-                    with mock.patch.object(
-                        ProjectViewSet, step, return_value=refusal
-                    ):
+                    with mock.patch.object(ProjectViewSet, step, return_value=refusal):
                         response = self.deactivate(caller)
                     self.assertEqual(response.status_code, 403, response.content)
                     self.assertIn("Simulated refusal", response.json()["message"])
@@ -284,9 +280,7 @@ class RemoveMembersRouteTests(RemovalTestCase):
             with self.subTest(caller=caller.email):
                 response, state = self.rolled_back_call(lambda: self.remove(caller))
                 self.assertEqual(response.status_code, status, response.content)
-                self.assertEqual(
-                    state["frozen_ws"], ("A ws",) if status == 200 else ()
-                )
+                self.assertEqual(state["frozen_ws"], ("A ws",) if status == 200 else ())
 
     def test_a_failed_step_is_reported_and_nothing_is_changed(self):
         refusal = Response({"message": "Simulated refusal"}, status=403)

@@ -162,6 +162,16 @@ def max_editable_role(user):
     return min(user.role, User.ORGANIZATION_OWNER)
 
 
+def may_change_standing(caller, target):
+    """Whether the caller may change ``target``'s role or active flag (given that they may edit the record at all):
+    an Organisation Owner is demoted, deactivated or reactivated only by an owner or a superuser."""
+    return (
+        caller.is_superuser
+        or target.role != User.ORGANIZATION_OWNER
+        or caller.role == User.ORGANIZATION_OWNER
+    )
+
+
 def require_superuser(user):
     """Platform operations (Celery control, queue inspection) are for superusers only."""
     if not user.is_superuser:
