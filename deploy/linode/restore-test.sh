@@ -8,9 +8,13 @@ set -euo pipefail
 ROOT="${SHOONYA_ROOT:-/opt/shoonya}"
 BACKUP_DIR="${BACKUP_DIR:-/var/backups/shoonya}"
 COMPOSE="$ROOT/backend/deploy/linode/compose.sh"
+# shellcheck source=deploy/linode/dump-check.sh
+. "$(dirname "${BASH_SOURCE[0]}")/dump-check.sh"
 
 dump="${1:-$(ls -1t "$BACKUP_DIR"/shoonya-*.sql.gz | head -n1)}"
 [ -f "$dump" ] || { echo "no dump found" >&2; exit 1; }
+# before anything is loaded: a dump made with --create would leave the scratch database and replace the live one
+check_dump "$dump" >/dev/null || { echo "RESTORE TEST FAILED" >&2; exit 1; }
 scratch="restore_test_$(date -u +%Y%m%d%H%M%S)"
 
 psql_db() {  # psql_db <database> [psql args...]; reads SQL from stdin when no -c is given

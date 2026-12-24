@@ -350,6 +350,7 @@ The reference deployment is a small VM (Ubuntu LTS) running the compose stack in
 | [`.env.prod.example`](.env.prod.example) | Template for the server's secrets file. The real file is never committed. |
 | [`deploy/linode/backup.sh`](deploy/linode/backup.sh), `backup-offsite.sh` | Nightly dump, then age encryption and upload; verifies size and checksum. |
 | [`deploy/linode/restore-test.sh`](deploy/linode/restore-test.sh) | Restores the newest dump into a scratch database and reports. |
+| [`deploy/linode/restore.sh`](deploy/linode/restore.sh) | Replaces the live database with a dump: loads it into a new database, then swaps the names. |
 | `deploy/linode/shoonya-backup*.{service,timer}` | systemd units for the nightly run, failure mail and a freshness check. |
 | [`deploy/linode/sshd-hardening.conf`](deploy/linode/sshd-hardening.conf) | Key-only SSH, no root login. |
 | [`deploy/linode/create_admin.py`](deploy/linode/create_admin.py) | Creates the first organisation and owner from a credentials file on the server. |

@@ -255,8 +255,9 @@ Changes to the puller's own files in `deploy/linode/` take effect only when the 
 they are). If they are there all the same, `compose.sh up` and `create` refuse before touching anything, because
 compose would recreate `web` and the workers, stop at Caddy and leave them stopped; `down` and `rm` are refused too,
 because what they remove could not be created again. `compose.sh stop`, `start` and `restart` keep working: after a
-`stop` (for example the database restore below) use `start`. Never run `docker compose` directly here, and never put
-the new compose file on the server without the new `compose.sh`, which holds this guard.
+`stop` use `start`. `start` also runs `migrate` again, from the images the containers were made from, so never `start`
+after restoring a database for older code (see "Backup and restore"). Never run `docker compose` directly here, and
+never put the new compose file on the server without the new `compose.sh`, which holds this guard.
 
 **Never deploy a backend tree older than the frontend puller** (one whose `docker-compose-linode.yml` mounts
 `../frontend`): it would point Caddy back at the old hand-built directory and the pulled releases would no longer be
@@ -270,7 +271,9 @@ curl -sI https://<app-host>/ | head -1
 ```
 
 Rollback: rsync the previous working tree (or check out the previous commit and rsync) and run `up -d --build`
-again. Migrations are forward-only; restore a backup if a migration must be undone.
+again. Migrations are forward-only; restore a backup if a migration must be undone ("Backup and restore": run
+`restore.sh` **first**, while the new tree is on the server, then put the previous tree there, then `up -d --build`).
+A restored dump from before the upgrade needs none of the `migrate hub` steps below.
 
 **One exception, the Hugging Face import jobs.** If the tree you go back to has no
 `backend/hub/migrations/0001_initial.py`, drop their table first, while the new code is still running:
@@ -724,21 +727,92 @@ sudo /opt/shoonya/backend/deploy/linode/restore-test.sh [/var/backups/shoonya/sh
 ```
 
 It restores into a scratch database `restore_test_<stamp>`, counts tables, users, organisations and migrations,
-prints `RESTORE TEST PASSED`, and drops the scratch database. The live database is not touched. Do this after the
-first backup and now and then afterwards.
+prints `RESTORE TEST PASSED`, and drops the scratch database. The live database is not touched: like `restore.sh`, it
+refuses a dump that would reach outside the scratch database. Do this after the first backup and now and then
+afterwards.
 
-**Real restore (disaster recovery or moving servers):**
+**Real restore (disaster recovery, undoing a migration, or moving servers).** This replaces the live database: what
+was written after the dump was taken is not in it.
 
 ```
 cd /opt/shoonya/backend
-deploy/linode/compose.sh stop web celery celery-low celery-beat
-gunzip -c /var/backups/shoonya/shoonya-<stamp>.sql.gz | \
-  deploy/linode/compose.sh exec -T db sh -c 'psql -U "$POSTGRES_USER" -v ON_ERROR_STOP=1 -d "$POSTGRES_DB"'
-deploy/linode/compose.sh up -d
+sudo deploy/linode/restore.sh /var/backups/shoonya/shoonya-<stamp>.sql.gz
+deploy/linode/compose.sh exec -T redis redis-cli FLUSHALL      # queued tasks of the replaced database, see below
+deploy/linode/compose.sh up -d --build
 ```
 
-The dump contains `DROP ... IF EXISTS` statements, so it replaces the existing tables in place. For a fresh server,
-bring the stack up first (empty database), then run the restore command.
+`restore.sh`:
+
+1. refuses, before loading anything, a dump that is cut short (broken gzip, or no closing line of `pg_dump`) or that
+   reaches outside one database (`\connect`, `DROP DATABASE`, roles: `pg_dump --create` and `pg_dumpall` do that and
+   would destroy the live database). Make dumps as `backup.sh` does: `pg_dump --clean --if-exists --no-owner`;
+2. refuses if the disk has no room for a second copy (the larger of the live database and the unpacked dump, plus
+   `RESTORE_MARGIN_MB`, default 1024);
+3. creates an empty database `<db>_restore_<stamp>` and loads the dump into it, while the app keeps running; a load
+   with no tables, migrations or users is refused;
+4. stops `web`, the Celery services and `celery-hub`;
+5. renames the live database to `<db>_before_restore_<stamp>` and the loaded one to `<db>`, both or neither.
+
+**It leaves the app stopped.** Before starting it:
+
+- **Clear the queued tasks.** Celery messages wait in Redis, which a restore does not touch. They name rows by id, and
+  in the restored database an id can be missing or belong to something else. `redis-cli FLUSHALL` on the platform's
+  `redis` drops the queues, the task locks and the rate-limit counters; nothing there needs keeping (the schedule of
+  `celery-beat` is in Postgres). Queued work is lost: ask for it again. With hub-io on, its own Redis holds messages
+  too (it refuses `FLUSHALL`):
+  ```
+  deploy/linode/compose.sh stop hubio
+  deploy/linode/compose.sh exec -T hubredis sh -c 'export REDISCLI_AUTH="$HUB_REDIS_PASSWORD"; redis-cli --scan | while read -r k; do redis-cli del "$k"; done'
+  ```
+- **To go back to older code,** run `restore.sh` first (an older tree may not have the script), then put the older tree
+  on the server, then `up -d --build`. Only that is safe: `compose.sh start`, and `up -d` without `--build`, run
+  `migrate` from the newer image and upgrade the restored database again.
+
+`up -d --build` runs `migrate` from the tree on the server, which brings a dump from an older version up to that tree.
+
+- **If it prints `FAILED`**, the database in use was not changed. A failure before step 4 leaves the app running; after
+  it, `deploy/linode/compose.sh start` brings the app back. A swap usually fails because something else is connected to
+  the database (a shell, a running backup): close it and run the script again. If it says the swap **did** happen, or
+  that it could not look, believe `psql -l` (`compose.sh exec -T db sh -c 'psql -U "$POSTGRES_USER" -l'`): a
+  `<db>_before_restore_<stamp>` means the dump is now live.
+- **A leftover `<db>_restore_<stamp>`** (the script was killed outright, or the server rebooted while it loaded) is an
+  unfinished copy that nothing uses. It takes disk space; drop it:
+  ```
+  deploy/linode/compose.sh exec -T db sh -c 'psql -U "$POSTGRES_USER" -d postgres -c "DROP DATABASE <db>_restore_<stamp>"'
+  ```
+- **Afterwards,** once the restored data has been checked, drop the old database the same way
+  (`<db>_before_restore_<stamp>`, the script printed its name). Until then the server holds two copies.
+
+**To undo a restore** while the old database is still there, swap the names back. `<db>` is `DB_NAME` of `.env.prod`
+(leave `celery-hub` out if the tree on the server has no hub-io):
+
+```
+cd /opt/shoonya/backend
+deploy/linode/compose.sh --profile hub stop web celery celery-low celery-beat celery-hub
+deploy/linode/compose.sh exec -T db sh -c 'psql -U "$POSTGRES_USER" -v ON_ERROR_STOP=1 -d postgres' <<'SQL'
+BEGIN;
+ALTER DATABASE "<db>" RENAME TO "<db>_undone";
+ALTER DATABASE "<db>_before_restore_<stamp>" RENAME TO "<db>";
+COMMIT;
+SQL
+```
+
+Then, as after a restore: clear the queued tasks, put the code that goes with that database on the server, and
+`compose.sh up -d --build`. Drop `<db>_undone` when you are sure.
+
+**Never load a dump into the database in use** (`gunzip -c ... | psql -d "$POSTGRES_DB"`). The `DROP ... IF EXISTS`
+statements of a dump name only what was there when it was taken. A table added since, for example those of the `hub`
+app, still points at the old tables, so dropping them fails and the load stops with the database half restored.
+
+**On a fresh server** there is only an empty database and nothing queued. Start the database alone, restore, then start
+everything (on a server without the puller yet, create `/opt/shoonya/frontend-releases` first, see "3. Frontend"):
+
+```
+cd /opt/shoonya/backend
+deploy/linode/compose.sh up -d --wait db
+sudo deploy/linode/restore.sh /var/backups/shoonya/shoonya-<stamp>.sql.gz
+deploy/linode/compose.sh up -d --build
+```
 
 **Off-box copies:** every nightly dump is also encrypted and uploaded to Google Cloud Storage, see "Off-box backups
 (Google Cloud Storage)" below. The local copies in `/var/backups/shoonya` are plaintext (directory mode 700, root only)
@@ -880,10 +954,9 @@ docker rm -f restore-drill; shred -u shoonya.sql.gz 2>/dev/null || rm -P shoonya
 ```
 
 Real recovery onto the server: copy `shoonya.sql.gz` to the server with `scp`, put it in `/var/backups/shoonya/`, and
-follow "Real restore" under "Backup and restore" (stop the app services, load the dump, `up -d`); delete the copy
-afterwards. On a new server first restore `.env.prod`, `smtp.env` and the other saved secrets, create the frontend releases
-directory (`sudo install -d /opt/shoonya/frontend-releases`, or `up` is refused; see "3. Frontend"), then bring the
-stack up.
+follow "Real restore" under "Backup and restore" (`restore.sh`, clear the queued tasks, `up -d --build`); delete the
+copy afterwards. On a new
+server first restore `.env.prod`, `smtp.env` and the other saved secrets, then follow "On a fresh server" there.
 
 ### Rotate the service-account key
 
