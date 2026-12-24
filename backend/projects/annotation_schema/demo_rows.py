@@ -290,8 +290,6 @@ def _dialect_writing():
         "Noakhali",
         "Chittagonian",
         "Cumilla",
-        "Mymensingh",
-        "Dhakaiya",
     ]
     sources = [_example("Bengali", text) for text in BENGALI[:10]]
     sources += [_example("English", text) for text in ENGLISH[10:19]]

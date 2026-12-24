@@ -635,6 +635,7 @@ class ValidationTests(HubCase):
             mapping(external_id_column=""),
             mapping(external_id_column=1),
             mapping(language="Klingon"),
+            mapping(language="Dhakaiya"),  # no longer offered
             mapping(language=None),
             mapping(language=["Bengali"]),
         ):

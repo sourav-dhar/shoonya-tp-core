@@ -11,7 +11,7 @@ from pathlib import Path
 from dataset.models import DatasetInstance, SentenceText, TranslationPair
 from projects.registry_helper import ProjectRegistry
 from projects.tasks import check_filter_string, filter_data_items
-from utils.constants import LANG_CHOICES
+from utils.constants import LANG_CHOICES, OFFERED_LANG_CHOICES
 
 from .helpers import TenantTestCase
 
@@ -38,8 +38,8 @@ def args_for(project_type, **extra):
 
 class PayloadTests(TenantTestCase):
     def test_the_dialect_list_matches_the_backend_choices(self):
-        values = [value for value, _ in LANG_CHOICES]
-        self.assertEqual(len(DIALECTS), 7)
+        values = [value for value, _ in OFFERED_LANG_CHOICES]
+        self.assertEqual(len(DIALECTS), 5)
         for name in DIALECTS:
             self.assertIn(name, values)
 
@@ -117,7 +117,7 @@ class SelectionTests(TenantTestCase):
         dataset = DatasetInstance.objects.create(
             instance_name="Pairs", dataset_type="TranslationPair", organisation_id=self.org
         )
-        for target in ["Sylheti", "Sylheti", "Dhakaiya"]:
+        for target in ["Sylheti", "Sylheti", "Chittagonian"]:
             TranslationPair.objects.create(
                 instance_id=dataset, input_language="Bengali", output_language=target,
                 input_text="x", output_text="y", machine_translation="z",
@@ -128,7 +128,7 @@ class SelectionTests(TenantTestCase):
         for project_type in PAIR_TYPES:
             with self.subTest(project_type=project_type):
                 self.assertEqual(len(self.select(project_type, dataset, "Sylheti")), 2)
-                self.assertEqual(len(self.select(project_type, dataset, "Dhakaiya")), 1)
+                self.assertEqual(len(self.select(project_type, dataset, "Chittagonian")), 1)
                 self.assertEqual(len(self.select(project_type, dataset, "Cumilla")), 0)
 
     def test_monolingual_translation_takes_the_bengali_sentences(self):
@@ -148,6 +148,6 @@ class SelectionTests(TenantTestCase):
         )
         SentenceText.objects.create(instance_id=dataset, language="Sylheti", text="t")
         SentenceText.objects.create(instance_id=dataset, language="Sylheti", text="t")
-        SentenceText.objects.create(instance_id=dataset, language="Dhakaiya", text="t")
+        SentenceText.objects.create(instance_id=dataset, language="Chittagonian", text="t")
         self.assertEqual(len(self.select("ContextualSentenceVerification", dataset, "Sylheti")), 2)
-        self.assertEqual(len(self.select("ContextualSentenceVerification", dataset, "Dhakaiya")), 1)
+        self.assertEqual(len(self.select("ContextualSentenceVerification", dataset, "Chittagonian")), 1)

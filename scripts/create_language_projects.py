@@ -20,7 +20,7 @@ Example
   SHOONYA_TOKEN=... create_language_projects.py --project-type QuestionAnswerEditing \
       --dataset-id 3 --languages Kokborok Chakma Mog --workspace-id 1 --organisation-id 1 --user-id 1 \
       --base-url http://localhost:8001
-  # --tripura expands to every Tripura language configured in this fork; --dialects to the seven Bengali dialects
+  # --tripura expands to every Tripura language configured in this fork; --dialects to the five Bengali dialects
   # (e.g. TranslationEditing or MonolingualTranslation projects from written Bengali to each dialect, or
   # TextAuditing projects on rows tagged with the dialect); --dry-run prints the payloads.
 
@@ -40,7 +40,7 @@ TRIPURA_LANGUAGES = [
 
 # Bengali dialects (all written in Bengali script), for written-Bengali to dialect datasets.
 BENGALI_DIALECTS = [
-    "Khas Bangla", "Sylheti", "Noakhali", "Chittagonian", "Cumilla", "Mymensingh", "Dhakaiya",
+    "Khas Bangla", "Sylheti", "Noakhali", "Chittagonian", "Cumilla",
 ]
 
 # Translation project types (see the docstring): rows are selected by input/output language, not by `language`.
@@ -106,7 +106,7 @@ def main():
     group = p.add_mutually_exclusive_group(required=True)
     group.add_argument("--languages", nargs="+")
     group.add_argument("--tripura", action="store_true", help="Use the default list of Tripura languages")
-    group.add_argument("--dialects", action="store_true", help="Use the seven Bengali dialects")
+    group.add_argument("--dialects", action="store_true", help="Use the five Bengali dialects")
     p.add_argument("--src-language", default="Bengali", help="Source language of translation project types (default Bengali)")
     p.add_argument("--workspace-id", type=int, required=True)
     p.add_argument("--organisation-id", type=int, required=True)

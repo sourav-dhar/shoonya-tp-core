@@ -11,7 +11,7 @@ import secrets
 import jsonschema
 
 from dataset.document_records import MAX_KEYS
-from users.models import LANG_CHOICES
+from utils.constants import OFFERED_LANG_CHOICES
 
 from . import contract, limits
 from .models import HubImportJob
@@ -39,7 +39,8 @@ MAX_NUMBER = 2**53 - 1
 MAX_EQUALS_LENGTH = 1000
 #: the key the primary text is stored under, which exact de-duplication hashes
 TEXT_KEY = "text"
-LANGUAGES = frozenset(code for code, _ in LANG_CHOICES)
+#: the languages a new import may be given
+LANGUAGES = frozenset(code for code, _ in OFFERED_LANG_CHOICES)
 _COMMIT = re.compile("[0-9a-fA-F]{40}")
 
 # NUL and unpaired surrogates: Postgres refuses them in text and in JSON

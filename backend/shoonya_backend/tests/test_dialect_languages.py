@@ -1,5 +1,6 @@
-"""Bengali dialects as first-class languages: the seven stored values are accepted wherever a language is
-stored, migrations match the models, and the text audit expects Bengali script for them."""
+"""Bengali dialects as first-class languages: the five offered values are accepted wherever a language is
+stored, migrations match the models, and the text audit expects Bengali script for them. Mymensingh and Dhakaiya are
+no longer offered, but what is stored with them stays valid."""
 import io
 import unicodedata
 
@@ -13,10 +14,12 @@ from django.test import TestCase
 from dataset.models import DatasetInstance, SentenceText, TextAudit
 from dataset.serializers import SentenceTextSerializer, TextAuditSerializer
 from dataset.text_audit import EXPECTED_SCRIPTS, audit_text
+from hub import payload
 from projects.models import Project
+from projects.serializers import ProjectSerializer
 from users.models import User
 from users.serializers import SelfProfileUpdateSerializer
-from utils.constants import LANG_CHOICES
+from utils.constants import LANG_CHOICES, OFFERED_LANG_CHOICES
 
 from .helpers import TenantTestCase
 
@@ -26,9 +29,8 @@ DIALECTS = [
     "Noakhali",
     "Chittagonian",
     "Cumilla",
-    "Mymensingh",
-    "Dhakaiya",
 ]
+RETIRED = ["Mymensingh", "Dhakaiya"]
 # A short Bengali-script sentence ("ami bhat khai") and a Devanagari one, written out in the source
 BENGALI_TEXT = "আমি ভাত খাই"
 DEVANAGARI_TEXT = "आमी भात"
@@ -222,3 +224,68 @@ class TextAuditScriptTests(TestCase):
         for name in DIALECTS:
             for script in EXPECTED_SCRIPTS[name]:
                 self.assertTrue(unicodedata.name(BENGALI_TEXT[0]).startswith(script))
+
+
+class RetiredLanguageTests(TenantTestCase):
+    """Mymensingh and Dhakaiya were taken off every list of the app. A row, project or profile that already holds one
+    must still be read, saved and exported."""
+
+    def test_they_are_not_offered(self):
+        offered = [value for value, _ in OFFERED_LANG_CHOICES]
+        client = self.client_for(self.owner)
+        profile_list = client.get("/users/languages/fetch/").json()["language"]
+        project_list = [row[0] for row in client.get("/projects/language_choices/").json()]
+        self.assertEqual(profile_list, offered)
+        self.assertEqual(project_list, offered)
+        for name in RETIRED:
+            with self.subTest(language=name):
+                self.assertNotIn(name, offered)
+                self.assertNotIn(name, payload.LANGUAGES)
+
+    def test_nothing_else_was_taken_off_the_offered_list(self):
+        stored = [value for value, _ in LANG_CHOICES]
+        offered = [value for value, _ in OFFERED_LANG_CHOICES]
+        self.assertEqual(offered, [value for value in stored if value not in RETIRED])
+
+    def test_every_language_column_still_accepts_a_stored_value(self):
+        for model, field in language_fields():
+            base = getattr(field, "base_field", field)
+            for name in RETIRED:
+                with self.subTest(model=model.__name__, field=field.name, language=name):
+                    self.assertEqual(base.clean(name, None), name)
+
+    def test_a_profile_that_holds_one_can_be_saved_again(self):
+        self.annotator.languages = ["Dhakaiya", "Sylheti"]
+        self.annotator.save(update_fields=["languages"])
+        serializer = SelfProfileUpdateSerializer(
+            self.annotator, data={"languages": ["Dhakaiya", "Sylheti", "Bengali"]}, partial=True
+        )
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+
+    def test_a_project_and_a_row_that_hold_one_can_be_saved_again(self):
+        dataset = DatasetInstance.objects.create(
+            instance_name="Old", dataset_type="SentenceText", organisation_id=self.org
+        )
+        for name in RETIRED:
+            with self.subTest(language=name):
+                project = Project.objects.create(
+                    title=f"{name} project",
+                    organization_id=self.org,
+                    workspace_id=self.ws_a,
+                    created_by=self.owner,
+                    src_language="Bengali",
+                    tgt_language=name,
+                )
+                update = ProjectSerializer(project, data={"tgt_language": name}, partial=True)
+                self.assertTrue(update.is_valid(), update.errors)
+                row = SentenceText.objects.create(instance_id=dataset, language=name, text=BENGALI_TEXT)
+                row.full_clean()  # what a re-upload of the dataset file runs on the row
+                edit = SentenceTextSerializer(row, data={"language": name}, partial=True)
+                self.assertTrue(edit.is_valid(), edit.errors)
+                self.assertEqual(row.get_language_display(), name)
+
+    def test_the_text_audit_still_screens_them(self):
+        for name in RETIRED:
+            with self.subTest(language=name):
+                self.assertEqual(audit_text(BENGALI_TEXT, name), "OK")
+                self.assertIn("Other script: Latin", audit_text("hello " + BENGALI_TEXT, name))
