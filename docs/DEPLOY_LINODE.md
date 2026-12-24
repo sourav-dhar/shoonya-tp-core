@@ -1157,11 +1157,14 @@ All rules live in `backend/shoonya_backend/scope.py`; views use it instead of re
   right to edit that project, a manager can start a project only from datasets shared with them, and the export results
   of a project (`get_async_task_results`) are for the people who run it (`test_wave5_minor`).
 - **Taking somebody off work** (deactivation, `removemembers`, the project's `remove_annotator`, `remove_reviewer` and
-  `remove_superchecker`) deletes only their own rows that were never submitted or given and that nothing is built on.
-  Submitted, reviewed and sent-back work stays. Work sent back to a removed annotator returns to the review; a task that
-  waits for a removed reviewer or super checker is open to a pull again, and whoever pulls it takes their row over.
-  Nothing can be sent back to a removed annotator (`test_removal_keeps_work`). Deactivation reaches every project the
-  person works in; the project editor's deallocate actions are unchanged and still delete what is built on the work.
+  `remove_superchecker`) releases all three roles they hold in the project and deletes only their own rows that were
+  never submitted or given and that nothing is built on. Submitted work counts as submitted even if it was turned back
+  into a draft or skipped since. Submitted, reviewed and sent-back work stays. Work sent back to a removed annotator
+  returns to the review; a row that holds nothing to check (no answers, or a skipped return) is taken over by the next
+  annotator who pulls the task. A task that waits for a removed reviewer or super checker is open to a pull again, and
+  whoever pulls it takes their row over; a change of project stage does not hand it back. Nothing can be sent back to a
+  removed annotator (`test_removal_keeps_work`). Deactivation reaches every project the person works in; the project
+  editor's deallocate actions are unchanged and still delete what is built on the work.
 - **Annotators, reviewers and super checkers** see the projects they were added to. What the tests pin down for them:
   they write only their own annotations (an annotator patches only annotations they wrote); the only task update they
   can make is skipping a task, they cannot delete tasks, create projects or write predictions

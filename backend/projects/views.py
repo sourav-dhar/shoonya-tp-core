@@ -71,12 +71,7 @@ from .label_config_source import (
     schema_write_lock,
 )
 from .schema_views import SchemaRoutesMixin
-from .removal import (
-    is_gone,
-    release_annotator,
-    release_reviewer,
-    release_superchecker,
-)
+from .removal import is_gone, release_all
 from .registry_helper import ProjectRegistry
 from . import custom_export
 from dataset import models as dataset_models
@@ -1413,7 +1408,28 @@ def claim_for_annotation(project, task_id, user):
                 if annotator_anno_count < project.required_annotators_per_task:
                     Annotation_model(result=result, task=task, completed_by=user).save()
                 else:
-                    task.annotation_users.remove(user)
+                    left = next(
+                        (
+                            row
+                            for row in annotations.exclude(completed_by__in=holders)
+                            .exclude(annotation_status=LABELED)
+                            .order_by("pk")
+                            if is_gone(project, row.completed_by)
+                        ),
+                        None,
+                    )
+                    if left is None:
+                        task.annotation_users.remove(user)
+                    else:
+                        sent_back = Annotation_model.objects.filter(
+                            parent_annotation=left
+                        ).exists()
+                        annotations.filter(pk=left.pk).update(
+                            completed_by=user,
+                            annotation_status=TO_BE_REVISED
+                            if sent_back
+                            else UNLABELED,
+                        )
             return True
     except IntegrityError:
         refuse_unless_annotated(task_id, user)
@@ -1933,12 +1949,7 @@ class ProjectViewSet(SchemaRoutesMixin, ScopedViewSetMixin, viewsets.ModelViewSe
                 return response
             with transaction.atomic():
                 for user in users:
-                    for task in Task.objects.filter(
-                        project_id=project.id,
-                        annotation_users=user,
-                        task_status=INCOMPLETE,
-                    ):
-                        release_annotator(task, user)
+                    release_all(project, user)
                     # project.annotators.remove(user)
                     if freeze_user == True:
                         project.frozen_users.add(user)
@@ -2122,12 +2133,7 @@ class ProjectViewSet(SchemaRoutesMixin, ScopedViewSetMixin, viewsets.ModelViewSe
                 return response
             with transaction.atomic():
                 for user in users:
-                    for task in Task.objects.filter(
-                        project_id=project.id,
-                        review_user=user,
-                        task_status=ANNOTATED,
-                    ):
-                        release_reviewer(task, user)
+                    release_all(project, user)
                     if freeze_user == True:
                         project.frozen_users.add(user)
                     project.save()
@@ -2181,12 +2187,7 @@ class ProjectViewSet(SchemaRoutesMixin, ScopedViewSetMixin, viewsets.ModelViewSe
                 return response
             with transaction.atomic():
                 for user in users:
-                    for task in Task.objects.filter(
-                        project_id=project.id,
-                        super_check_user=user,
-                        task_status=REVIEWED,
-                    ):
-                        release_superchecker(task, user)
+                    release_all(project, user)
                     if freeze_user == True:
                         project.frozen_users.add(user)
                     project.save()
@@ -4380,7 +4381,9 @@ class ProjectViewSet(SchemaRoutesMixin, ScopedViewSetMixin, viewsets.ModelViewSe
                                 ACCEPTED_WITH_MAJOR_CHANGES,
                             ]:
                                 tas.correct_annotation = anns[0]
-                            tas.review_user = anns[0].completed_by
+                            author = anns[0].completed_by
+                            # a removed reviewer gets nothing back: the task is open to a pull
+                            tas.review_user = None if is_gone(project, author) else author
                             if tas.task_status == ANNOTATED and rew_status in [
                                 ACCEPTED,
                                 ACCEPTED_WITH_MINOR_CHANGES,
@@ -4460,7 +4463,9 @@ class ProjectViewSet(SchemaRoutesMixin, ScopedViewSetMixin, viewsets.ModelViewSe
                                 VALIDATED_WITH_CHANGES,
                             ]:
                                 tas.correct_annotation = anns[0]
-                            tas.super_check_user = anns[0].completed_by
+                            author = anns[0].completed_by
+                            # a removed super checker gets nothing back: the task is open to a pull
+                            tas.super_check_user = None if is_gone(project, author) else author
                             if tas.task_status == REVIEWED and supercheck_status in [
                                 VALIDATED,
                                 VALIDATED_WITH_CHANGES,

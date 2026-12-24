@@ -49,6 +49,7 @@ from projects.utils import (
     ocr_word_count,
 )
 from projects.views import ProjectViewSet
+from projects.removal import release_all
 
 from .serializers import (
     UnAssignManagerSerializer,
@@ -3342,6 +3343,9 @@ def freeze_workspace_member(caller, workspace, user):
             if not 200 <= response.status_code < 300:
                 return response
         removed_from += projects
+    # projects the person was frozen in before: the routes above refuse them, their tasks may still wait for them
+    for project in Project.objects.filter(workspace_id=workspace, frozen_users=user):
+        release_all(project, user)
     for project in removed_from:
         project.frozen_users.add(user)
     workspace.frozen_users.add(user)
