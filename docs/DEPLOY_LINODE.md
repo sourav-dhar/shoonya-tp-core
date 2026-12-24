@@ -255,8 +255,9 @@ Changes to the puller's own files in `deploy/linode/` take effect only when the 
 they are). If they are there all the same, `compose.sh up` and `create` refuse before touching anything, because
 compose would recreate `web` and the workers, stop at Caddy and leave them stopped; `down` and `rm` are refused too,
 because what they remove could not be created again. `compose.sh stop`, `start` and `restart` keep working: after a
-`stop` (for example the database restore below) use `start`. Never run `docker compose` directly here, and never put
-the new compose file on the server without the new `compose.sh`, which holds this guard.
+`stop` use `start` (after the database restore below, `compose.sh run --rm migrate` first: `start` runs no
+migrations). Never run `docker compose` directly here, and never put the new compose file on the server without the new
+`compose.sh`, which holds this guard.
 
 **Never deploy a backend tree older than the frontend puller** (one whose `docker-compose-linode.yml` mounts
 `../frontend`): it would point Caddy back at the old hand-built directory and the pulled releases would no longer be
@@ -270,7 +271,9 @@ curl -sI https://<app-host>/ | head -1
 ```
 
 Rollback: rsync the previous working tree (or check out the previous commit and rsync) and run `up -d --build`
-again. Migrations are forward-only; restore a backup if a migration must be undone.
+again. Migrations are forward-only; restore a backup if a migration must be undone ("Backup and restore": run
+`restore.sh` **first**, while the new tree is on the server, then put the previous tree there, then `up -d --build`).
+A restored dump from before the upgrade needs none of the `migrate hub` steps below.
 
 **One exception, the Hugging Face import jobs.** If the tree you go back to has no
 `backend/hub/migrations/0001_initial.py`, drop their table first, while the new code is still running:
@@ -727,18 +730,49 @@ It restores into a scratch database `restore_test_<stamp>`, counts tables, users
 prints `RESTORE TEST PASSED`, and drops the scratch database. The live database is not touched. Do this after the
 first backup and now and then afterwards.
 
-**Real restore (disaster recovery or moving servers):**
+**Real restore (disaster recovery, undoing a migration, or moving servers).** This replaces the live database: what
+was written after the dump was taken is not in it.
 
 ```
 cd /opt/shoonya/backend
-deploy/linode/compose.sh stop web celery celery-low celery-beat
-gunzip -c /var/backups/shoonya/shoonya-<stamp>.sql.gz | \
-  deploy/linode/compose.sh exec -T db sh -c 'psql -U "$POSTGRES_USER" -v ON_ERROR_STOP=1 -d "$POSTGRES_DB"'
+sudo deploy/linode/restore.sh /var/backups/shoonya/shoonya-<stamp>.sql.gz
 deploy/linode/compose.sh up -d
 ```
 
-The dump contains `DROP ... IF EXISTS` statements, so it replaces the existing tables in place. For a fresh server,
-bring the stack up first (empty database), then run the restore command.
+`restore.sh`:
+
+1. refuses a dump that is not complete (broken gzip, or without `pg_dump`'s closing line);
+2. creates an empty database `<db>_restore_<stamp>` and loads the dump into it, while the app keeps running;
+3. stops `web`, the Celery services and `celery-hub`;
+4. renames the live database to `<db>_before_restore_<stamp>` and the loaded one to `<db>`, both or neither.
+
+It leaves the app stopped, so that the code can be changed first. `up -d` then runs `migrate` from the tree on the
+server, which brings a dump from an older version up to that tree. **To go back to older code**, run `restore.sh`
+first (an older tree may not have the script), then put the older tree on the server, then `up -d --build`.
+
+- **If it prints `FAILED`**, the database in use was not changed. A failure before step 3 leaves the app running. If
+  the swap failed, the app is stopped (`deploy/linode/compose.sh start`); the usual cause is another connection to the
+  database (a shell, a running backup): close it and run the script again.
+- **Disk:** until you drop the old database, the server holds two copies.
+- **Afterwards,** once the restored data has been checked, drop the old database (the script printed its name):
+  ```
+  deploy/linode/compose.sh exec -T db sh -c 'psql -U "$POSTGRES_USER" -d postgres -c "DROP DATABASE <db>_before_restore_<stamp>"'
+  ```
+  To undo the restore instead, stop the same services and swap the two names back with `ALTER DATABASE ... RENAME TO`.
+
+**Never load a dump into the database in use** (`gunzip -c ... | psql -d "$POSTGRES_DB"`). The `DROP ... IF EXISTS`
+statements of a dump name only what was there when it was taken. A table added since, for example those of the `hub`
+app, still points at the old tables, so dropping them fails and the load stops with the database half restored.
+
+**On a fresh server** there is only an empty database. Start that alone, restore, then start everything (on a server
+without the puller yet, create `/opt/shoonya/frontend-releases` first, see "3. Frontend"):
+
+```
+cd /opt/shoonya/backend
+deploy/linode/compose.sh up -d --wait db
+sudo deploy/linode/restore.sh /var/backups/shoonya/shoonya-<stamp>.sql.gz
+deploy/linode/compose.sh up -d --build
+```
 
 **Off-box copies:** every nightly dump is also encrypted and uploaded to Google Cloud Storage, see "Off-box backups
 (Google Cloud Storage)" below. The local copies in `/var/backups/shoonya` are plaintext (directory mode 700, root only)
@@ -880,10 +914,8 @@ docker rm -f restore-drill; shred -u shoonya.sql.gz 2>/dev/null || rm -P shoonya
 ```
 
 Real recovery onto the server: copy `shoonya.sql.gz` to the server with `scp`, put it in `/var/backups/shoonya/`, and
-follow "Real restore" under "Backup and restore" (stop the app services, load the dump, `up -d`); delete the copy
-afterwards. On a new server first restore `.env.prod`, `smtp.env` and the other saved secrets, create the frontend releases
-directory (`sudo install -d /opt/shoonya/frontend-releases`, or `up` is refused; see "3. Frontend"), then bring the
-stack up.
+follow "Real restore" under "Backup and restore" (`restore.sh`, then `up -d`); delete the copy afterwards. On a new
+server first restore `.env.prod`, `smtp.env` and the other saved secrets, then follow "On a fresh server" there.
 
 ### Rotate the service-account key
 
