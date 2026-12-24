@@ -88,7 +88,7 @@ class RemovalTestCase(OwnerRoleTestCase):
         self.assertFalse(state["active"])
         self.assertFalse(state["mail"])
         self.assertEqual(state["manages"], ())
-        self.assertEqual(state["frozen_ws"], ("A ws", "A ws 3"))
+        self.assertEqual(state["frozen_ws"], ("A ws", "A ws 2", "A ws 3"))
         self.assertEqual(state["frozen_projects"], ("Project A", "Project A3"))
         self.assertFalse(state["task_assigned"])
         self.assertFalse(state["draft_kept"])
