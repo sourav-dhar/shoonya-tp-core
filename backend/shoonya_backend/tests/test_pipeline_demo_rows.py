@@ -9,20 +9,18 @@ from django.test import SimpleTestCase
 
 from projects.annotation_schema import presets
 from projects.annotation_schema.demo_rows import BENGALI, ENGLISH, HOSTILE, demo_rows
-from utils.constants import LANG_CHOICES
+from utils.constants import OFFERED_LANG_CHOICES
 
 #: what an example text starts with, in the language of the text
 LABELS = {"English": "Example: ", "Bengali": "উদাহরণ: "}
 
-#: the seven Bengali dialects of the repository's language list
+#: the five Bengali dialects the app offers
 DIALECTS = [
     "Khas Bangla",
     "Sylheti",
     "Noakhali",
     "Chittagonian",
     "Cumilla",
-    "Mymensingh",
-    "Dhakaiya",
 ]
 
 
@@ -76,7 +74,7 @@ class DialectWritingDemoRowTests(SimpleTestCase):
         self.assertEqual(sum(HOSTILE in f["source"] for _, f in rows), 1)
 
     def test_each_dialect_of_the_language_list_is_asked_for(self):
-        listed = {label for _, label in LANG_CHOICES}
+        listed = {label for _, label in OFFERED_LANG_CHOICES}
         self.assertTrue(set(DIALECTS) <= listed)
         asked = {f["target_dialect"] for _, f in demo_rows("dialect_writing")}
         self.assertEqual(asked, set(DIALECTS))

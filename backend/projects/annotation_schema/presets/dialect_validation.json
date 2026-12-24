@@ -88,14 +88,6 @@
           "label": "Cumilla"
         },
         {
-          "code": "mymensingh",
-          "label": "Mymensingh"
-        },
-        {
-          "code": "dhakaiya",
-          "label": "Dhakaiya"
-        },
-        {
           "code": "other",
           "label": "Another dialect"
         }

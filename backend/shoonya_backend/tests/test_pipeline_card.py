@@ -254,8 +254,8 @@ class FrontMatterTests(SimpleTestCase):
 
 
 class LanguageTests(SimpleTestCase):
-    #: in LANG_CHOICES, but with no ISO 639-3 code that is certainly theirs
-    NO_CODE = {"Halam", "Reang", "Jamatia", "Noatia", "Kuki", "Orang", "Uchai"}
+    #: in LANG_CHOICES, but with no single ISO 639-3 code that is certainly theirs (the owner decides)
+    NO_CODE = {"Halam", "Kuki", "Orang"}
 
     def test_every_language_of_the_platform_is_mapped_or_known_to_have_no_code(self):
         names = {name for name, _ in LANG_CHOICES}
@@ -274,6 +274,10 @@ class LanguageTests(SimpleTestCase):
             "Garo": "grt",
             "Bishnupriya": "bpy",
             "Darlong": "dln",
+            "Reang": "ria",
+            "Uchai": "usi",
+            "Jamatia": "trp",
+            "Noatia": "trp",
             "Sylheti": "syl",
             "Noakhali": "oak",
             "Chittagonian": "ctg",
@@ -291,8 +295,21 @@ class LanguageTests(SimpleTestCase):
         self.assertIn("| Cumilla | `ben` | 1 |", body)
         self.assertIn("| Khas Bangla | `ben` | 1 |", body)
 
+    def test_kokborok_varieties_without_a_code_are_tagged_trp_and_named(self):
+        front, body = split_card(render([web_row(1, language="Jamatia"), web_row(2, language="Noatia")]))
+        self.assertEqual(front["language"], ["trp"])
+        self.assertIn("| Jamatia | `trp` | 1 |", body)
+        self.assertIn("| Noatia | `trp` | 1 |", body)
+        self.assertIn("are tagged `trp`", body)
+
+    def test_retired_languages_still_export(self):
+        front, body = split_card(render([web_row(1, language="Mymensingh"), web_row(2, language="Dhakaiya")]))
+        self.assertEqual(front["language"], ["ben"])
+        self.assertIn("| Mymensingh | `ben` | 1 |", body)
+        self.assertIn("| Dhakaiya | `ben` | 1 |", body)
+
     def test_an_unmapped_language_fails_with_a_clear_message(self):
-        for name in ("Reang", "Klingon", "<script>"):
+        for name in ("Halam", "Klingon", "<script>"):
             with self.assertRaisesRegex(card.CardError, "no language code"):
                 render([web_row(1, language=name)])
 

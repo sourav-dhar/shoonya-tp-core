@@ -1,3 +1,5 @@
+#: every value a language column may hold (the choices of the model fields). What the app offers is
+#: ``OFFERED_LANG_CHOICES``, below.
 LANG_CHOICES = (
     ("English", "English"),
     ("Assamese", "Assamese"),
@@ -44,4 +46,13 @@ LANG_CHOICES = (
     ("Tamil", "Tamil"),
     ("Telugu", "Telugu"),
     ("Urdu", "Urdu"),
+)
+
+#: no longer offered in any list, but still valid where stored: a row, project or profile that holds one can be read,
+#: saved and exported. Taking them out of LANG_CHOICES would make the serializers refuse the whole record on edit.
+RETIRED_LANGUAGES = ("Mymensingh", "Dhakaiya")
+
+#: the languages the app offers: pickers and new imports
+OFFERED_LANG_CHOICES = tuple(
+    choice for choice in LANG_CHOICES if choice[0] not in RETIRED_LANGUAGES
 )

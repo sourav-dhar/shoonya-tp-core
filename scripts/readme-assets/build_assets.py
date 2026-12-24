@@ -196,7 +196,7 @@ LANGS = [
 ]
 DIALECTS = [
     ("Khas Bangla", "Agartala", "খাস বাংলা"), ("Sylheti", "", "সিলেটি"), ("Noakhali", "", "নোয়াখালী"),
-    ("Chittagonian", "", "চট্টগ্রামী"), ("Cumilla", "", "কুমিল্লা"), ("Mymensingh", "", "ময়মনসিংহ"), ("Dhakaiya", "", "ঢাকাইয়া"),
+    ("Chittagonian", "", "চট্টগ্রামী"), ("Cumilla", "", "কুমিল্লা"),
 ]
 
 
@@ -243,7 +243,7 @@ def languages(T):
     b.append(rect(rx, 104, 330, 432, T["panel"], T["line"], 1.8, 4))
     b.append(native(T, "বাংলা", "bengali", 30, rx + 16, 148))
     b.append(text(rx + 16, 168, "Bengali: in the language list today", 12, False, "start", True, "s2"))
-    t, wd = pill(T, rx + 16, 184, "7 DIALECTS  /  live", 12, True, h=26)
+    t, wd = pill(T, rx + 16, 184, "5 DIALECTS  /  live", 12, True, h=26)
     b.append(t)
     sx, sy, sw_, sh = rx + 16, 224, 142, 58
     for i, (nm, sub, nat) in enumerate(DIALECTS):
@@ -254,9 +254,9 @@ def languages(T):
         b.append(text(x + 10, y + 22, nm, 14, True))
         b.append(native(T, nat, "bengali", 17, x + 10, y + 46))
 
-    b.append(text(sx + sw_ + 24, sy + 3 * (sh + 10) + 22, "Khas Bangla is the", 11.5, False, "start", True, "s2"))
-    b.append(text(sx + sw_ + 24, sy + 3 * (sh + 10) + 38, "Agartala dialect.", 11.5, False, "start", True, "s2"))
-    b.append(text(rx + 16, 510, "Seven varieties spoken in Tripura, live as", 11.5, False, "start", True, "s2"))
+    b.append(text(sx + sw_ + 24, sy + 2 * (sh + 10) + 22, "Khas Bangla is the", 11.5, False, "start", True, "s2"))
+    b.append(text(sx + sw_ + 24, sy + 2 * (sh + 10) + 38, "Agartala dialect.", 11.5, False, "start", True, "s2"))
+    b.append(text(rx + 16, 510, "Five varieties spoken in Tripura, live as", 11.5, False, "start", True, "s2"))
     b.append(text(rx + 16, 526, "language choices next to standard Bengali.", 11.5, False, "start", True, "s2"))
     # key
     ky = 584
@@ -267,7 +267,7 @@ def languages(T):
     b.append(text(40, 628, "The MT and speech services Shoonya integrates do not support these languages: annotation is manual by design.", 12, False, "start", True, "s2"))
     return frame(T, w, h, "03", "Languages", "".join(b),
                  title="Languages on the survey sheet",
-                 desc="Map of plots: Kokborok as the anchor language, thirteen other Tripura languages, and the seven Bengali dialects of Tripura, which are live in the language list.")
+                 desc="Map of plots: Kokborok as the anchor language, thirteen other Tripura languages, and the five Bengali dialects of Tripura, which are live in the language list.")
 
 
 # --------------------------------------------------------------------------------- architecture

@@ -101,7 +101,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from users.authentication import tokens_for
 from dotenv import load_dotenv
 import logging
-from utils.constants import LANG_CHOICES
+from utils.constants import OFFERED_LANG_CHOICES
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)
@@ -2052,7 +2052,7 @@ class LanguageViewSet(ScopedViewSetMixin, viewsets.ViewSet):
         Fetches all language choices available to the user.
         """
         serialized = LanguageSerializer(
-            data={"language": [lang[0] for lang in LANG_CHOICES]}
+            data={"language": [lang[0] for lang in OFFERED_LANG_CHOICES]}
         )
         if serialized.is_valid():
             return Response(serialized.data, status=status.HTTP_200_OK)
