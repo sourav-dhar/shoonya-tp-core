@@ -5,9 +5,10 @@ finished by somebody.
 Every state is made through the real pull and submit routes, and every removal path is run against it.
 """
 
-from django.db import transaction
+from django.db import connection, transaction
+from django.test.utils import CaptureQueriesContext
 
-from projects.models import REVIEW_STAGE, SUPERCHECK_STAGE, Project
+from projects.models import ANNOTATION_STAGE, REVIEW_STAGE, SUPERCHECK_STAGE, Project
 from tasks.models import REVIEWER_ANNOTATION, Annotation, Task
 from users.models import User
 from workspaces.models import Workspace
@@ -311,7 +312,7 @@ class SubmittedWorkTests(WorkTestCase):
 
 class SentBackWorkTests(WorkTestCase):
     def test_removing_the_annotator_returns_the_task_to_its_reviewer(self):
-        for then in (None, "draft", "skipped"):
+        for then in (None, "draft"):
 
             def scenario(remove):
                 self.under_review()
@@ -462,3 +463,206 @@ class EveryTieIsCutTests(WorkTestCase):
         self.deactivate(self.writer)
         self.assertEqual(self.rows(), {"writer": "labeled", "rev": "unreviewed"})
         self.assertEqual(self.now()[0], "annotated")
+
+
+class SubmittedThenReopenedTests(WorkTestCase):
+    """Submitted work that its author turned back into a draft, or skipped, is still submitted work."""
+
+    def test_it_counts_as_submitted_again(self):
+        for stage in (ANNOTATION_STAGE, REVIEW_STAGE):
+            for status in ("draft", "skipped"):
+
+                def scenario(remove):
+                    self.submitted()
+                    self.save(self.writer, status)
+                    remove(self.writer, "annotator")
+                    self.assertEqual(self.rows(), {"writer": "labeled"})
+                    self.assertEqual(self.now(), ("annotated", ["writer"], None, None))
+                    correct = Task.objects.get(pk=self.task.pk).correct_annotation
+                    self.assertEqual(
+                        correct and correct.pk,
+                        self.row(self.writer).pk if stage == ANNOTATION_STAGE else None,
+                    )
+
+                self.set_project(project_stage=stage)
+                with self.subTest(stage=stage, status=status):
+                    self.each_removal(scenario)
+
+    def test_it_counts_towards_a_task_with_two_annotators(self):
+        self.set_project(required_annotators_per_task=2)
+
+        def scenario(remove):
+            self.pull(self.writer, "annotator")
+            self.pull(self.writer2, "annotator")
+            self.submit(self.writer)
+            self.save(self.writer, "skipped")
+            remove(self.writer, "annotator")
+            self.assertEqual(self.rows(), {"writer": "labeled", "writer2": "unlabeled"})
+            self.submit(self.writer2)
+            self.assertEqual(self.now()[0], "annotated")
+
+        self.each_removal(scenario)
+
+
+class EmptyHandedRowTests(WorkTestCase):
+    """A row that was submitted or sent back but now holds nothing to check (no answers, or a skipped return) is
+    kept, not passed on as submitted: the next annotator to pull the task takes it over.
+    """
+
+    def give_up(self, status, result):
+        row = self.row(self.writer)
+        response = self.client_for(self.writer).patch(
+            f"/annotation/{row.pk}/",
+            {
+                "annotation_status": status,
+                "result": result,
+                "lead_time": 2.0,
+                "task_id": self.task.pk,
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+
+    def test_a_sent_back_task_that_was_skipped_or_emptied(self):
+        for status, result in (("skipped", []), ("skipped", RESULT), ("draft", [])):
+
+            def scenario(remove):
+                self.under_review()
+                self.review("to_be_revised")
+                self.give_up(status, result)
+                remove(self.writer, "annotator")
+                self.assertEqual(
+                    self.rows(), {"writer": status, "rev": "to_be_revised"}
+                )
+                self.assertEqual(self.now(), ("incomplete", [], "rev", None))
+                self.pull(self.writer2, "annotator")
+                self.assertEqual(
+                    self.rows(), {"writer2": "to_be_revised", "rev": "to_be_revised"}
+                )
+                self.submit(self.writer2)
+                self.assertEqual(self.now(), ("annotated", ["writer2"], "rev", None))
+                self.save(
+                    self.rev,
+                    "to_be_revised",
+                    parent=self.writer2,
+                    review_notes="again",
+                )
+
+            with self.subTest(status=status, result=bool(result)):
+                self.each_removal(scenario)
+
+    def test_a_submission_that_was_emptied_before_any_review(self):
+        def scenario(remove):
+            self.submitted()
+            self.give_up("skipped", [])
+            remove(self.writer, "annotator")
+            self.assertEqual(self.rows(), {"writer": "skipped"})
+            self.assertEqual(self.now(), ("incomplete", [], None, None))
+            self.pull(self.writer2, "annotator")
+            self.assertEqual(self.rows(), {"writer2": "unlabeled"})
+            # removed again before doing anything: still nothing to pass on
+            remove(self.writer2, "annotator")
+            self.assertEqual(self.rows(), {"writer2": "unlabeled"})
+            self.assertEqual(self.now(), ("incomplete", [], None, None))
+
+        self.each_removal(scenario)
+
+
+class EveryRoleIsReleasedTests(WorkTestCase):
+    """Removal freezes a person in the whole project, so no stage of it may go on waiting for them."""
+
+    def test_removing_an_annotator_who_also_reviews_frees_the_review(self):
+        self.work.annotators.add(self.rev2)
+
+        def scenario(remove):
+            self.submitted()
+            self.pull(self.rev2, "reviewer")
+            remove(self.rev2, "annotator")
+            self.assertEqual(self.rows(), {"writer": "labeled"})
+            self.assertEqual(self.now(), ("annotated", ["writer"], None, None))
+            self.pull(self.rev, "reviewer")
+
+        self.each_removal(scenario)
+
+    def test_removing_a_reviewer_who_also_super_checks_frees_the_super_check(self):
+        self.work.review_supercheckers.add(self.rev2)  # a reviewer already
+
+        def scenario(remove):
+            self.under_review()
+            self.review("accepted")
+            self.pull(self.rev2, "superchecker")
+            remove(self.rev2, "reviewer")
+            self.assertEqual(self.now(), ("reviewed", ["writer"], "rev", None))
+            self.pull(self.sc, "superchecker")
+
+        self.each_removal(scenario)
+
+    def test_a_project_the_person_was_frozen_in_before_is_released_too(self):
+        # as an earlier removal of one role left it
+        def scenario(remove):
+            self.under_review()
+            self.work.frozen_users.add(self.rev)
+            self.deactivate_as_admin(self.rev)
+            self.assertEqual(self.now(), ("annotated", ["writer"], None, None))
+            self.pull(self.rev2, "reviewer")
+
+        scenario(None)
+
+    def deactivate_as_admin(self, user):
+        response = self.client_for(self.admin_a).patch(
+            edit_url(user), {"is_active": False}, format="json"
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+
+
+class StageChangeTests(WorkTestCase):
+    def move_to(self, stage):
+        response = self.post(
+            self.owner,
+            f"/projects/{self.work.pk}/change_project_stage/",
+            {"project_stage": stage},
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+
+    def test_a_removed_reviewer_gets_nothing_back(self):
+        self.set_project(project_stage=REVIEW_STAGE)
+
+        def scenario(remove):
+            self.under_review()
+            self.review("to_be_revised")
+            self.submit()
+            remove(self.rev, "reviewer")
+            self.move_to(ANNOTATION_STAGE)
+            self.move_to(REVIEW_STAGE)
+            self.assertEqual(self.now(), ("annotated", ["writer"], None, None))
+            self.pull(self.rev2, "reviewer")
+
+        self.each_removal(scenario)
+
+    def test_a_removed_super_checker_gets_nothing_back(self):
+        def scenario(remove):
+            self.under_check()
+            self.check("rejected")
+            self.review("accepted")
+            remove(self.sc, "superchecker")
+            self.move_to(REVIEW_STAGE)
+            self.move_to(SUPERCHECK_STAGE)
+            self.assertEqual(self.now(), ("reviewed", ["writer"], "rev", None))
+            self.pull(self.sc2, "superchecker")
+
+        self.each_removal(scenario)
+
+
+class RowLockTests(WorkTestCase):
+    def test_a_removal_locks_the_task_and_the_row_it_decides_on(self):
+        self.under_review()
+        with CaptureQueriesContext(connection) as queries:
+            response = self.post(
+                self.manager,
+                f"/projects/{self.work.pk}/remove_reviewer/",
+                {"ids": [self.rev.pk]},
+            )
+        self.assertEqual(response.status_code, 200, response.content)
+        locked = [q["sql"] for q in queries if "FOR UPDATE" in q["sql"]]
+        self.assertTrue(any('FROM "tasks_task"' in sql for sql in locked), locked)
+        self.assertTrue(any('FROM "tasks_annotation"' in sql for sql in locked), locked)
