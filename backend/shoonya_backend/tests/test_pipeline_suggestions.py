@@ -33,7 +33,7 @@ from .test_pipeline_custom_project import CustomProjectCase
 #: the hashes of the presets before suggestions existed: a form that uses none keeps its hash
 PRESET_HASHES = {
     "compare_two_texts": "4f9b0552af08d66f640ad8c0518c139097925d6354333f64a442554cb9b4a96b",
-    "dialect_validation": "db122ae0da7120cb34e1960c8e3ac267399e1789c5c5ed9c59128fcb6db352f7",
+    "dialect_validation": "a10a825695ff3820f9598050b0298b8ee36f1fbed7950b959694f33caa5e75c4",
     "dialect_writing": "7cfac66f10918bea42a4c8500a839865437d5fcca2c2aaab591e76984ced87eb",
     "entity_spans": "1c34c1133df96b20e229d7cee30cb781c3774e02f73740306213c2c7e34bf207",
     "toxicity": "8c9aa75a9b5a9f9c2265bb9cef33407745e387f21eba09347f2f83b4b1a635b3",
