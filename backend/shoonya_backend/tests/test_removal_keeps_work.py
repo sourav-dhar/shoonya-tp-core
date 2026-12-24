@@ -8,7 +8,7 @@ Every state is made through the real pull and submit routes, and every removal p
 from django.db import transaction
 
 from projects.models import REVIEW_STAGE, SUPERCHECK_STAGE, Project
-from tasks.models import Annotation, Task
+from tasks.models import REVIEWER_ANNOTATION, Annotation, Task
 from users.models import User
 from workspaces.models import Workspace
 
@@ -112,8 +112,15 @@ class WorkTestCase(OwnerRoleTestCase):
         )
 
     def check(self, status, user=None):
+        # the review row is whoever's it is now: it changes hands when somebody takes it over
+        reviewed_by = Annotation.objects.get(
+            task=self.task, annotation_type=REVIEWER_ANNOTATION
+        ).completed_by
         self.save(
-            user or self.sc, status, parent=self.rev, supercheck_notes="check says"
+            user or self.sc,
+            status,
+            parent=reviewed_by,
+            supercheck_notes="check says",
         )
 
     def submitted(self):

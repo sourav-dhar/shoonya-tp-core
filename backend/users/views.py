@@ -1202,28 +1202,31 @@ class UserViewSet(ActionAccessMixin, ScopedViewSetMixin, viewsets.ViewSet):
 
         if user.is_active and not is_active:
             with transaction.atomic():
+                # every workspace they are tied to: as member or manager, or through one of its projects
+                in_projects = Project.objects.filter(
+                    Q(annotators=user)
+                    | Q(annotation_reviewers=user)
+                    | Q(review_supercheckers=user)
+                ).values("workspace_id")
                 for workspace in workspaces.filter(
-                    Q(members=user) | Q(managers=user)
+                    Q(members=user) | Q(managers=user) | Q(pk__in=in_projects)
                 ).distinct():
                     workspace.managers.remove(user)
-                    if (
-                        workspace.members.filter(pk=user.pk).exists()
-                        and not workspace.frozen_users.filter(pk=user.pk).exists()
-                    ):
-                        failure = freeze_workspace_member(caller, workspace, user)
-                        if failure is not None:
-                            transaction.set_rollback(True)
-                            return Response(
-                                {
-                                    "message": "The user was not deactivated and nothing was changed: removing them "
-                                    "from a project of workspace %s failed (%s)."
-                                    % (
-                                        workspace.pk,
-                                        failure.data.get("message", "unknown error"),
-                                    )
-                                },
-                                status=failure.status_code,
-                            )
+                    # also where they are frozen already: they may have been added to a project since
+                    failure = freeze_workspace_member(caller, workspace, user)
+                    if failure is not None:
+                        transaction.set_rollback(True)
+                        return Response(
+                            {
+                                "message": "The user was not deactivated and nothing was changed: removing them "
+                                "from a project of workspace %s failed (%s)."
+                                % (
+                                    workspace.pk,
+                                    failure.data.get("message", "unknown error"),
+                                )
+                            },
+                            status=failure.status_code,
+                        )
                 user.enable_mail = False
                 user.is_active = False
                 user.save()
@@ -1244,11 +1247,8 @@ class UserViewSet(ActionAccessMixin, ScopedViewSetMixin, viewsets.ViewSet):
             if is_active and not user.is_active:
                 for workspace in workspaces.filter(frozen_users=user):
                     unfreeze_workspace_member(workspace, user)
-            if user.role == User.WORKSPACE_MANAGER and requested_role in (
-                User.ANNOTATOR,
-                User.REVIEWER,
-                User.SUPER_CHECKER,
-            ):
+            # demoted below workspace manager: no longer listed as a manager anywhere
+            if requested_role < User.WORKSPACE_MANAGER <= user.role:
                 for workspace in workspaces.filter(managers=user):
                     workspace.managers.remove(user)
                     workspace.members.add(user)

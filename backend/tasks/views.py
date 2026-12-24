@@ -52,6 +52,7 @@ from shoonya_backend.scope import (
 )
 from rest_framework.exceptions import MethodNotAllowed, PermissionDenied
 from projects.utils import get_ocr_project_types, refuse_rewriting_finished_work
+from projects.removal import is_gone, release_the_gone
 from tasks.models import *
 from tasks.serializers import (
     TaskSerializer,
@@ -2317,6 +2318,15 @@ class AnnotationViewSet(
                         return Response(ret_dict, status=ret_status)
 
                     if review_status == TO_BE_REVISED:
+                        below = annotation_obj.parent_annotation
+                        if below and is_gone(task.project_id, below.completed_by):
+                            return Response(
+                                {
+                                    "message": "The annotator of this work is no longer on the project, so it cannot "
+                                    "be sent back. Accept it, with your changes if it needs them."
+                                },
+                                status=status.HTTP_403_FORBIDDEN,
+                            )
                         rev_loop_count = task.revision_loop_count
                         if (
                             rev_loop_count["review_count"]
@@ -2647,6 +2657,8 @@ class AnnotationViewSet(
                     task.correct_annotation = None
                     task.save()
         annotation_response.data["message"] = response_message
+        # the stage may have changed: a task must not wait for somebody who was taken off the project
+        release_the_gone(annotation_obj.task_id)
         add_advice(request, annotation_obj.task, annotation_response, partial=True)
         return annotation_response
 
