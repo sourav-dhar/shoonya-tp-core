@@ -287,9 +287,9 @@ class SendTests(PushCase):
         self.assertFalse(os.path.islink(os.path.join(export_jobs.folder(job), "README.md")))
 
     def test_a_card_that_cannot_be_written(self):
-        # no ISO 639-3 code is certainly Reang's: the card names the language of every row or is not made
+        # no single ISO 639-3 code is certainly Halam's: the card names the language of every row or is not made
         HubExportJob.objects.all().delete()
-        DocumentRecord.objects.filter(pk__in=[record.pk for record in self.records]).update(language="Reang")
+        DocumentRecord.objects.filter(pk__in=[record.pk for record in self.records]).update(language="Halam")
         job = self.requested()
         hub_tasks.push_exports()
         self.to_hubio.assert_not_called()

@@ -27,9 +27,7 @@
       <Choice value="Noakhali" alias="noakhali" hotkey="9"/>
       <Choice value="Chittagonian" alias="chittagonian" hotkey="0"/>
       <Choice value="Cumilla" alias="cumilla" hotkey="q"/>
-      <Choice value="Mymensingh" alias="mymensingh" hotkey="w"/>
-      <Choice value="Dhakaiya" alias="dhakaiya" hotkey="e"/>
-      <Choice value="Another dialect" alias="other" hotkey="t"/>
+      <Choice value="Another dialect" alias="other" hotkey="w"/>
     </Choices>
   </View>
   <View>
@@ -45,9 +43,9 @@
   <View>
     <Header value="Which script is it written in?" size="4"/>
     <Choices name="q_script" toName="f_dialect_text" choice="single-radio" showInline="true" required="true" requiredMessage="Please answer: Which script is it written in?">
-      <Choice value="Bengali script" alias="bengali_script" hotkey="d"/>
-      <Choice value="Romanised (Latin letters)" alias="romanised" hotkey="f"/>
-      <Choice value="Mixed" alias="mixed" hotkey="g"/>
+      <Choice value="Bengali script" alias="bengali_script" hotkey="e"/>
+      <Choice value="Romanised (Latin letters)" alias="romanised" hotkey="t"/>
+      <Choice value="Mixed" alias="mixed" hotkey="d"/>
     </Choices>
   </View>
   <View>

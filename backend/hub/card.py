@@ -33,9 +33,12 @@ import unicodedata
 import yaml
 
 #: the platform's language names (``utils.constants.LANG_CHOICES``) to ISO 639-3 codes, checked against the registration
-#: authority's table. A name that is not here fails the card: Halam, Reang, Jamatia, Noatia, Kuki, Orang and Uchai have
-#: no code that is certainly theirs, and a wrong code is worse than no card. The dialects of Bengali without a code of
-#: their own are tagged ``ben`` and named in the body.
+#: authority's table. A name that is not here fails the card: Halam, Kuki and Orang have no single code that is
+#: certainly theirs (each covers speech with different codes), and a wrong code is worse than no card. A variety without
+#: a code of its own is tagged with its language's (Glottolog lists Jamatia and Noatia as dialects of Kok Borok, ``trp``;
+#: the dialects of Bengali are ``ben``) and named in the body. ``Reang`` is ISO 639-3 "Riang (India)", ``ria``; ``Uchai``
+#: is filed by Glottolog under Usui, ``usi``. Mymensingh and Dhakaiya are no longer offered but stay here, so that what
+#: was stored with them still exports.
 LANGUAGE_CODES = {
     "English": "eng",
     "Assamese": "asm",
@@ -53,6 +56,10 @@ LANGUAGE_CODES = {
     "Garo": "grt",
     "Bishnupriya": "bpy",
     "Darlong": "dln",
+    "Reang": "ria",
+    "Uchai": "usi",
+    "Jamatia": "trp",
+    "Noatia": "trp",
     "Khas Bangla": "ben",
     "Sylheti": "syl",
     "Noakhali": "oak",
@@ -77,6 +84,7 @@ LANGUAGE_CODES = {
     "Urdu": "urd",
 }
 _DIALECTS_OF_BENGALI = ("Khas Bangla", "Cumilla", "Mymensingh", "Dhakaiya")
+_DIALECTS_OF_KOKBOROK = ("Jamatia", "Noatia")
 
 #: the licences an export may be given: id to (name, address of its text)
 LICENSES = {
@@ -327,6 +335,11 @@ def _languages(found):
     if set(found.languages) & set(_DIALECTS_OF_BENGALI):
         text.append(
             "Dialects of Bengali that have no ISO 639-3 code of their own are tagged `ben`; the `language` column "
+            "tells them apart."
+        )
+    if set(found.languages) & set(_DIALECTS_OF_KOKBOROK):
+        text.append(
+            "Varieties of Kokborok that have no ISO 639-3 code of their own are tagged `trp`; the `language` column "
             "tells them apart."
         )
     return text

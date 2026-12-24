@@ -30,7 +30,7 @@ from projects.annotation_schema.spec import (
     parse_schema,
 )
 from projects.label_config_policy import check_label_config
-from utils.constants import LANG_CHOICES
+from utils.constants import OFFERED_LANG_CHOICES
 
 from . import pipeline_xml_checks as checks
 
@@ -234,10 +234,10 @@ class PresetContentTests(SimpleTestCase):
             ["yes", "standard_bengali", "another_dialect", "unsure"],
         )
         self.assertEqual(by["which_dialect"].visible_when.any_of, ("another_dialect",))
-        # the seven Bengali dialects of LANG_CHOICES, then "other"
+        # the five Bengali dialects that are offered, then "other"
         dialects = [
             label
-            for _, label in LANG_CHOICES
+            for _, label in OFFERED_LANG_CHOICES
             if label
             in {
                 "Khas Bangla",
@@ -245,11 +245,9 @@ class PresetContentTests(SimpleTestCase):
                 "Noakhali",
                 "Chittagonian",
                 "Cumilla",
-                "Mymensingh",
-                "Dhakaiya",
             }
         ]
-        self.assertEqual(len(dialects), 7)
+        self.assertEqual(len(dialects), 5)
         labels = [o.label for o in by["which_dialect"].options]
         self.assertEqual(sorted(labels[:-1]), sorted(dialects))
         self.assertEqual(labels[-1], "Another dialect")

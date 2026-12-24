@@ -40,7 +40,7 @@ from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.exceptions import ParseError
 from rest_framework.response import Response
-from users.models import LANG_CHOICES
+from utils.constants import OFFERED_LANG_CHOICES
 from users.serializers import UserEmailSerializer
 from dataset.serializers import TaskResultSerializer
 from utils.search import process_search_query
@@ -5014,7 +5014,7 @@ class ProjectViewSet(SchemaRoutesMixin, ScopedViewSetMixin, viewsets.ModelViewSe
 
     @action(detail=False, methods=["GET"], name="Get language choices")
     def language_choices(self, request):
-        return Response(LANG_CHOICES)
+        return Response(OFFERED_LANG_CHOICES)
 
     @swagger_auto_schema(
         method="get",
