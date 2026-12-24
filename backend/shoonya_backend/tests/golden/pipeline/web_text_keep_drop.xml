@@ -33,9 +33,9 @@
     <Header value="Content quality" size="4"/>
     <Choices name="q_quality" toName="f_text" choice="single-radio" showInline="true">
       <Choice value="1 - Very poor" alias="1" hotkey="1"/>
-      <Choice value="2" alias="2" hotkey="2"/>
+      <Choice value="2 - Poor" alias="2" hotkey="2"/>
       <Choice value="3 - Acceptable" alias="3" hotkey="3"/>
-      <Choice value="4" alias="4" hotkey="4"/>
+      <Choice value="4 - Good" alias="4" hotkey="4"/>
       <Choice value="5 - Excellent" alias="5" hotkey="5"/>
     </Choices>
   </View>
