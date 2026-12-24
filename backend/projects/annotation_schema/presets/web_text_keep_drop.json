@@ -111,7 +111,9 @@
       "widget": "scale",
       "scale_labels": {
         "1": "Very poor",
+        "2": "Poor",
         "3": "Acceptable",
+        "4": "Good",
         "5": "Excellent"
       }
     },

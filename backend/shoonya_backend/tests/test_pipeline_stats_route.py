@@ -222,7 +222,7 @@ class ContentTests(StatsCase):
         quality = self.question(data, "quality")
         self.assertEqual(
             [(o["code"], o["label"]) for o in quality["options"]],
-            [("1", "Very poor"), ("2", "2"), ("3", "Acceptable"), ("4", "4")]
+            [("1", "Very poor"), ("2", "Poor"), ("3", "Acceptable"), ("4", "Good")]
             + [("5", "Excellent")],
         )
         note = self.question(data, "note")

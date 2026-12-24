@@ -178,6 +178,17 @@ class PresetContentTests(SimpleTestCase):
             (by["quality"].min, by["quality"].max, by["quality"].widget),
             (1, 5, "scale"),
         )
+        # every level of the scale has a name on its button
+        self.assertEqual(
+            by["quality"].scale_labels,
+            (
+                (1, "Very poor"),
+                (2, "Poor"),
+                (3, "Acceptable"),
+                (4, "Good"),
+                (5, "Excellent"),
+            ),
+        )
         self.assertEqual(by["note"].type, "text")
         self.assertFalse(by["note"].publishable)
 
